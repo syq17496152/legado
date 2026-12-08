@@ -878,9 +878,9 @@ def stage3_verify(config: dict, version: str, dry_run: bool,
     body = read_update_log(log_path, version, from_version)
 
     # 致命项 6：主题一致性门禁（门禁 16 取色 token / 门禁 17 宿主刷新覆盖）
-    stage3_theme_gates()
+    stage3_theme_gates(apks)
     # 致命项 7（H2.2）：**交付门禁**（run_gates --stage deliver）—— 交付/归档前的最终闸门
-    stage3b_deliver_gates()
+    stage3b_deliver_gates(apks)
 
     return apks, body
 
@@ -906,7 +906,25 @@ def _last_release_tag() -> str:
         return "HEAD~1"
 
 
-def _run_gate_runner(stage: str, base: str, fatal_label: str) -> None:
+def _build_gate_runner_cmd(stage: str, base: str,
+                           apks: Dict[str, Path] | None = None) -> List[str]:
+    """构造统一门禁 runner 命令。
+
+    含 APK 时补齐 `--test-apk/--release-apk`（G-04 等模板含 {TEST_APK}/{RELEASE_APK}，
+    不传会被替换为空串 ⇒ 门禁恒红）。
+    """
+    cmd = [sys.executable, str(PROJECT_ROOT / "ai_tests" / "scripts" / "run_gates.py"),
+           "--stage", stage, "--exclude", "G-06", "G-09", "--base-ref", base]
+    if apks:
+        if apks.get("test"):
+            cmd += ["--test-apk", str(apks["test"])]
+        if apks.get("release"):
+            cmd += ["--release-apk", str(apks["release"])]
+    return cmd
+
+
+def _run_gate_runner(stage: str, base: str, fatal_label: str,
+                     apks: Dict[str, Path] | None = None) -> None:
     """统一调用门禁 runner（H2.2/H2.4）：fail-fast + GATE_NESTED 传递。
 
     · `--exclude G-06 G-09`：G-06 的 cmd 是本机不存在的 `git hook pre-push`（必红），
@@ -918,8 +936,7 @@ def _run_gate_runner(stage: str, base: str, fatal_label: str) -> None:
     if not runner.is_file():
         log("VERIFY", f"门禁 runner 缺失（{runner}）—— 本地工作区不完整", "ERROR")
         sys.exit(1)
-    cmd = [sys.executable, str(runner), "--stage", stage,
-           "--exclude", "G-06", "G-09", "--base-ref", base]
+    cmd = _build_gate_runner_cmd(stage, base, apks)
     if os.environ.get("GATE_NESTED") == "1":
         log("VERIFY", "检测到门禁链内调用（GATE_NESTED=1）⇒ 子 runner 将按哨兵跳过（防递归）")
     try:
@@ -963,7 +980,7 @@ def _legacy_direct_theme_gates(base: str) -> None:
         log("VERIFY", f"{name} 通过（直调回退分支）")
 
 
-def stage3b_deliver_gates() -> None:
+def stage3b_deliver_gates(apks: Dict[str, Path] | None = None) -> None:
     """Stage3 附加致命项（H2.2）：**交付门禁** —— `run_gates.py --stage deliver`。
 
     补齐「挂载点 3 = deliver 无真实调用链路」的缺口（spec REQ-1 Scenario「deliver 阶段有挂载点」：
@@ -972,10 +989,10 @@ def stage3b_deliver_gates() -> None:
     （G-06/G-09 不属该阶段）。语义 = 「交付产物/归档前」的最终闸门，与 publish 阶段分工：
     publish 管「发布动作相关」，deliver 管「产物本身够不够交付标准」。
     """
-    _run_gate_runner("deliver", _last_release_tag(), "交付阶段门禁")
+    _run_gate_runner("deliver", _last_release_tag(), "交付阶段门禁", apks)
 
 
-def stage3_theme_gates() -> None:
+def stage3_theme_gates(apks: Dict[str, Path] | None = None) -> None:
     """Stage3 附加致命项：主题一致性门禁（门禁 16/17）—— 发布链路 fail-fast。
 
     依据 docs/project-rules/theme-consistency-iron-rule.md §九。
@@ -997,7 +1014,7 @@ def stage3_theme_gates() -> None:
     # 兑现「新增门禁只改注册表、挂载点自动生效」的承诺（原实现绕过注册表，是设计承诺的偏离）。
     # ⚠ 必须 --exclude G-06 G-09 与 --base-ref（理由见 _run_gate_runner 文档串）。
     # ⚠ 前置（GB-7）：注册表 G-02/G-03 的 stages 必须含 publish，否则本阶段不再覆盖取色门禁。
-    _run_gate_runner("publish", base, "发布阶段门禁")
+    _run_gate_runner("publish", base, "发布阶段门禁", apks)
 
 
 # === L2 真机门禁（不可跳过，AD-05/AD-07）===
