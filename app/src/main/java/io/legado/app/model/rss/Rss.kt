@@ -4,6 +4,9 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssEpisode
 import io.legado.app.data.entities.RssSource
+import io.legado.app.help.cache.ListResultCacheKeys
+import io.legado.app.help.cache.ListResultCachePolicy
+import io.legado.app.help.cache.RssResultCache
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.StrResponse
 import io.legado.app.help.http.warmUpConnection
@@ -13,6 +16,8 @@ import io.legado.app.help.source.SourceNetworkClient
 import io.legado.app.help.source.SourcePreconnectHelper
 import io.legado.app.help.video.VideoUrlExtractor
 import io.legado.app.model.Debug
+import io.legado.app.model.jsSource.RssJsSourceBook
+import io.legado.app.model.jsSource.isJsRssSource
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setCoroutineContext
 import io.legado.app.model.analyzeRule.AnalyzeUrl
@@ -51,6 +56,45 @@ object Rss {
         page: Int,
         key: String? = null
     ): Pair<MutableList<RssArticle>, String?> {
+        // NF-07 O2：结果级短缓存（默认开；含登录配置且无 cookieEpoch 的源直接绕过）
+        val hasLoginConfig =
+            !rssSource.loginUrl.isNullOrBlank() || !rssSource.loginCheckJs.isNullOrBlank()
+        if (!RssResultCache.enabled || !ListResultCachePolicy.shouldCache(hasLoginConfig, null)) {
+            return getArticlesAwaitInternal(sortName, sortUrl, rssSource, page, key)
+        }
+        val cacheKey = ListResultCacheKeys.rss(
+            sourceUrl = rssSource.sourceUrl,
+            sortUrl = sortUrl,
+            page = page,
+            searchKey = key,
+            ruleVersion = rssSource.lastUpdateTime,
+            cookieEpoch = null
+        )
+        return RssResultCache.getOrLoad(cacheKey, rssSource.sourceUrl) {
+            getArticlesAwaitInternal(sortName, sortUrl, rssSource, page, key)
+        }
+    }
+
+    private suspend fun getArticlesAwaitInternal(
+        sortName: String,
+        sortUrl: String,
+        rssSource: RssSource,
+        page: Int,
+        key: String? = null
+    ): Pair<MutableList<RssArticle>, String?> {
+        // JS 订阅源前置分流（js-rss-source AD-06）：声明式主线一行不改
+        if (rssSource.isJsRssSource()) {
+            val (articles, nextUrl) = RssJsSourceBook.articlesAwait(
+                source = rssSource,
+                sortName = sortName,
+                url = sortUrl,
+                page = page,
+                key = key,
+            )
+            // 与声明式路径一致的列表后预连接（前 3 篇）
+            SourcePreconnectHelper.preconnectTopN(articles.mapNotNull { it.link }, 3)
+            return articles to nextUrl
+        }
         AppLog.putDebugWithTag(AppLog.TAG_RSS, "开始获取RSS文章 sourceHash=${rssSource.sourceUrl.hashCode()} page=$page sortUrlLen=${sortUrl.length}", level = AppLog.Level.INFO)
         val ruleData = RuleData()
         val analyzeUrl = AnalyzeUrl(
@@ -94,6 +138,10 @@ object Rss {
         ruleContent: String,
         rssSource: RssSource,
     ): String {
+        // JS 订阅源前置分流（优先于 type=2 的 ruleRoutes/ruleEpisodes 判定）
+        if (rssSource.isJsRssSource()) {
+            return RssJsSourceBook.contentAwait(rssSource, rssArticle)
+        }
         // 多线路多集按需采集分支：仅 type=2 视频源 且 ruleRoutes/ruleEpisodes 非空时走新模式
         if (rssSource.type == 2
             && !rssSource.ruleRoutes.isNullOrBlank()
@@ -356,6 +404,10 @@ object Rss {
         routeIndex: Int,
         rssSource: RssSource
     ): List<RssEpisode> {
+        // JS 订阅源前置分流：按线路索引调用 episodes(article, routeIndex)
+        if (rssSource.isJsRssSource()) {
+            return RssJsSourceBook.episodesAwait(rssSource, rssArticle, routeIndex)
+        }
         val analyzeUrl = AnalyzeUrl(
             rssArticle.link,
             baseUrl = rssArticle.origin,

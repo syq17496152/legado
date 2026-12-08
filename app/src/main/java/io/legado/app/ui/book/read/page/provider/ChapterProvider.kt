@@ -207,7 +207,7 @@ object ChapterProvider {
     }
 
     private fun getTypeface(fontPath: String): Typeface? {
-        return kotlin.runCatching {
+        val typeface = kotlin.runCatching {
             when {
                 fontPath.isContentScheme() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     appCtx.contentResolver
@@ -228,11 +228,30 @@ object ChapterProvider {
                     else -> Typeface.SANS_SERIF
                 }
             }
-        }.getOrElse {
-            ReadBookConfig.textFont = ""
-            ReadBookConfig.save()
+        }.getOrElse { error ->
+            AppLog.put("加载字体失败，已回落系统字体：${fontPath.substringAfterLast('/')}", error)
+            clearBrokenFontPath(fontPath)
             Typeface.SANS_SERIF
         } ?: Typeface.DEFAULT
+        // Android 9 实测：非法/损坏字体不抛异常，而是返回系统默认 Typeface（静默失败）
+        // ⇒ 用默认身份判定识别，避免「配置里留着坏字体、界面看起来却像已生效」。
+        if (fontPath.isNotBlank() && !fontPath.isContentScheme() &&
+            (typeface == Typeface.DEFAULT || typeface.equals(Typeface.DEFAULT))
+        ) {
+            AppLog.putWarn("字体无法加载，已回落系统字体：${fontPath.substringAfterLast('/')}")
+            clearBrokenFontPath(fontPath)
+            return Typeface.SANS_SERIF
+        }
+        return typeface
+    }
+
+    /** 仅当失败字体仍是当前配置时才清空，避免并发下误清用户刚切换的字体。 */
+    private fun clearBrokenFontPath(fontPath: String) {
+        if (fontPath.isBlank()) return
+        if (ReadBookConfig.textFont == fontPath) {
+            ReadBookConfig.textFont = ""
+            ReadBookConfig.save()
+        }
     }
 
     /** 高亮样式字体：与正文同源，供 HighlightDraw 直接取用 */

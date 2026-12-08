@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -122,9 +123,15 @@ fun TocComposeScreen(
         // 避免像替换/翻转那样触发整页 DB 重查 + 全量标题重建。
         var countWords by remember { mutableStateOf(AppConfig.tocCountWords) }
         var bookLoaded by remember { mutableStateOf(false) }
-        var chaptersLoaded by remember { mutableStateOf(false) }
+        // NB-05a：目录加载三态（Loading / Success / Error），失败必须可重试，不能永久空白
+        var chaptersState by remember { mutableStateOf(TocChaptersState.Loading) }
+        var chaptersError by remember { mutableStateOf<String?>(null) }
+        var chaptersRetryTick by remember { mutableIntStateOf(0) }
         var bookmarksLoaded by remember { mutableStateOf(false) }
         var chapterList by remember { mutableStateOf<List<BookChapter>>(emptyList()) }
+        // R-07：展示顺序（开启"反转目录"时为卷块反转 + 块内反转）。与 chapterList（恒为 index 升序，
+        // 供视频书卷内定位等按 index 计算的逻辑使用）分开保存，避免两处语义被混用。
+        var displayChapterList by remember { mutableStateOf<List<BookChapter>>(emptyList()) }
         var visibleChapters by remember { mutableStateOf<List<BookChapter>>(emptyList()) }
         var bookmarks by remember { mutableStateOf<List<Bookmark>>(emptyList()) }
         var titleContext by remember { mutableStateOf<TocTitleContext?>(null) }
@@ -169,10 +176,7 @@ fun TocComposeScreen(
             } else {
                 withContext(Dispatchers.IO) {
                     TocTitleContext(
-                        replaceRules = ContentProcessor.get(
-                            currentBook.name,
-                            currentBook.origin
-                        ).getTitleReplaceRules(),
+                        replaceRules = ContentProcessor.get(currentBook).getTitleReplaceRules(),
                         useReplace = AppConfig.tocUiUseReplace && currentBook.getUseReplaceRule(),
                         replaceBook = currentBook.toReplaceBook()
                     )
@@ -180,24 +184,40 @@ fun TocComposeScreen(
             }
         }
 
-        LaunchedEffect(book, searchQuery, refreshTick, contentRefreshTick) {
+        LaunchedEffect(book, searchQuery, refreshTick, contentRefreshTick, chaptersRetryTick) {
             val currentBook = book ?: return@LaunchedEffect
             if (searchQuery.isNotBlank()) {
                 delay(180)
             }
-            chaptersLoaded = false
+            chaptersState = TocChaptersState.Loading
             val end = currentBook.simulatedTotalChapterNum() - 1
+            // NB-05a：读取失败必须落到 Error 终态（原实现异常向上抛 ⇒ 界面永久空白无提示）
             val chapters = withContext(Dispatchers.IO) {
-                if (searchQuery.isBlank()) {
-                    appDb.bookChapterDao.getChapterList(currentBook.bookUrl, 0, end)
+                kotlin.runCatching {
+                    if (searchQuery.isBlank()) {
+                        appDb.bookChapterDao.getChapterList(currentBook.bookUrl, 0, end)
+                    } else {
+                        appDb.bookChapterDao.search(currentBook.bookUrl, searchQuery, 0, end)
+                    }
+                }
+            }.getOrElse {
+                chaptersError = it.localizedMessage ?: it.javaClass.simpleName
+                chaptersState = TocChaptersState.Error
+                return@LaunchedEffect
+            }
+            chaptersError = null
+            // R-07：只改展示顺序，不改 chapter.index（书签/进度/缓存按 index 定位）
+            val orderedChapters = withContext(Dispatchers.Default) {
+                if (currentBook.getTocReverseDisplay()) {
+                    TocReversePolicy.reverseForDisplay(chapters)
                 } else {
-                    appDb.bookChapterDao.search(currentBook.bookUrl, searchQuery, 0, end)
+                    chapters
                 }
             }
             val (collapsedIndexes, nextVisibleChapters, nextHasVolumes) = withContext(Dispatchers.Default) {
                 val nextCollapsedIndexes = if (searchQuery.isBlank()) {
                     collapsedVolumeIndexesFor(
-                        chapters = chapters,
+                        chapters = orderedChapters,
                         durChapterIndex = currentBook.durChapterIndex
                     )
                 } else {
@@ -205,16 +225,17 @@ fun TocComposeScreen(
                 }
                 Triple(
                     nextCollapsedIndexes,
-                    visibleChapters(chapters, searchQuery, nextCollapsedIndexes),
-                    chapters.any { it.isVolume }
+                    visibleChapters(orderedChapters, searchQuery, nextCollapsedIndexes),
+                    orderedChapters.any { it.isVolume }
                 )
             }
             if (searchQuery.isBlank()) {
                 chapterList = chapters
+                displayChapterList = orderedChapters
                 collapsedVolumeIndexes = collapsedIndexes
             }
             visibleChapters = nextVisibleChapters
-            chaptersLoaded = true
+            chaptersState = TocChaptersState.Success
             if (
                 selectedPage == TocPage.Chapters &&
                 nextVisibleChapters.isNotEmpty() &&
@@ -355,8 +376,15 @@ fun TocComposeScreen(
             Box(modifier = Modifier.weight(1f)) {
                 when (selectedPage) {
                     TocPage.Chapters -> {
-                        when {
-                            visibleChapters.isNotEmpty() -> {
+                        when (
+                            tocChaptersView(
+                                bookLoaded = bookLoaded,
+                                hasBook = book != null,
+                                hasChapters = visibleChapters.isNotEmpty(),
+                                state = chaptersState
+                            )
+                        ) {
+                            TocChaptersView.Chapters -> {
                                 TocChapterList(
                                     book = book,
                                     chapters = visibleChapters,
@@ -377,7 +405,7 @@ fun TocComposeScreen(
                                         scope.launch {
                                             visibleChapters = withContext(Dispatchers.Default) {
                                                 visibleChapters(
-                                                    chapterList,
+                                                    displayChapterList,
                                                     searchQuery,
                                                     nextCollapsedVolumeIndexes
                                                 )
@@ -389,9 +417,13 @@ fun TocComposeScreen(
                                     }
                                 )
                             }
-                            bookLoaded && book == null -> TocEmptyState(text = stringResource(R.string.empty))
-                            chaptersLoaded -> TocEmptyState(text = stringResource(R.string.empty))
-                            else -> Box(modifier = Modifier.fillMaxSize())
+                            TocChaptersView.EmptyBook -> TocEmptyState(text = stringResource(R.string.empty))
+                            TocChaptersView.Error -> TocErrorState(
+                                text = chaptersError ?: stringResource(R.string.error_load_toc),
+                                onRetry = { chaptersRetryTick++ }
+                            )
+                            TocChaptersView.Empty -> TocEmptyState(text = stringResource(R.string.empty))
+                            TocChaptersView.Loading -> Box(modifier = Modifier.fillMaxSize())
                         }
                     }
 
@@ -408,6 +440,8 @@ fun TocComposeScreen(
                                                 android.content.Intent()
                                                     .putExtra("index", bookmark.chapterIndex)
                                                     .putExtra("chapterPos", bookmark.chapterPos)
+                                                    // W3-4.2：源坐标（老书签 -1 ⇒ 宿主走渲染坐标）
+                                                    .putExtra("sourcePos", bookmark.sourcePos)
                                             )
                                             finish()
                                         }
@@ -494,6 +528,68 @@ private fun TocEmptyState(text: String) {
                 fontFamily = palette.settings.bodyFontFamily,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+    }
+}
+
+/** NB-05a：目录加载三态（Loading 保持既有骨架，Success/Error 为终态）。 */
+internal enum class TocChaptersState { Loading, Success, Error }
+
+/** NB-05a：章节页展示分支（由 [tocChaptersView] 纯函数决定，便于 JVM 断言）。 */
+internal enum class TocChaptersView { Chapters, EmptyBook, Error, Empty, Loading }
+
+/**
+ * NB-05a：三态 → 分支决策（纯函数）。
+ *
+ * 优先级与改造前一致：有章节 > 书不存在 > 读取失败 > 成功但为空 > 加载中。
+ * 失败分支必须有终态（Error），否则表现为「永久空白」。
+ */
+internal fun tocChaptersView(
+    bookLoaded: Boolean,
+    hasBook: Boolean,
+    hasChapters: Boolean,
+    state: TocChaptersState
+): TocChaptersView = when {
+    hasChapters -> TocChaptersView.Chapters
+    bookLoaded && !hasBook -> TocChaptersView.EmptyBook
+    state == TocChaptersState.Error -> TocChaptersView.Error
+    state == TocChaptersState.Success -> TocChaptersView.Empty
+    else -> TocChaptersView.Loading
+}
+
+/**
+ * NB-05a：目录读取失败终态 + 重试入口。
+ *
+ * 原实现异常会直接抛出协程 ⇒ 界面永久空白且无任何提示（用户只能退出重进）。
+ */
+@Composable
+private fun TocErrorState(text: String, onRetry: () -> Unit) {
+    val palette = rememberAppManagementPalette()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        AppManagementCard(
+            palette = palette,
+            insidePadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
+            drawPanelImage = true
+        ) {
+            Text(
+                text = text,
+                color = palette.settings.secondaryText,
+                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                fontWeight = FontWeight.Medium,
+                fontFamily = palette.settings.bodyFontFamily,
+                modifier = Modifier.fillMaxWidth()
+            )
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text(text = stringResource(R.string.retry))
+            }
         }
     }
 }
@@ -1128,7 +1224,14 @@ private fun buildChapterActions(
             )
         )
     }
-    actions.add(AppManagementMenuAction(text = labels.reverseToc, onClick = onReverseToc))
+    // R-07：反转目录改可勾选态（记忆落在 book.config.tocReverseDisplay，纯展示、不重排 index）
+    actions.add(
+        AppManagementMenuAction(
+            text = labels.reverseToc,
+            checked = book?.getTocReverseDisplay() == true,
+            onClick = onReverseToc
+        )
+    )
     actions.add(
         AppManagementMenuAction(
             text = labels.useReplace,

@@ -419,6 +419,10 @@ class ReadMenu @JvmOverloads constructor(
                             onImageStyleClick = { callBack.showImageStyle() },
                             onUpdateTocClick = { callBack.updateToc() },
                             onParagraphRuleClick = { callBack.showParagraphRuleManage() },
+                            // AD-26：Compose 侧补「段落阅读模式」；分页面实现只在 ReadBookActivity
+                            onParagraphModeClick = {
+                                (callBack as? ReadBookActivity)?.toggleParagraphMode()
+                            },
                             onEffectiveReplacesClick = { callBack.showEffectiveReplaces() },
                             onLogClick = { callBack.showLog() },
                             onHelpClick = { callBack.showHelp() },

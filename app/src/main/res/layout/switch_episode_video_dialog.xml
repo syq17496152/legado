@@ -42,11 +42,37 @@
             android:textSize="@dimen/text_14sp"
             android:textStyle="bold" />
 
+    </LinearLayout>
+
+    <!-- 2026-11-26：倒序与分组胶囊同一行右侧（竞品口径）；内嵌时 listCount 隐藏，本行不占多余高度 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <HorizontalScrollView
+            android:id="@+id/group_scroll"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/group_row"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+
+        </HorizontalScrollView>
+
         <!-- 正序 / 倒序切换（2026-10-24 用户需求）：最新集在前时可一键切换 -->
         <TextView
             android:id="@+id/order_toggle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:focusable="true"
@@ -59,21 +85,6 @@
             tools:text="倒序" />
 
     </LinearLayout>
-
-    <HorizontalScrollView
-        android:id="@+id/group_scroll"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:overScrollMode="never"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:id="@+id/group_row"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal" />
-
-    </HorizontalScrollView>
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/episode_grid"

@@ -113,9 +113,8 @@ object HlsManifestParser {
     fun hasEndList(playlist: String): Boolean =
         playlist.lineSequence().any { it.trim().startsWith("#EXT-X-ENDLIST") }
 
-    /** 是否存在字节区间分片（本期不预取） */
-    fun hasByteRange(playlist: String): Boolean =
-        playlist.lineSequence().any { it.trim().startsWith("#EXT-X-BYTERANGE") }
+    /** 是否存在字节区间分片（本期不预取；判定与下载侧同源，避免两套解析漂移） */
+    fun hasByteRange(playlist: String): Boolean = M3u8Parser.hasByteRangeSegments(playlist)
 
     /** 绝对地址解析（复用 M3u8Parser 的既有实现，避免两套解析漂移） */
     fun resolve(base: String, path: String): String = M3u8Parser.resolveRelative(base, path)

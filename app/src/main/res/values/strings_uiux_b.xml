@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ui-ux-consolidation-20261126 窗口 B 独占字符串（AD-13 / AD-23 / AD-26）。
+  规则：前缀 uiux_b_；禁止重定义既有 key；values 与 values-zh 必须成对维护。
+-->
+<resources>
+    <!-- 3.1 主题设置三分区标题：用标题编码「主题模式/应用主题/界面形态/阅读主题」四层（不改 SettingPageSpec 结构） -->
+    <string name="uiux_b_theme_section_appearance">Appearance &amp; immersion (day/night switched from My page or the top-bar icon)</string>
+    <string name="uiux_b_theme_section_theme_nav">Theme &amp; interface form (theme packages / bottom bar / top bar / navigation bar / book info / bubbles)</string>
+    <string name="uiux_b_theme_section_elements">Templates &amp; resources (reading appearance / page template packages / resource center / covers)</string>
+
+    <!-- 6.3b 阅读页面模板包（管理）：与阅读内「启用页面模板」语义区分（AD-13 v3.1） -->
+    <string name="uiux_b_reader_template_manage_title">Reading page template packages (manage)</string>
+    <string name="uiux_b_reader_template_manage_summary">Manage reading page appearance packages (applies to online content, local txt and md only)</string>
+
+    <!-- 6.8a 界面组件管理（AD-23）：主题/顶栏/导航栏/封面/气泡合并入口 -->
+    <string name="uiux_b_interface_component_manage">Interface component management</string>
+    <string name="uiux_b_interface_component_manage_summary">Manage theme, top bar, navigation bar, cover and bubble packages in one place</string>
+
+    <!-- 6.8a 气泡 Tab 文案（原 Activity 内硬编码，抽出为资源以复用同一 Screen） -->
+    <string name="uiux_b_bubble_uploading">Uploading bubble package</string>
+    <string name="uiux_b_bubble_size_scale">Size scale</string>
+    <string name="uiux_b_bubble_import_net">Import from URL</string>
+    <string name="uiux_b_bubble_upload_success">Upload succeeded</string>
+    <string name="uiux_b_bubble_svg_template">SVG template</string>
+    <string name="uiux_b_bubble_custom_default_name">Custom paragraph bubble</string>
+    <string name="uiux_b_bubble_create_manual">Create manually</string>
+    <string name="uiux_b_bubble_import_zip">Import zip</string>
+    <string name="uiux_b_bubble_action_apply">Apply</string>
+    <string name="uiux_b_bubble_action_export_zip">Export zip</string>
+    <string name="uiux_b_bubble_action_share_file">Share file</string>
+    <string name="uiux_b_bubble_action_share_link">Share direct link</string>
+    <string name="uiux_b_bubble_action_delete_both">Delete both</string>
+
+    <!-- 6.11 阅读菜单「正文处理」二级菜单（AD-26） -->
+    <string name="uiux_b_content_process">Content processing</string>
+
+    <!-- 4.2/4.3 订阅分组长按操作（AD-08） -->
+    <string name="uiux_b_rss_folder_actions_title">Folder actions</string>
+    <string name="uiux_b_rss_folder_change_cover">Change cover</string>
+    <string name="uiux_b_rss_folder_rename">Rename group</string>
+    <string name="uiux_b_rss_folder_rename_duplicate">A group with this name already exists</string>
+    <string name="uiux_b_rss_folder_rename_reserved">This name is reserved for system groups</string>
+    <string name="uiux_b_rss_folder_edit">Edit group</string>
+    <string name="folder_empty">No items</string>
+    <string name="folder_mosaic_size">Folder mosaic</string>
+    <string name="folder_auto_name_prefix">Folder</string>
+    <string name="folder_drag_hint">Long press to edit, drag icons to merge</string>
+    <string name="folder_delete">Delete folder</string>
+    <string name="folder_tile_fallback">S</string>
+    <string name="folder_drop_done">Folder updated</string>
+    <string name="folder_undo">Undo</string>
+    <string name="rss_source_add_rules">New RSS source</string>
+    <string name="rss_source_add_javascript">New JS RSS source</string>
+    <string name="explore_folder_view">Folder view</string>
+    <string name="explore_view_toggle">Switch folder/list</string>
+
+    <!-- 5.1/5.3 订阅搜索按布局维度筛选（AD-09） -->
+    <string name="uiux_b_search_type_header">Type</string>
+    <string name="uiux_b_all_sources">All sources</string>
+</resources>

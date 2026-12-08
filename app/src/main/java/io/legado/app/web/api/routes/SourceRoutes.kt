@@ -1,8 +1,10 @@
 package io.legado.app.web.api.routes
 
 import fi.iki.elonen.NanoHTTPD.Method
+import io.legado.app.api.ReturnData
 import io.legado.app.api.controller.BookSourceController
 import io.legado.app.api.controller.RssSourceController
+import io.legado.app.service.kernel.BookSourceKernel
 import io.legado.app.web.TokenManager.Level
 import io.legado.app.web.api.ApiRoute
 
@@ -35,6 +37,29 @@ object SourceRoutes {
         // JS 单文件书源脚本（凭据级内容独立端点：普通 getBookSource 不下发脚本）
         ApiRoute(Method.GET, "/getBookSourceScript", Level.MANAGE, mcpToolName = "js_source_export") { ctx ->
             BookSourceController.getScript(ctx.parameters)
+        },
+        // ---- R-KO-01 第三方插件兼容端点（薄包装，业务全部在 Kernel；不投影为 MCP 工具）----
+        // 跨源搜书：取权重最高的前 N 个支持搜索的启用源，各搜第 1 页
+        ApiRoute(Method.GET, "/searchBook", Level.READONLY) { ctx ->
+            ReturnData().setData(
+                BookSourceKernel.searchBooks(
+                    key = ctx.requireParam("key"),
+                    maxSources = ctx.intParam("maxSources", 3),
+                )
+            )
+        },
+        // 可换源候选（按 weight/respondTime/customOrder 排序，不含凭据）
+        ApiRoute(Method.GET, "/getAvailableBookSource", Level.READONLY) { ctx ->
+            ReturnData().setData(BookSourceKernel.availableForBook(ctx.requireParam("bookUrl")))
+        },
+        // 自动换源是**破坏性写操作**（改写书籍 origin/bookUrl）⇒ MANAGE，过渡期也强制令牌
+        ApiRoute(Method.POST, "/autoChangeBookSource", Level.MANAGE) { ctx ->
+            ReturnData().setData(
+                BookSourceKernel.autoChange(
+                    bookUrl = ctx.requireParam("bookUrl"),
+                    maxCandidates = ctx.intParam("maxCandidates", 3),
+                )
+            )
         },
         ApiRoute(Method.POST, "/saveBookSourceScript", Level.MANAGE, mcpToolName = "js_source_save") { ctx ->
             BookSourceController.saveScript(ctx.postData)

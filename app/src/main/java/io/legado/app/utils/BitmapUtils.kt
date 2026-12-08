@@ -12,6 +12,8 @@ import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.NinePatchDrawable
 import com.google.android.renderscript.Toolkit
+import io.legado.app.help.MemoryPressure
+import io.legado.app.help.memory.PixelBudget
 import java.io.*
 import kotlin.math.*
 
@@ -36,7 +38,7 @@ object BitmapUtils {
             // inJustDecodeBounds如果设置为true,仅仅返回图片实际的宽和高,宽和高是赋值给opts.outWidth,opts.outHeight;
             op.inJustDecodeBounds = true
             BitmapFactory.decodeFileDescriptor(fis.fd, null, op)
-            op.inSampleSize = calculateInSampleSize(op, width, height)
+            op.inSampleSize = sampleSizeWithBudget(op, width, height)
             op.inJustDecodeBounds = false
             BitmapFactory.decodeFileDescriptor(fis.fd, null, op)
         }
@@ -58,7 +60,7 @@ object BitmapUtils {
             BitmapFactory.decodeStream(it, null, options)
         } ?: return null
         if (options.outWidth <= 0 || options.outHeight <= 0) return null
-        options.inSampleSize = calculateInSampleSize(options, width, height)
+        options.inSampleSize = sampleSizeWithBudget(options, width, height)
         options.inJustDecodeBounds = false
         preferredConfig?.let { options.inPreferredConfig = it }
         return inputFactory()?.use {
@@ -84,14 +86,35 @@ object BitmapUtils {
      * @param height 想要显示的图片的高度
      * @return
      */
+    /**
+     * 在原有单边采样基础上叠加像素预算：
+     * 宽/高任一有效时，用 [PixelBudget] 同时约束宽、高与总像素；否则保持旧行为。
+     */
+    private fun sampleSizeWithBudget(
+        options: BitmapFactory.Options,
+        width: Int? = null,
+        height: Int? = null
+    ): Int {
+        if (width == null || width <= 0) return calculateInSampleSize(options, width, height)
+        val target = PixelBudget.clamp(
+            srcWidth = options.outWidth,
+            srcHeight = options.outHeight,
+            viewportWidth = width,
+            viewportHeight = height ?: options.outHeight,
+            available = MemoryPressure.availableMemory(),
+            level = MemoryPressure.currentLevel
+        )
+        return max(target.inSampleSize, calculateInSampleSize(options, width, height))
+    }
+
     private fun calculateInSampleSize(
         options: BitmapFactory.Options,
         width: Int? = null,
         height: Int? = null
     ): Int {
-        //获取比例大小
-        val wRatio = width?.let { options.outWidth / it } ?: -1
-        val hRatio = height?.let { options.outHeight / it } ?: -1
+        //获取比例大小（期望尺寸 <=0 视为「该维不限制」：原实现直接整除，width=0 会抛 ArithmeticException）
+        val wRatio = imageSampleRatio(options.outWidth, width)
+        val hRatio = imageSampleRatio(options.outHeight, height)
         //如果超出指定大小，则缩小相应的比例
         return when {
             wRatio > 1 && hRatio > 1 -> max(wRatio, hRatio)
@@ -190,8 +213,7 @@ object BitmapUtils {
         options: BitmapFactory.Options,
         minSideLength: Int,
         maxNumOfPixels: Int
-    ): Int {
-        val initialSize = computeInitialSampleSize(options, minSideLength, maxNumOfPixels)
+    ): Int {        val initialSize = computeInitialSampleSize(options, minSideLength, maxNumOfPixels)
         var roundedSize: Int
         if (initialSize <= 8) {
             roundedSize = 1
@@ -421,3 +443,4 @@ fun Bitmap.compressPreservingAlpha(outputStream: OutputStream, jpegQuality: Int 
         outputStream
     )
 }
+

@@ -12,6 +12,8 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.ai.AiImageGalleryManager
+import io.legado.app.help.MemoryPressure
+import io.legado.app.help.cache.CacheTierPolicy
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.localBook.LocalBook
@@ -70,15 +72,34 @@ object BookHelp {
         return downloadDir.getFile(cacheFolderName, book.getFolderName())
     }
 
+    /** W4-5.3：该书目录是否已有正文缓存（任一 `.nb` 文件）—— 自动追更的前置条件。 */
+    fun hasAnyCachedContent(book: Book): Boolean {
+        return getCacheDir(book).listFiles()
+            ?.any { it.isFile && it.name.endsWith(".nb") } == true
+    }
+
     fun clearCache() {
         FileUtils.delete(
             FileUtils.getPath(downloadDir, cacheFolderName)
         )
+        // W4-5.4：全局清除 ⇒ 代次前进，在途写入落盘前会被判定为过期
+        CacheWriteGuard.invalidateAll()
     }
 
     fun clearCache(book: Book) {
         val filePath = FileUtils.getPath(downloadDir, cacheFolderName, book.getFolderName())
         FileUtils.delete(filePath)
+        // W4-5.4：本书清除 ⇒ 代次前进，避免在途写入把刚清掉的章节又写回来
+        CacheWriteGuard.invalidate(book.bookUrl)
+        // W4-5.2：手动清空缓存即解除「整本缓存免淘汰」标记，避免残留标记误导后续预算判定
+        kotlin.runCatching {
+            runBlocking(IO) {
+                appDb.bookDao.getBook(book.bookUrl)?.takeIf { it.cachePinned }?.let {
+                    it.cachePinned = false
+                    appDb.bookDao.update(it)
+                }
+            }
+        }
     }
 
     fun updateCacheFolder(oldBook: Book, newBook: Book) {
@@ -99,58 +120,24 @@ object BookHelp {
     }
 
     /**
-     * 目录刷新后迁移章节缓存文件(nb 主内容 + nr 去重标题标记)
-     * 简化说明:按 URL 精确匹配 + 标题兜底(单匹配),仅处理在线书,跳过卷章节
-     * 已知上限:章节 URL 变更且标题匹配不唯一时迁移不到,对应缓存将重新下载
-     * 升级路径:Phase 4/5 搬入 archive BookHelp 后替换为 contentCacheIdentity 全量迁移
+     * 目录刷新后迁移章节缓存文件(nb 主内容 + nr 去重标题标记)。
+     * 实现见 [ChapterCacheRemapper]（含 T1-42 内容指纹闸门）。
      */
     fun remapContentCache(
         book: Book,
         oldChapters: List<BookChapter>,
         newChapters: List<BookChapter>
     ) {
-        if (book.isLocal || oldChapters.isEmpty() || newChapters.isEmpty()) return
-        val oldByUrl = oldChapters
-            .filter { !it.isVolume && it.url.isNotBlank() }
-            .associateBy { it.url }
-        val oldByTitle = oldChapters
-            .groupBy { it.title.trim() }
-            .mapValues { (_, value) -> value.singleOrNull() }
-        newChapters.forEach { newChapter ->
-            val oldChapter = oldByUrl[newChapter.url]
-                ?: oldByTitle[newChapter.title.trim()]
-                ?: return@forEach
-            migrateChapterCacheFile(book, oldChapter, newChapter, "nb")
-            migrateChapterCacheFile(book, oldChapter, newChapter, "nr")
-        }
+        ChapterCacheRemapper.remap(book, oldChapters, newChapters)
     }
 
-    private fun migrateChapterCacheFile(
-        book: Book,
-        oldChapter: BookChapter,
-        newChapter: BookChapter,
-        suffix: String
-    ) {
-        if (oldChapter.getFileName(suffix) == newChapter.getFileName(suffix)) return
-        val target = downloadDir.getFile(
+    /** 章节缓存文件定位（nb/nr），供迁移与指纹计算共用。 */
+    internal fun getChapterCacheFile(book: Book, chapter: BookChapter, suffix: String): File {
+        return downloadDir.getFile(
             cacheFolderName,
             book.getFolderName(),
-            newChapter.getFileName(suffix)
+            chapter.getFileName(suffix)
         )
-        if (target.exists()) return
-        val source = downloadDir.getFile(
-            cacheFolderName,
-            book.getFolderName(),
-            oldChapter.getFileName(suffix)
-        )
-        if (!source.exists()) return
-        target.createFileIfNotExist()
-        kotlin.runCatching {
-            source.copyTo(target, overwrite = true)
-            if (source.absolutePath != target.absolutePath) {
-                source.delete()
-            }
-        }
     }
 
     /**
@@ -182,6 +169,32 @@ object BookHelp {
             FileUtils.delete("$filesDir/shareBookSource.json")
             FileUtils.delete("$filesDir/shareRssSource.json")
             FileUtils.delete("$filesDir/books.json")
+            // W4-5.2：三层磁盘预算淘汰（只动图片/音视频，正文永不淘汰）
+            evictOverBudgetCaches()
+        }
+    }
+
+    /**
+     * W4-5.2（E2 / R-NS-22）：按磁盘预算淘汰**可重建**资源。
+     *
+     * 口径：`CacheTierPolicy` 只计划 IMAGE / AUDIO；正文（`.nb/.nr`）与清单等 OTHER 一律不动；
+     * `Book.cachePinned`（整本缓存）的书整体豁免。日志只记数量，不落书名/目录名。
+     */
+    private fun evictOverBudgetCaches() {
+        val budget = CacheTierPolicy.budgets(
+            maxMemoryBytes = Runtime.getRuntime().maxMemory(),
+            smallHeap = MemoryPressure.isSmallHeap
+        )
+        val pinnedFolders = appDb.bookDao.all
+            .filter { it.cachePinned }
+            .mapTo(hashSetOf()) { it.getFolderName() }
+        val result = CacheBudgetSweeper.sweep(
+            root = downloadDir.getFile(cacheFolderName),
+            pinnedFolders = pinnedFolders,
+            budget = budget
+        )
+        if (result.deletedFiles > 0) {
+            AppLog.putInfo("缓存预算淘汰 ${result.deletedFiles} 个可重建文件（图片/音视频），正文保留")
         }
     }
 
@@ -299,10 +312,17 @@ object BookHelp {
             bookChapter.getFileName(),
         )
         val tmpFile = File("${file.absolutePath}.tmp")
+        // W4-5.4：写入代次快照 —— 落盘前若代次变了（期间执行过清除）则丢弃临时文件
+        val guard = CacheWriteGuard.snapshot(book.bookUrl)
         try {
             tmpFile.writeText(content)
+            if (!CacheWriteGuard.isCurrent(book.bookUrl, guard)) {
+                return
+            }
             if (!tmpFile.renameTo(file)) {
-                file.writeText(content)
+                if (CacheWriteGuard.isCurrent(book.bookUrl, guard)) {
+                    file.writeText(content)
+                }
             }
         } catch (e: IOException) {
             // 写前判据与真实写入之间有窗口（并发写/瞬时占满/目录只读）⇒ 撞上磁盘满或无权限时同样提示；
@@ -326,7 +346,12 @@ object BookHelp {
             val matcher = AppPattern.imgPattern.matcher(content)
             while (matcher.find()) {
                 val src = matcher.group(1) ?: continue
-                val mSrc = NetworkUtils.getAbsoluteURL(bookChapter.url, src)
+                // N-01：本地 file/content URI 直通，避免 getAbsoluteURL 破坏本地 scheme
+                val mSrc = if (src.startsWith("file:") || src.startsWith("content:")) {
+                    src
+                } else {
+                    NetworkUtils.getAbsoluteURL(bookChapter.url, src)
+                }
                 emit(mSrc)
             }
         }
@@ -433,12 +458,14 @@ object BookHelp {
 
     @Synchronized
     fun writeImage(book: Book, src: String, bytes: ByteArray) {
-        getImage(book, src).createFileIfNotExist().writeBytes(bytes)
+        // T1-11：原子写，避免中断留下半截/0 字节图片
+        ImageFileAtomic.write(getImage(book, src), bytes)
     }
 
     @Synchronized
     fun isImageExist(book: Book, src: String): Boolean {
-        return getImage(book, src).exists()
+        // T1-11：0 字节视为未缓存（原 `exists()` 会把中断残留当命中，永不重下）
+        return ImageFileAtomic.isUsable(getImage(book, src))
     }
 
     fun getImageSuffix(src: String): String {
@@ -513,9 +540,7 @@ object BookHelp {
         }
     }
 
-    /**
-     * 检测图片是否下载
-     */
+    /** 检测图片是否下载。T1-12：已知格式读文件头判活（免逐张 decode），未知格式回落 decode；删图与写图同锁。 */
     fun hasImageContent(book: Book, bookChapter: BookChapter): Boolean {
         if (!hasContent(book, bookChapter)) {
             return false
@@ -528,17 +553,19 @@ object BookHelp {
             while (matcher.find()) {
                 val src = matcher.group(1)!!
                 val image = getImage(book, src)
-                if (!image.exists()) {
+                if (!ImageFileAtomic.isUsable(image)) {
                     ret = false
                     continue
                 }
+                // 已知格式（PNG/JPEG/GIF/WEBP/BMP）直接判有效，省掉一次解码器初始化
+                if (ImageCacheValidator.detectKnownImage(image) == true) continue
                 BitmapFactory.decodeFile(image.absolutePath, op)
                 if (op.outWidth < 1 && op.outHeight < 1) {
                     if (SvgUtils.getSize(image.absolutePath) != null) {
                         continue
                     }
                     ret = false
-                    image.delete()
+                    ImageCacheValidator.deleteInvalid(image)
                 }
             }
         }

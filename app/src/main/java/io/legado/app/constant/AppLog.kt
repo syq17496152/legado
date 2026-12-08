@@ -3,6 +3,7 @@ package io.legado.app.constant
 import android.util.Log
 import io.legado.app.BuildConfig
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.log.DiagEvent
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.toastOnUi
 import splitties.init.appCtx
@@ -66,6 +67,14 @@ object AppLog {
     const val TAG_CODE_EDIT = "CodeEdit"
     const val TAG_CRASH_REPORT = "CrashReport"      // 崩溃上报（MainActivity）
     const val TAG_DEVICE_INFO = "DeviceInfo"        // ExoPlayer 播放域设备信息（DeviceInfoHelper）
+    // NB-12：结构化诊断事件统一采集面（字段契约见 DiagEvent；采集：adb logcat -s DiagTrace）
+    const val TAG_DIAG = "DiagTrace"
+
+    // NB-12：事件结果常量（供埋点调用方直接引用，避免各写字符串出现拼写漂移）
+    const val RESULT_OK = DiagEvent.RESULT_OK
+    const val RESULT_FAIL = DiagEvent.RESULT_FAIL
+    const val RESULT_SKIP = DiagEvent.RESULT_SKIP
+    const val RESULT_CANCEL = DiagEvent.RESULT_CANCEL
 
     enum class Level { ERROR, WARN, INFO, DEBUG }
 
@@ -73,7 +82,9 @@ object AppLog {
         val time: Long,
         val message: String,
         val throwable: Throwable? = null,
-        val level: Level = Level.ERROR
+        val level: Level = Level.ERROR,
+        /** W4-5.15（R-NS-04）：模块 Tag（仅 [putDebugWithTag] 写入；普通 put 无 tag） */
+        val tag: String? = null
     )
 
     private val mLogs = arrayListOf<LogEntry>()
@@ -208,6 +219,107 @@ object AppLog {
     /** 测试钩子（F9/2.17 单测）：采样计数快照（key → 累计条数） */
     internal fun sampleSnapshot(): Map<String, Long> = sampleCounters.toMap()
 
+    // ---------------- NB-12d：结构化诊断事件（统一埋点入口 + 限流 + 统一错误信封） ----------------
+
+    /**
+     * 同 scene+step 1s 内最多 5 条。
+     * 目的：新增埋点必须自我约束，否则「补日志」会反向放大 logcat 体积（历史上 I+E 双写已造成 2~3× 冗余）。
+     */
+    private val eventLimiter = DiagEvent.RateLimiter(windowMs = 1000L, maxPerWindow = 5)
+
+    /** 测试钩子（NB-12d 单测）：限流决策（不落 logcat，可在纯 JVM 断言计数） */
+    internal fun eventDecision(scene: String, step: String, nowMs: Long): DiagEvent.RateLimiter.Decision =
+        eventLimiter.offer("$scene/$step", nowMs)
+
+    /** 测试钩子（NB-12d 单测）：结果 → 日志级别推导（级别纠偏的语义锚点） */
+    internal fun eventLevel(result: String?): Level =
+        if (DiagEvent.isFailure(result)) Level.WARN else Level.INFO
+
+    /**
+     * 结构化诊断事件（NB-12 唯一新增埋点入口）。
+     *
+     * - 字段契约：`scene/step/trace/elapsedMs/result/code/hint/extras`（值经 [DiagEvent.sanitize] 脱敏）
+     * - 级别：ok/skip/cancel → INFO；其余 → WARN（真异常走 [putErrorEnvelope] 或 putError，保证 ERROR 只留真错误）
+     * - 限流：同 scene+step 1s 内 >5 条被抑制，下一条追加 `suppressed=N`，既不刷屏也不丢计数
+     * - 采集：`adb logcat -s DiagTrace`（级别过滤用 `DiagTrace:W` / `DiagTrace:I`）
+     *
+     * @return 是否真实输出（被限流时 false，便于单测断言）
+     */
+    @Synchronized
+    fun putEvent(
+        scene: String,
+        step: String,
+        result: String = RESULT_OK,
+        traceId: String = DiagEvent.NO_TRACE,
+        elapsedMs: Long? = null,
+        code: String? = null,
+        hint: String? = null,
+        extras: Map<String, Any?> = emptyMap()
+    ): Boolean {
+        // 先过限流再拼串：被抑制时不做格式化开销
+        val decision = eventLimiter.offer("$scene/$step")
+        if (!decision.emit) return false
+        val line = DiagEvent.formatEvent(
+            scene = scene,
+            step = step,
+            traceId = traceId,
+            elapsedMs = elapsedMs,
+            result = result,
+            code = code,
+            hint = hint,
+            extras = extras
+        )
+        putDebugWithTag(TAG_DIAG, withSuppressed(line, decision.suppressed), null, eventLevel(result))
+        return true
+    }
+
+    /**
+     * 统一错误信封：失败场景必带 `step + code(+hint)`，杜绝「一句无上下文的错误文案」。
+     * 级别固定 WARN（ERROR 仅用于未捕获异常/落盘失败等真错误）；同 scene+step 与 [putEvent] 共享限流窗口。
+     *
+     * @param code 失败原因码（见 nf07-observability-gaps §7.2，如 NET_429 / PARSE_EMPTY / STALE_DISCARD）
+     */
+    @Synchronized
+    fun putErrorEnvelope(
+        scene: String,
+        step: String,
+        code: String,
+        hint: String? = null,
+        traceId: String = DiagEvent.NO_TRACE,
+        elapsedMs: Long? = null,
+        throwable: Throwable? = null
+    ): Boolean {
+        val decision = eventLimiter.offer("$scene/$step")
+        if (!decision.emit) return false
+        val line = DiagEvent.formatEvent(
+            scene = scene,
+            step = step,
+            traceId = traceId,
+            elapsedMs = elapsedMs,
+            result = RESULT_FAIL,
+            code = code,
+            hint = hint
+        )
+        putDebugWithTag(TAG_DIAG, withSuppressed(line, decision.suppressed), throwable, Level.WARN)
+        return true
+    }
+
+    private fun withSuppressed(line: String, suppressed: Int): String =
+        if (suppressed > 0) "$line suppressed=$suppressed" else line
+
+    /**
+     * NB-12a：分段耗时汇总（S1~S5）。一次用户动作仅一条，故不参与限流。
+     * 与 [DiagEvent.formatSegments] 的 sumMs/totalMs 偏差一并输出，便于直接判断埋点是否成链。
+     */
+    fun putSegments(scene: String, traceId: String, segments: Map<String, Long>, totalMs: Long? = null) {
+        putDebugWithTag(
+            TAG_DIAG,
+            "scene=$scene ${DiagEvent.formatSegments(traceId, segments, totalMs)}",
+            null,
+            Level.INFO
+        )
+    }
+
     @Synchronized
     fun putNotSave(message: String?, throwable: Throwable? = null, toast: Boolean = false) {
         message ?: return
@@ -287,10 +399,13 @@ object AppLog {
         message ?: return
         val safeMsg = truncateSafely(message)
         // V-004-P0-ImageLog: recordLog 关闭时，ERROR/WARN/INFO 级别仍输出到 logcat（确保关键日志可采集）
-        // R3-P0: 新增 INFO 级别输出（视频预缓冲埋点需要 INFO 级别日志在 release 包可采集）
         if (!recordLogOrOff()) {
-            if (level == Level.ERROR || level == Level.WARN || level == Level.INFO) {
-                Log.e(tag, safeMsg, throwable)
+            // NB-12d 级别纠偏：此前 WARN/INFO 一律走 Log.e，导致正常事件把真错误淹没（E 行=264 正常事件）
+            when (level) {
+                Level.ERROR -> Log.e(tag, safeMsg, throwable)
+                Level.WARN -> Log.w(tag, safeMsg, throwable)
+                Level.INFO -> Log.i(tag, safeMsg, throwable)
+                Level.DEBUG -> if (BuildConfig.BUILD_DEBUG) Log.d(tag, safeMsg, throwable)
             }
             return
         }
@@ -298,10 +413,13 @@ object AppLog {
         else "$safeMsg\n${throwable.stackTraceToString()}"
         LogUtils.d(tag, fileMsg)
         if (mLogs.size >= MAX_LOG_SIZE) mLogs.removeLastOrNull()
-        mLogs.add(0, LogEntry(System.currentTimeMillis(), safeMsg, throwable, level))
-        // V-004-P0-ImageLog: ERROR/WARN/INFO 级别在 release 包也输出到 logcat（DEBUG 保留守卫避免噪音）
-        if (BuildConfig.BUILD_DEBUG || level == Level.ERROR || level == Level.WARN || level == Level.INFO) {
-            Log.e(tag, safeMsg, throwable)
+        mLogs.add(0, LogEntry(System.currentTimeMillis(), safeMsg, throwable, level, tag))
+        // NB-12d：ERROR/WARN/INFO 在 release 也输出（采集口径由 `-s TAG:E` 改为 `-s TAG:I/W`），DEBUG 仅 debug 包
+        when (level) {
+            Level.ERROR -> Log.e(tag, safeMsg, throwable)
+            Level.WARN -> Log.w(tag, safeMsg, throwable)
+            Level.INFO -> Log.i(tag, safeMsg, throwable)
+            Level.DEBUG -> if (BuildConfig.BUILD_DEBUG) Log.d(tag, safeMsg, throwable)
         }
     }
 
@@ -328,12 +446,14 @@ object AppLog {
         }
         mLogs.add(0, LogEntry(System.currentTimeMillis(), safeMsg, throwable, level))
         // R3-P0: ERROR/WARN/INFO 级别日志在 release 包也输出到 logcat（确保关键日志可采集）
-        // 根因：原 BuildConfig.BUILD_DEBUG 守卫导致 release 包 putWarn/putInfo 不输出 logcat，
-        //       视频预缓冲埋点日志在正式包丢失，无法定位线上问题
-        // 方案：ERROR/WARN/INFO 级别无条件 Log.e 输出，DEBUG 保留 DEBUG 守卫（避免 release 包 logcat 噪音）
-        if (BuildConfig.BUILD_DEBUG || level == Level.ERROR || level == Level.WARN || level == Level.INFO) {
-            val stackTrace = Thread.currentThread().stackTrace
-            Log.e(stackTrace[3].className, safeMsg, throwable)
+        // NB-12d 级别纠偏：按真实级别选 logcat 通道（此前 WARN/INFO/DEBUG 一律 Log.e，真错误被淹没；
+        //                DEBUG 保留构建守卫，避免 release 包 logcat 噪音）
+        val tag = Thread.currentThread().stackTrace[3].className
+        when (level) {
+            Level.ERROR -> Log.e(tag, safeMsg, throwable)
+            Level.WARN -> Log.w(tag, safeMsg, throwable)
+            Level.INFO -> Log.i(tag, safeMsg, throwable)
+            Level.DEBUG -> if (BuildConfig.BUILD_DEBUG || recordLogOrOff()) Log.d(tag, safeMsg, throwable)
         }
     }
 

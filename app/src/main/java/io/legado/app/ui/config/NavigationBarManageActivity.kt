@@ -1181,7 +1181,7 @@ class NavigationBarManageActivity : BaseActivity<ViewBinding>(), ColorPickerDial
 }
 
 @Composable
-private fun NavigationBarPackageManageScreen(
+internal fun NavigationBarPackageManageScreen(
     entries: List<NavigationBarIconConfig.Entry>,
     activeDirName: String,
     isNightMode: Boolean,

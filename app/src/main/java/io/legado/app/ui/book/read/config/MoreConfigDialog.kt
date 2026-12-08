@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
@@ -54,6 +55,7 @@ import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefString
 import io.legado.app.utils.removePref
 import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.startActivity
 
 /**
  * 更多阅读设置（偏好面板型弹框迁移 ComposeDialogFragment + AppDialogFrame，设置行按原交互语义重组）
@@ -171,6 +173,11 @@ class MoreConfigDialog() : ComposeDialogFragment() {
                 postEvent(EventBus.UP_CONFIG, arrayListOf(5))
             }
 
+            // AD-24 / 9.3：OLED 纯黑开关变更后刷新阅读背景（bgMeanColor / PageView / 导航栏取色）
+            PreferKey.oledPureBlack -> {
+                postEvent(EventBus.UP_CONFIG, arrayListOf(5))
+            }
+
             PreferKey.showBrightnessView -> {
                 postEvent(PreferKey.showBrightnessView, "")
             }
@@ -187,6 +194,13 @@ class MoreConfigDialog() : ComposeDialogFragment() {
                 ChapterProvider.upLayout()
                 ReadBook.loadContent(false)
             }
+
+            // W4-5.6：校对叠加在正文处理入口生效，切换后重载本章（含前后预加载）才可见
+            PreferKey.proofreadOverlay -> ReadBook.loadContent(false)
+
+            // 页码清洗 / 语义接回同样只影响正文处理：原先未接线 ⇒ 切换后无任何变化
+            PreferKey.cleanPageNoise,
+            PreferKey.semanticParagraphMerge -> ReadBook.loadContent(false)
 
             PreferKey.showReadTitleAddition,
             PreferKey.readMenuAlpha -> {
@@ -268,6 +282,7 @@ class MoreConfigDialog() : ComposeDialogFragment() {
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // ===== 基础设置（AD-28：15 项，首屏可见）=====
                     ChoiceRow(
                         key = PreferKey.screenOrientation,
                         title = getString(R.string.screen_direction),
@@ -316,63 +331,16 @@ class MoreConfigDialog() : ComposeDialogFragment() {
                         valuesRes = R.array.progress_bar_behavior_value,
                         defaultValue = "page"
                     )
+                    // NF-06：四角跟随屏幕圆角（默认开；直角屏/平板/分屏策略自动不裁切）
                     SwitchRow(
-                        key = PreferKey.useZhLayout,
-                        title = getString(R.string.use_zh_layout),
+                        key = PreferKey.readScreenCorner,
+                        title = getString(R.string.read_screen_corner),
+                        defaultValue = true
+                    )
+                    SwitchRow(
+                        key = PreferKey.noAnimScrollPage,
+                        title = getString(R.string.no_anim_scroll_page),
                         defaultValue = false
-                    )
-                    SwitchRow(
-                        key = PreferKey.textFullJustify,
-                        title = getString(R.string.text_full_justify),
-                        defaultValue = true
-                    )
-                    SwitchRow(
-                        key = PreferKey.textBottomJustify,
-                        title = getString(R.string.text_bottom_justify),
-                        defaultValue = true
-                    )
-                    SwitchRow(
-                        key = PreferKey.adaptSpecialStyle,
-                        title = getString(R.string.adapt_special_style),
-                        defaultValue = true
-                    )
-                    SwitchRow(
-                        key = PreferKey.mouseWheelPage,
-                        title = getString(R.string.mouse_wheel_page),
-                        defaultValue = true
-                    )
-                    SwitchRow(
-                        key = PreferKey.volumeKeyPage,
-                        title = getString(R.string.volume_key_page),
-                        defaultValue = true
-                    )
-                    SwitchRow(
-                        key = PreferKey.volumeKeyPageOnPlay,
-                        title = getString(R.string.volume_key_page_on_play),
-                        defaultValue = false
-                    )
-                    SwitchRow(
-                        key = PreferKey.keyPageOnLongPress,
-                        title = getString(R.string.key_page_on_long_press),
-                        defaultValue = false
-                    )
-                    SettingActionRow(
-                        title = getString(R.string.page_touch_slop_title),
-                        summary = getString(R.string.page_touch_slop_summary, slopSquare.toString()),
-                        onClick = ::showPageTouchSlopDialog
-                    )
-                    SettingActionRow(
-                        title = getString(R.string.page_touch_click_title),
-                        summary = getString(R.string.page_touch_click_summary),
-                        onClick = ::showPageTouchClickDialog
-                    )
-                    var readMenuAlpha by remember { mutableIntStateOf(AppConfig.readMenuAlpha) }
-                    SettingActionRow(
-                        title = getString(R.string.read_menu_alpha),
-                        summary = getString(R.string.ui_layout_alpha_value, readMenuAlpha),
-                        onClick = {
-                            showReadMenuAlphaDialog(onUpdated = { readMenuAlpha = it })
-                        }
                     )
                     SwitchRow(
                         key = PreferKey.autoChangeSource,
@@ -389,10 +357,11 @@ class MoreConfigDialog() : ComposeDialogFragment() {
                         title = getString(R.string.show_brightness_view),
                         defaultValue = true
                     )
-                    SwitchRow(
-                        key = PreferKey.noAnimScrollPage,
-                        title = getString(R.string.no_anim_scroll_page),
-                        defaultValue = false
+                    // W4-5.16（D3）：翻页三项（类型/速度时长/滚动无动画）统一入口
+                    SettingActionRow(
+                        title = "翻页设置",
+                        summary = "动画类型、速度（时长）与滚动模式的统一设置",
+                        onClick = { startActivity<PageTurnSettingsActivity>() }
                     )
                     ChoiceRow(
                         key = PreferKey.clickImgWay,
@@ -401,47 +370,151 @@ class MoreConfigDialog() : ComposeDialogFragment() {
                         valuesRes = R.array.click_image_way_value,
                         defaultValue = "0"
                     )
-                    SwitchRow(
-                        key = PreferKey.optimizeRender,
-                        title = getString(R.string.enable_optimize_render),
-                        defaultValue = false,
-                        visible = CanvasRecorderFactory.isSupport
-                    )
+
+                    // ===== 高级设置（AD-28：21 项，默认收起；折叠头显示项数）=====
+                    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
                     SettingActionRow(
-                        title = getString(R.string.click_regional_config),
-                        onClick = {
-                            (activity as? ReadBookActivity)?.showClickRegionalConfig()
-                        }
+                        title = if (advancedExpanded) {
+                            getString(R.string.uiux_a_advanced_settings)
+                        } else {
+                            getString(
+                                R.string.uiux_a_advanced_settings_count,
+                                MoreConfigGroups.ADVANCED.size
+                            )
+                        },
+                        onClick = { advancedExpanded = !advancedExpanded }
                     )
-                    SwitchRow(
-                        key = KEY_DISABLE_RETURN_KEY,
-                        title = getString(R.string.disable_return_key),
-                        defaultValue = false
-                    )
-                    SettingActionRow(
-                        title = getString(R.string.custom_page_key),
-                        onClick = {
-                            showDialogFragment(PageKeyDialog())
-                        }
-                    )
-                    SwitchRow(
-                        key = PreferKey.expandTextMenu,
-                        title = getString(R.string.expand_text_menu),
-                        defaultValue = false
-                    )
-                    SettingActionRow(
-                        title = getString(R.string.content_select_menu_config),
-                        summary = getString(R.string.content_select_menu_config_summary),
-                        onClick = {
-                            ContentSelectMenuConfigDialog()
-                                .show(childFragmentManager, "contentSelectMenuConfig")
-                        }
-                    )
-                    SwitchRow(
-                        key = PreferKey.showReadTitleAddition,
-                        title = getString(R.string.show_read_title_addition),
-                        defaultValue = true
-                    )
+                    if (advancedExpanded) {
+                        SwitchRow(
+                            key = PreferKey.useZhLayout,
+                            title = getString(R.string.use_zh_layout),
+                            defaultValue = false
+                        )
+                        SwitchRow(
+                            key = PreferKey.textFullJustify,
+                            title = getString(R.string.text_full_justify),
+                            defaultValue = true
+                        )
+                        SwitchRow(
+                            key = PreferKey.textBottomJustify,
+                            title = getString(R.string.text_bottom_justify),
+                            defaultValue = true
+                        )
+                        SwitchRow(
+                            key = PreferKey.adaptSpecialStyle,
+                            title = getString(R.string.adapt_special_style),
+                            defaultValue = true
+                        )
+                        // NF-04：正文页码/翻页提示清洗（默认开，关闭即与现状一致）
+                        SwitchRow(
+                            key = PreferKey.cleanPageNoise,
+                            title = getString(R.string.clean_page_noise),
+                            defaultValue = true
+                        )
+                        // NF-08：语义段落接回（默认开，关闭即与改造前逐字节一致）
+                        SwitchRow(
+                            key = PreferKey.semanticParagraphMerge,
+                            title = getString(R.string.semantic_paragraph_merge),
+                            defaultValue = true
+                        )
+                        // W4-5.6（R-NS-05）：叠加 AI 校对 diff（默认关，关闭即与改造前一致）
+                        SwitchRow(
+                            key = PreferKey.proofreadOverlay,
+                            title = getString(R.string.proofread_overlay),
+                            defaultValue = false
+                        )
+                        SwitchRow(
+                            key = PreferKey.mouseWheelPage,
+                            title = getString(R.string.mouse_wheel_page),
+                            defaultValue = true
+                        )
+                        SwitchRow(
+                            key = PreferKey.volumeKeyPage,
+                            title = getString(R.string.volume_key_page),
+                            defaultValue = true
+                        )
+                        SwitchRow(
+                            key = PreferKey.volumeKeyPageOnPlay,
+                            title = getString(R.string.volume_key_page_on_play),
+                            defaultValue = false
+                        )
+                        SwitchRow(
+                            key = PreferKey.keyPageOnLongPress,
+                            title = getString(R.string.key_page_on_long_press),
+                            defaultValue = false
+                        )
+                        SettingActionRow(
+                            title = getString(R.string.page_touch_slop_title),
+                            summary = getString(R.string.page_touch_slop_summary, slopSquare.toString()),
+                            onClick = ::showPageTouchSlopDialog
+                        )
+                        SettingActionRow(
+                            title = getString(R.string.page_touch_click_title),
+                            summary = getString(R.string.page_touch_click_summary),
+                            onClick = ::showPageTouchClickDialog
+                        )
+                        var readMenuAlpha by remember { mutableIntStateOf(AppConfig.readMenuAlpha) }
+                        SettingActionRow(
+                            title = getString(R.string.read_menu_alpha),
+                            summary = getString(R.string.ui_layout_alpha_value, readMenuAlpha),
+                            onClick = {
+                                showReadMenuAlphaDialog(onUpdated = { readMenuAlpha = it })
+                            }
+                        )
+                        SwitchRow(
+                            key = PreferKey.optimizeRender,
+                            title = getString(R.string.enable_optimize_render),
+                            defaultValue = false,
+                            visible = CanvasRecorderFactory.isSupport
+                        )
+                        SettingActionRow(
+                            title = getString(R.string.click_regional_config),
+                            onClick = {
+                                (activity as? ReadBookActivity)?.showClickRegionalConfig()
+                            }
+                        )
+                        SwitchRow(
+                            key = KEY_DISABLE_RETURN_KEY,
+                            title = getString(R.string.disable_return_key),
+                            defaultValue = false
+                        )
+                        SettingActionRow(
+                            title = getString(R.string.custom_page_key),
+                            onClick = {
+                                showDialogFragment(PageKeyDialog())
+                            }
+                        )
+                        SwitchRow(
+                            key = PreferKey.expandTextMenu,
+                            title = getString(R.string.expand_text_menu),
+                            defaultValue = false
+                        )
+                        SettingActionRow(
+                            title = getString(R.string.content_select_menu_config),
+                            summary = getString(R.string.content_select_menu_config_summary),
+                            onClick = {
+                                ContentSelectMenuConfigDialog()
+                                    .show(childFragmentManager, "contentSelectMenuConfig")
+                            }
+                        )
+                        SwitchRow(
+                            key = PreferKey.showReadTitleAddition,
+                            title = getString(R.string.show_read_title_addition),
+                            defaultValue = true
+                        )
+                        // 6.2b / 9.7：正文插图超时/重试（默认关，标题已含"慢图超时/单次重试"）
+                        SwitchRow(
+                            key = PreferKey.imageLoadPolicyEnabled,
+                            title = getString(R.string.uiux_a_image_load_policy),
+                            defaultValue = false
+                        )
+                        // 9.3：OLED 纯黑背景（夜间无底图时纯黑，OLED 更省电）
+                        SwitchRow(
+                            key = PreferKey.oledPureBlack,
+                            title = getString(R.string.uiux_a_oled_pure_black),
+                            defaultValue = false
+                        )
+                    }
                 }
             },
             actions = {}
@@ -545,4 +618,53 @@ class MoreConfigDialog() : ComposeDialogFragment() {
     companion object {
         private const val KEY_DISABLE_RETURN_KEY = "disableReturnKey"
     }
+}
+
+/**
+ * AD-28 / 6.13：阅读设置 36 行分组（基础 15 + 高级 21）。
+ * 置于顶层 object（非 MoreConfigDialog 伴生）以便纯 JVM 单测安全加载（不触发 Compose 宿主类初始化）。
+ * action 类条目用稳定 token 占位，switch 类复用 PreferKey 常量。
+ */
+internal object MoreConfigGroups {
+    val BASIC = listOf(
+        PreferKey.screenOrientation,
+        PreferKey.keepLight,
+        PreferKey.hideStatusBar,
+        PreferKey.hideNavigationBar,
+        PreferKey.readBodyToLh,
+        PreferKey.paddingDisplayCutouts,
+        PreferKey.doublePageHorizontal,
+        PreferKey.progressBarBehavior,
+        PreferKey.readScreenCorner,
+        PreferKey.noAnimScrollPage,
+        PreferKey.autoChangeSource,
+        PreferKey.textSelectAble,
+        PreferKey.showBrightnessView,
+        PreferKey.clickImgWay,
+        "page_turn_settings"
+    )
+
+    val ADVANCED = listOf(
+        PreferKey.useZhLayout,
+        PreferKey.textFullJustify,
+        PreferKey.textBottomJustify,
+        PreferKey.adaptSpecialStyle,
+        PreferKey.cleanPageNoise,
+        PreferKey.semanticParagraphMerge,
+        PreferKey.proofreadOverlay,
+        PreferKey.mouseWheelPage,
+        PreferKey.volumeKeyPage,
+        PreferKey.volumeKeyPageOnPlay,
+        PreferKey.keyPageOnLongPress,
+        "page_touch_slop",
+        "page_touch_click",
+        "read_menu_alpha",
+        PreferKey.optimizeRender,
+        "click_regional_config",
+        "disableReturnKey",
+        "custom_page_key",
+        PreferKey.expandTextMenu,
+        "content_select_menu_config",
+        PreferKey.showReadTitleAddition
+    )
 }

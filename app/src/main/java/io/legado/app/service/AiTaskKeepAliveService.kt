@@ -38,7 +38,8 @@ class AiTaskKeepAliveService : BaseService() {
 
     override fun startForegroundNotification() {
         syncWakeLock()
-        startForeground(NotificationId.AiTaskService, createNotification().build())
+        // NB-01：常驻保活服务走 specialUse（API 34+），避免 dataSync 24h/6h 限额被系统静默停止
+        startForegroundCompat(NotificationId.AiTaskService, createNotification().build())
     }
 
     private fun upNotification() {

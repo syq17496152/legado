@@ -9,6 +9,9 @@ import org.jsoup.select.Elements
 import org.jsoup.select.NodeTraversor
 import org.jsoup.select.NodeVisitor
 
+/** 默认命名空间（`xmlns="..."` 无前缀）在前缀集合中的标记。 */
+private const val DEFAULT_NAMESPACE = ""
+
 
 fun Element.textArray(): Array<String> {
     val sb = StringUtil.borrowBuilder()
@@ -40,14 +43,31 @@ fun Element.textArray(): Array<String> {
 
 fun Element.findNS(tag: String, namespace: HashSet<String>): Elements {
     return select("*|$tag").filter { el ->
-        namespace.contains(el.tagName().substringBefore(":"))
+        val name = el.tagName()
+        if (name.contains(':')) {
+            namespace.contains(name.substringBefore(':'))
+        } else {
+            // 2026-12-02：DAV 服务器允许用**默认命名空间**（`xmlns="DAV:"`）声明，此时标签无前缀。
+            // 原实现只认前缀集合 ⇒ 默认命名空间下一条 response 都匹配不到，云备份列表变空。
+            namespace.contains(DEFAULT_NAMESPACE)
+        }
     }.toElements()
 }
 
 fun Element.findNSPrefix(namespaceURI: String): HashSet<String> {
-    return select("[^xmlns:]").map { element ->
-        element.attributes().filter { it.value == namespaceURI }.map { it.key.substring(6) }
-    }.flatten().toHashSet()
+    val prefixes = hashSetOf<String>()
+    // 必须用 `[^xmlns]`（同时匹配 `xmlns` 与 `xmlns:*`）：`[^xmlns:]` 匹配不到默认命名空间声明。
+    select("[^xmlns]").forEach { element ->
+        element.attributes().forEach { attribute ->
+            if (attribute.value != namespaceURI) return@forEach
+            val name = attribute.key
+            when {
+                name == "xmlns" -> prefixes.add(DEFAULT_NAMESPACE)
+                name.startsWith("xmlns:") -> prefixes.add(name.substring(6))
+            }
+        }
+    }
+    return prefixes
 }
 
 fun List<Element>.toElements() = Elements(this)

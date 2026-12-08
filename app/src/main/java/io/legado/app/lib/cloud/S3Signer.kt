@@ -21,8 +21,14 @@ object S3Signer {
         .ofPattern("yyyyMMdd", Locale.ROOT)
         .withZone(ZoneOffset.UTC)
 
-    fun sign(builder: Request.Builder, config: S3Config, method: String, url: HttpUrl, payloadHash: String) {
-        val now = Instant.now()
+    fun sign(
+        builder: Request.Builder,
+        config: S3Config,
+        method: String,
+        url: HttpUrl,
+        payloadHash: String,
+        now: Instant = Instant.now(),
+    ) {
         val amzDate = dateTimeFormatter.format(now)
         val date = dateFormatter.format(now)
         val host = url.host + when {
@@ -78,8 +84,10 @@ object S3Signer {
     }
 
     private fun canonicalUri(url: HttpUrl): String {
-        val path = url.encodedPath
-        return if (path.isBlank()) "/" else path
+        val path = if (url.encodedPath.isBlank()) "/" else url.encodedPath
+        // 2026-12-02 修复：AWS 规范要求除 unreserved（A-Za-z0-9-_.~）外全部百分号编码，
+        // 而 OkHttp 的 encodedPath 会保留 `*` ⇒ canonical URI 与签名串不一致（服务端 403）。
+        return path.replace("*", "%2A")
     }
 
     private fun canonicalQuery(url: HttpUrl): String {
@@ -112,6 +120,8 @@ object S3Signer {
         return URLEncoder.encode(this, "UTF-8")
             .replace("+", "%20")
             .replace("%7E", "~")
+            // 2026-12-02 修复：URLEncoder 不编码 `*`，但 AWS canonical query 要求 `%2A`
+            .replace("*", "%2A")
     }
 }
 

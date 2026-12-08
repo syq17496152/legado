@@ -56,6 +56,19 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
     var hasCustomBtn = false
     var bookSource: BookSource? = null
     private var changeSourceCoroutine: Coroutine<*>? = null
+    // NB-11：详情/目录各自代次（连点刷新、刷新中换源时旧响应不覆盖新数据）
+    // 读写跨线程（主线程换源 / IO 请求回调）⇒ @Volatile 保证可见性
+    @Volatile
+    private var infoVersion = 0
+
+    @Volatile
+    private var tocVersion = 0
+
+    // NB-11 补齐：换源任务代次（连续换源时旧任务不落地）
+    @Volatile
+    private var changeSourceVersion = 0
+    private var infoCoroutine: Coroutine<*>? = null
+    private var tocCoroutine: Coroutine<*>? = null
     val waitDialogData = MutableLiveData<Boolean>()
     val actionLive = MutableLiveData<String>()
 
@@ -179,16 +192,21 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
 
     private fun upCoverByRule(book: Book) {
         execute {
-            if (book.coverUrl.isNullOrBlank() && book.customCoverUrl.isNullOrBlank()) {
-                val coverUrl = BookCover.searchCover(book)
-                if (coverUrl.isNullOrBlank()) {
-                    return@execute
-                }
-                book.customCoverUrl = coverUrl
-                bookData.postValue(book)
-                if (inBookshelf) {
-                    saveBook(book)
-                }
+            if (!BookInfoRefreshGuard.shouldApplySearchedCover(book.coverUrl, book.customCoverUrl)) {
+                return@execute
+            }
+            val coverUrl = BookCover.searchCover(book)
+            if (coverUrl.isNullOrBlank()) {
+                return@execute
+            }
+            // NB-11 迟到守卫：搜索期间用户已手选封面或信息刷新已带回封面时，放弃回写
+            if (!BookInfoRefreshGuard.shouldApplySearchedCover(book.coverUrl, book.customCoverUrl)) {
+                return@execute
+            }
+            book.customCoverUrl = coverUrl
+            bookData.postValue(book)
+            if (inBookshelf) {
+                saveBook(book)
             }
         }
     }
@@ -246,8 +264,27 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
                 context.toastOnUi(R.string.error_no_source)
                 return
             }
+            // NB-11：后发取消前发（连点刷新只保留最后一次请求）
+            infoCoroutine?.cancel()
+            val version = ++infoVersion
+            val expectedSourceUrl = bookSource.bookSourceUrl
             WebBook.getBookInfo(scope, bookSource, book, canReName = canReName)
+                .also { infoCoroutine = it }
                 .onSuccess(IO) {
+                    // NB-11：连点刷新/刷新中换源 ⇒ 旧响应丢弃（不写库、不 postValue、不触发目录刷新）
+                    if (BookInfoRefreshGuard.isStale(
+                            version,
+                            infoVersion,
+                            expectedSourceUrl,
+                            this@BookInfoViewModel.bookSource?.bookSourceUrl
+                        )
+                    ) {
+                        AppLog.putEvent(
+                            "book_info", "stale_discard", AppLog.RESULT_SKIP,
+                            extras = mapOf("scene" to "info", "version" to version, "current" to infoVersion)
+                        )
+                        return@onSuccess
+                    }
                     val displayBook = if (!inBookshelf) {
                         resolveShelfBook(it)?.also {
                             inBookshelf = true
@@ -297,8 +334,27 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
                 return
             }
             val oldBook = book.copy()
+            // NB-11：后发取消前发（刷新中换源/连点只保留最后一次目录请求）
+            tocCoroutine?.cancel()
+            val tocToken = ++tocVersion
+            val expectedTocSourceUrl = bookSource.bookSourceUrl
             WebBook.getChapterList(scope, bookSource, book, runPreUpdateJs, isFromBookInfo = isFromBookInfo)
+                .also { tocCoroutine = it }
                 .onSuccess(IO) {
+                    // NB-11：乱序/换源后的旧目录不写库、不 remap（防止旧目录覆盖新目录）
+                    if (BookInfoRefreshGuard.isStale(
+                            tocToken,
+                            tocVersion,
+                            expectedTocSourceUrl,
+                            this@BookInfoViewModel.bookSource?.bookSourceUrl
+                        )
+                    ) {
+                        AppLog.putEvent(
+                            "book_info", "stale_discard", AppLog.RESULT_SKIP,
+                            extras = mapOf("scene" to "toc", "version" to tocToken, "current" to tocVersion)
+                        )
+                        return@onSuccess
+                    }
                     if (inBookshelf) {
                         val oldChapterList = appDb.bookChapterDao.getChapterList(oldBook.bookUrl)
                         BookHelp.remapContentCache(oldBook, oldChapterList, it)
@@ -433,13 +489,25 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
 
     fun changeTo(source: BookSource, book: Book, toc: List<BookChapter>) {
         changeSourceCoroutine?.cancel()
+        // NB-11 补齐：换源自增代次 ⇒ ①使在途的详情/目录刷新失效（叠加源身份判据）
+        // ②使更早的换源任务即便越过取消点也无法落地
+        ++infoVersion
+        ++tocVersion
+        val changeToken = ++changeSourceVersion
         changeSourceCoroutine = execute {
+            if (BookInfoRefreshGuard.isStaleChangeSource(changeToken, changeSourceVersion)) {
+                return@execute
+            }
             bookSource = source.also {
                 hasCustomBtn = it.customButton
             }
             bookData.value?.migrateTo(book, toc)
             if (book.isWebFile) {
                 loadWebFile(book)
+            }
+            // 落地前复检：期间又发生换源 ⇒ 本次结果作废（不写库、不 postValue）
+            if (BookInfoRefreshGuard.isStaleChangeSource(changeToken, changeSourceVersion)) {
+                return@execute
             }
             if (inBookshelf) {
                 book.removeType(BookType.updateError)
@@ -450,7 +518,9 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
             bookData.postValue(book)
             chapterListData.postValue(toc)
         }.onFinally {
-            postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
+            if (!BookInfoRefreshGuard.isStaleChangeSource(changeToken, changeSourceVersion)) {
+                postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
+            }
         }
     }
 

@@ -2,7 +2,11 @@ plugins {
 //    id "com.android.application"
 //    id 'org.jetbrains.kotlin.android'
 //    id 'kotlin-parcelize'
-    id 'kotlin-kapt'  // Glide KSP 存在 Windows 跨盘 bug（C:\ vs F:\），暂保留 kapt
+    // 2026-11-30：移除 kotlin-kapt（唯一用途是 Glide）。本机 kapt 反复报
+    // "Duplicate class io.legado.app.utils.*"（javac 阶段同一 stub 被喂两次）并伴随
+    // transforms 目录移动锁竞争，clean/清暂存/换 GRADLE_USER_HOME 均无法消除。
+    // Room 早已走 KSP 且正常，Glide 5.x 官方提供 com.github.bumptech.glide:ksp 构件，
+    // 故统一到 KSP（见依赖区 ksp(libs.glide.ksp)），从根上消除 kapt 任务。
 //    id "com.google.devtools.ksp"
 
     alias libs.plugins.android.application
@@ -11,6 +15,7 @@ plugins {
     alias libs.plugins.kotlin.compose
     alias libs.plugins.room
     alias libs.plugins.ksp
+    alias libs.plugins.kover
 //    alias libs.plugins.google.services  // 禁用 Google Services，用于包名验证调试
 }
 
@@ -346,6 +351,30 @@ if (mdTiny) {
 //     ... 原排除配置已注释，Compose 现已作为正式依赖引入
 // }
 
+// === 覆盖率基线（AD-09 / tasks 5.4）：只统计核心三层 ===
+// service/kernel（业务内核）+ model（领域模型）+ help（工具层）；UI 不在口径内。
+kover {
+    reports {
+        filters {
+            includes {
+                classes(
+                        "io.legado.app.service.kernel.*",
+                        "io.legado.app.model.*",
+                        "io.legado.app.help.*"
+                )
+            }
+        }
+    }
+}
+
+// 2026-12-03 本地迭代 fast 档：AGP 对 debug 变体仍会创建 lintVital 任务（实测首次 fast 构建 10min，
+// lintVitalAnalyze/Report 是主要耗时之一），fast 档显式禁用；full/发版（debugNoMinify=false）不受影响。
+if (debugNoMinify) {
+    tasks.matching { it.name.startsWith("lintVital") && it.name.contains("AppDebug") }.configureEach {
+        enabled = false
+    }
+}
+
 dependencies {
     //compileOnly "com.android.tools.build:gradle:$agp_version"
     //noinspection GradleDependency,GradlePackageUpdate
@@ -422,6 +451,8 @@ dependencies {
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.viewpager2)
     implementation(libs.androidx.webkit)
+    // W2-3.2.4：闹钟补偿（15 分钟周期修复被系统删除的自动任务闹钟）
+    implementation(libs.androidx.work)
     implementation(libs.androidx.documentfile)
 
     //google
@@ -499,8 +530,10 @@ dependencies {
     //Glide
     implementation(libs.glide.glide)
     implementation(libs.glide.okhttp)
-    // KSP 存在 Windows 跨盘 bug（C:\Gradle缓存 vs F:\项目），暂用 kapt
-    kapt(libs.glide.compiler)
+    // 2026-11-30：Glide 注解处理由 kapt 切到 KSP（原 kapt 在本机触发 Duplicate class
+    // 与 transforms 锁竞争；Room 已用 KSP 验证同环境下可用）。Glide 5.x 的 KSP 处理器
+    // 与 kapt 版本等价，同样生成 GeneratedAppGlideModuleImpl。
+    ksp(libs.glide.ksp)
 
     //SSIV 长图金字塔（Phase 3.2 AD-06：BitmapRegionDecoder 区域解码，长图防 OOM）
     implementation(libs.subsampling.scale.image.view)

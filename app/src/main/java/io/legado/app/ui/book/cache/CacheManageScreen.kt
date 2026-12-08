@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.cache
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,11 +16,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +54,12 @@ import androidx.compose.ui.draw.alpha
  * 排序/过滤在宿主 applyFilters 完成后传入 [items]。任务态经 SnapshotStateMap 定向写入实现
  * 等效 PAYLOAD_TASK_STATE 局部刷新（仅读取对应 key 的 item 重组）。
  * 数据安全边界（L3）：删除/上传/恢复全部经宿主回调链（确认弹框前置），Screen 不直接触达 VM/文件。
+ *
+ * W2-3.6（U-P0-10）新增两件事，仍守「Screen 不触达 VM/文件」：
+ * - **多选清理**：本地选择态（不跨进程/不持久化），确认后把选中条目交给宿主；宿主复用既有
+ *   `deleteBookCaches`（批量删除早就在 VM 里，缺的只是入口）；
+ * - **重算字数**：顶栏入口，只回调宿主（离线口径见 `OfflineWordCount`）。
+ * 配色只用 `AppManagementPalette`（K1 复用既有主题色，不新增色值）。
  */
 enum class CacheItemAction {
     OPEN_CHAPTERS, UPLOAD, DOWNLOAD, SELECT_SYNC, RESTORE_BOOKSHELF, DELETE, STOP_AUDIO, SELECT_SOURCE,
@@ -72,14 +84,26 @@ fun CacheManageScreen(
     onUploadAll: () -> Unit,
     onDeleteAll: () -> Unit,
     onCleanOrphan: () -> Unit,
+    onRecomputeWords: () -> Unit,
+    onDeleteSelected: (List<CacheBookItem>) -> Unit,
     onItemAction: (CacheBookItem, CacheItemAction) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = rememberAppManagementPalette()
     val hostActivity = LocalContext.current as? androidx.activity.ComponentActivity
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf(emptySet<String>()) }
+    val selectedItems = items.filter { it.groupKey in selectedKeys }
+    // 删除/刷新后条目可能消失：清掉失效选择，避免底部栏显示「已选 N 本」却已无可删对象
+    LaunchedEffect(items, selectionMode) {
+        if (selectionMode) {
+            val valid = items.mapTo(hashSetOf()) { it.groupKey }
+            selectedKeys = selectedKeys.intersect(valid)
+        }
+    }
     AppManagementScaffold(
         title = stringResource(R.string.cache_manage_title),
-        selectedCount = 0,
+        selectedCount = if (selectionMode) selectedKeys.size else 0,
         totalCount = items.size,
         palette = palette,
         onBack = { hostActivity?.finish() },
@@ -88,6 +112,22 @@ fun CacheManageScreen(
             add(AppManagementAction(text = stringResource(R.string.cache_manage_sort_title), iconRes = R.drawable.ic_baseline_sort_24, onClick = onSortSelect))
             // R7：孤立章节缓存清理（先 dry-run 预估，确认后执行）
             add(AppManagementAction(text = "清理孤立缓存", iconRes = R.drawable.ic_outline_delete, onClick = onCleanOrphan))
+            // W2-3.6：按书多选清理（选择态只在页内，退出即清空）
+            add(
+                AppManagementAction(
+                    text = stringResource(
+                        if (selectionMode) R.string.cache_manage_multi_select_exit
+                        else R.string.cache_manage_multi_select
+                    ),
+                    iconRes = R.drawable.ic_check,
+                    onClick = {
+                        selectionMode = !selectionMode
+                        if (!selectionMode) selectedKeys = emptySet()
+                    }
+                )
+            )
+            // W2-3.6：离线字数重算（不联网；口径见 OfflineWordCount）
+            add(AppManagementAction(text = stringResource(R.string.cache_manage_recompute_words), iconRes = R.drawable.ic_refresh_black_24dp, onClick = onRecomputeWords))
             if (containerVisible) {
                 add(AppManagementAction(text = stringResource(R.string.s3_bucket), iconRes = R.drawable.ic_outline_cloud_24, onClick = onContainerSelect))
             }
@@ -130,13 +170,34 @@ fun CacheManageScreen(
                                 audioTaskStates = audioTaskStates,
                                 webDavTaskStates = webDavTaskStates,
                                 videoTaskStates = videoTaskStates,
+                                selectionMode = selectionMode,
+                                selected = item.groupKey in selectedKeys,
+                                onToggleSelected = {
+                                    selectedKeys = if (item.groupKey in selectedKeys) {
+                                        selectedKeys - item.groupKey
+                                    } else {
+                                        selectedKeys + item.groupKey
+                                    }
+                                },
                                 onAction = onItemAction
                             )
                         }
                     }
                 }
             }
-            CacheBatchBar(onUploadAll = onUploadAll, onDeleteAll = onDeleteAll, palette = palette)
+            if (selectionMode) {
+                CacheSelectionBar(
+                    selectedCount = selectedKeys.size,
+                    palette = palette,
+                    onExit = {
+                        selectionMode = false
+                        selectedKeys = emptySet()
+                    },
+                    onDelete = { onDeleteSelected(selectedItems) }
+                )
+            } else {
+                CacheBatchBar(onUploadAll = onUploadAll, onDeleteAll = onDeleteAll, palette = palette)
+            }
         }
     }
 }
@@ -176,6 +237,56 @@ private fun CacheModeTabs(
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun CacheSelectionBar(
+    selectedCount: Int,
+    palette: AppManagementPalette,
+    onExit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(palette.settings.row))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.cache_manage_multi_selected_count, selectedCount),
+            color = palette.settings.secondaryText,
+            fontSize = 13.sp,
+            fontFamily = palette.settings.bodyFontFamily,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = stringResource(R.string.cache_manage_multi_select_exit),
+            color = palette.settings.primaryText,
+            fontSize = 14.sp,
+            fontFamily = palette.settings.bodyFontFamily,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(palette.settings.rowPressed))
+                .clickable(onClick = onExit)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = stringResource(R.string.cache_manage_delete_selected),
+            color = if (selectedCount > 0) palette.settings.accent else palette.settings.secondaryText.copy(alpha = 0.45f),
+            fontSize = 14.sp,
+            fontFamily = palette.settings.bodyFontFamily,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(palette.settings.rowPressed))
+                .clickable(enabled = selectedCount > 0, onClick = onDelete)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        )
     }
 }
 
@@ -230,6 +341,9 @@ private fun CacheManageListItem(
     audioTaskStates: Map<String, AudioCacheTaskState>,
     webDavTaskStates: Map<String, WebDavTaskState>,
     videoTaskStates: Map<String, VideoCacheKernel.Progress>,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onToggleSelected: () -> Unit,
     onAction: (CacheBookItem, CacheItemAction) -> Unit
 ) {
     val context = LocalContext.current
@@ -250,10 +364,33 @@ private fun CacheManageListItem(
             .fillMaxWidth()
             .clip(RoundedCornerShape(palette.settings.panelRadiusPx.let { (it / LocalContext.current.resources.displayMetrics.density).toInt().coerceAtLeast(1) }))
             .background(Color(palette.settings.row))
-            .clickable { onAction(item, CacheItemAction.OPEN_CHAPTERS) }
+            .clickable {
+                if (selectionMode) onToggleSelected() else onAction(item, CacheItemAction.OPEN_CHAPTERS)
+            }
             .padding(10.dp)
     ) {
-        Row {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (selectionMode) {
+                // 选择指示：复用 accent/secondaryText，不新增色值（K1）
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) palette.settings.accent else Color.Transparent)
+                        .border(1.dp, palette.settings.secondaryText, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selected) {
+                        Text(
+                            text = "✓",
+                            color = palette.settings.page,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+            }
             BookCoverImage(
                 book = item.book,
                 modifier = Modifier.size(width = 60.dp, height = 82.dp)
@@ -343,7 +480,8 @@ private fun CacheManageListItem(
                 }
             }
         }
-        // 动作按钮行（章节/缓存/同步/书架/删除）
+        // 动作按钮行（章节/缓存/同步/书架/删除）；多选态隐藏，避免与选择操作抢点击
+        if (!selectionMode) {
         Row(
             modifier = Modifier.padding(top = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -399,6 +537,7 @@ private fun CacheManageListItem(
                 palette = palette,
                 onClick = { onAction(item, CacheItemAction.DELETE) }
             )
+        }
         }
     }
 }

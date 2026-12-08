@@ -1,5 +1,6 @@
 package io.legado.app.help.video
 
+import cn.hutool.core.util.HexUtil
 import com.shuyu.gsyvideoplayer.video.base.GSYBaseVideoPlayer
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
@@ -10,11 +11,16 @@ import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssEpisode
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.ContentEmptyException
+import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.getDanmaku
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.exoplayer.CencDrmSessionProvider
 import io.legado.app.help.exoplayer.CencKeyStore
+import io.legado.app.help.exoplayer.CencKidReader
 import io.legado.app.help.exoplayer.CencLocalFallback
+import io.legado.app.help.exoplayer.hexToBytesOrNull
+import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.video.engine.HeaderResolver
 import io.legado.app.help.video.engine.SniffEngine
 import io.legado.app.model.VideoPlay
@@ -30,6 +36,7 @@ import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import splitties.init.appCtx
 import java.io.File
 
@@ -132,18 +139,32 @@ object VideoPlaybackPipeline {
             WebBook.getContent(ctx.scope, bookSource, book, chapter)
                 .onSuccess(IO) { rawContent ->
                     var content = rawContent.trim()
-                    // CENC 契约（AD-05）：ruleContent 返回 {"url","kid","encryption"} 时拆出播放地址 + DRM 声明
+                    // CENC 契约（AD-05 / SD-03）：ruleContent 返回
+                    // {"url","kid","encryption","key","codec"} 时拆出播放地址 + 密钥声明
                     parseCencContent(content)?.let { cenc ->
-                        content = cenc.first
-                        VideoPlay.cencKid = cenc.second
-                        VideoPlay.cencEncryption = cenc.third
-                        // 记录声明对应远端地址：播放器仅在该地址上启用 DRM（本地降级地址不匹配）
-                        VideoPlay.cencUrl = cenc.first
-                        AppLog.put(
-                            "Pipeline: CENC 声明命中, kidLen=${cenc.second?.length ?: 0}, " +
-                                "encryptionMatched=${CencDrmSessionProvider.isCencEncryption(cenc.third)}"
-                        )
+                        // AD-06 安全边界：CENC 契约里的正文含内容密钥（key_hex），
+                        // WebBook 默认已按 needSave=true 落盘缓存 ⇒ 这里必须立刻删除，
+                        // 否则密钥会留在 cache 目录（备份/导出可能带上）。只删本章、且仅命中契约时执行。
+                        kotlin.runCatching { BookHelp.delContent(book, chapter) }
+                        // 无 kid 且下载解密成功时返回本地明文地址（覆盖声明里的远端地址）
+                        content = applyCencDeclaration(ctx, cenc, book, chapter) ?: cenc.url
                     }
+                    if (isUnsupportedCodec(VideoPlay.cencCodec)) {
+                        AppLog.put("Pipeline: 不支持编码，终止播放, codec=${VideoPlay.cencCodec}")
+                        // P-04 / 9.6.4：记忆该集不可播，选集面板据此置灰（不改 DB，走 videoPrefs）
+                        UnsupportedEpisodesStore.markUnsupported(book.bookUrl, chapter.index)
+                        withContext(Main) {
+                            postEvent(EventBus.VIDEO_SWITCH_LOADING, false)
+                            postEvent(
+                                EventBus.VIDEO_PLAY_ERROR,
+                                "本集仅提供当前客户端无法解码的编码，无法播放"
+                            )
+                        }
+                        return@onSuccess
+                    }
+                    // P-04 / 9.6.4：本集编码不受限 ⇒ 撤销历史置灰标记（换线路后可播的常见场景）
+                    UnsupportedEpisodesStore.unmarkIfPresent(book.bookUrl, chapter.index)
+
                     // 4.8c（Z10）：书源章节空正文统一错误提示（不裸抛）
                     if (content.isEmpty()) {
                         AppLog.putWarn("书源章节正文为空, 触发统一错误提示, chapter=${chapter.title}")
@@ -157,22 +178,53 @@ object VideoPlaybackPipeline {
                         }
                         return@onSuccess
                     }
-                    val mUrl = if (content.startsWith("<")) { //当作mpd文本
-                        val name = MD5Utils.md5Encode(content) + ".mpd"
-                        val file = FileUtils.createFileIfNotExist(VideoPlay.videoTempFile, name)
-                        file.writeText(content)
-                        android.net.Uri.fromFile(file).toString()
-                    } else {
-                        // AD-08 R4-2：多行 content 统一解析（与订阅源 parseRssEpisodes 语义对齐）——
-                        // ruleContent 产出多行地址时取首个合法 URL 行，避免整段清单文本被当 URL 播放
-                        val lines = content.lines().map { it.trim() }.filter { it.isNotBlank() }
-                        val first = lines.firstOrNull()
-                        if (lines.size > 1 && first != null &&
-                            (first.startsWith("http://") || first.startsWith("https://"))
-                        ) {
-                            first
-                        } else {
-                            content
+                    val mUrl: String = when (classifyBookVideoContent(content)) {
+                        // AD-04：按标签判定 MPD（与订阅侧同口径），不再用 startsWith("<") 把 HTML 误当 MPD
+                        BookVideoContentKind.MPD -> {
+                            val name = MD5Utils.md5Encode(content) + ".mpd"
+                            val file = FileUtils.createFileIfNotExist(VideoPlay.videoTempFile, name)
+                            file.writeText(content)
+                            android.net.Uri.fromFile(file).toString()
+                        }
+                        // AD-04：其余以 '<' 开头视为 HTML 页面 → 精确提取 → 页面加载后嗅探 → 统一失败
+                        BookVideoContentKind.HTML -> {
+                            val precise = VideoUrlExtractor.extractPrecise(content, chapter.url)
+                            val resolved = when {
+                                precise.isNotEmpty() -> {
+                                    if (precise.size > 1) {
+                                        AppLog.put("书源HTML: extractPrecise 命中 ${precise.size} 个候选, 取第一个")
+                                    }
+                                    precise.first()
+                                }
+                                else -> VideoUrlExtractor.extractVideoUrlForEpisode(
+                                    chapter.url, ctx.source, chapter
+                                )?.url
+                            }
+                            if (resolved.isNullOrBlank()) {
+                                AppLog.putWarn("书源HTML: 未提取到视频地址, 触发统一失败提示, chapter=${chapter.title}")
+                                withContext(Main) {
+                                    postEvent(EventBus.VIDEO_SWITCH_LOADING, false)
+                                    postEvent(
+                                        EventBus.VIDEO_PLAY_ERROR,
+                                        "播放失败：未在页面中找到视频地址，请检查书源规则或切换书源/线路"
+                                    )
+                                }
+                                return@onSuccess
+                            }
+                            resolved
+                        }
+                        BookVideoContentKind.DIRECT -> {
+                            // AD-08 R4-2：多行 content 统一解析（与订阅源 parseRssEpisodes 语义对齐）——
+                            // ruleContent 产出多行地址时取首个合法 URL 行，避免整段清单文本被当 URL 播放
+                            val lines = content.lines().map { it.trim() }.filter { it.isNotBlank() }
+                            val first = lines.firstOrNull()
+                            if (lines.size > 1 && first != null &&
+                                (first.startsWith("http://") || first.startsWith("https://"))
+                            ) {
+                                first
+                            } else {
+                                content
+                            }
                         }
                     }
                     // CENC 软件降级（AD-04）：设备无 ClearKey 且已注入 key ⇒ 采集阶段先本地解密，
@@ -553,19 +605,193 @@ object VideoPlaybackPipeline {
     }
 
     /**
-     * CENC 契约解析（AD-05）：`{"url":"...","kid":"32hex","encryption":"cenc-aes-ctr"}`。
+     * CENC 契约解析（AD-05 / SD-03）：
+     * `{"url|video_url","kid?","encryption?","key|key_hex?","codec?"}`。
      *
      * 非该契约（普通字符串 URL / MPD 文本 / 空串）一律返回 null，保持原解析路径不变。
      * 只接受 http(s) 地址，避免把任意 JSON 文本误当播放地址。
      */
-    internal fun parseCencContent(content: String): Triple<String, String?, String?>? {
+    internal fun parseCencContent(content: String): CencContent? {
         val obj = kotlin.runCatching { org.json.JSONObject(content) }.getOrNull() ?: return null
-        val url = obj.optString("url").trim()
+        val url = obj.optString("url").ifBlank { obj.optString("video_url") }.trim()
         if (!url.startsWith("http://") && !url.startsWith("https://")) return null
-        return Triple(
-            url,
-            obj.optString("kid").takeIf { it.isNotBlank() },
-            obj.optString("encryption").takeIf { it.isNotBlank() }
+        val keyHex = obj.optString("key").ifBlank { obj.optString("key_hex") }
+        return CencContent(
+            url = url,
+            kid = obj.optString("kid").takeIf { it.isNotBlank() },
+            encryption = obj.optString("encryption").takeIf { it.isNotBlank() },
+            keyHex = keyHex.takeIf { it.isNotBlank() },
+            codec = obj.optString("codec").takeIf { it.isNotBlank() }
         )
+    }
+
+    internal data class CencContent(
+        val url: String,
+        val kid: String?,
+        val encryption: String?,
+        val keyHex: String?,
+        val codec: String?
+    )
+
+    /**
+     * 落库到 [VideoPlay] 并完成通路决策（SD-03 / P1）：
+     * - 有 key + kid（源下发或容器 tenc 解析）⇒ **默认下载 + 本地解密**；
+     *   仅当 [AppConfig.cencDrmPreferred] 打开且设备支持 ClearKey 时才走 DRM（注册瞬时 key）；
+     * - 有 key 无 kid ⇒ 开关 [AppConfig.cencStreamingDecryptEnabled] 决定「流式」；
+     *   关闭（默认）时先走**下载解密**（[prepareCencLocalNoKid]），失败再退回流式；
+     * - 无 key ⇒ 只记录声明，走既有路径。
+     *
+     * @return 需要替换的播放地址（本地解密产物）；null 表示沿用声明里的远端地址
+     */
+    private suspend fun applyCencDeclaration(
+        ctx: PipelineContext,
+        cenc: CencContent,
+        book: Book,
+        chapter: BookChapter
+    ): String? {
+        VideoPlay.cencEncryption = cenc.encryption
+        VideoPlay.cencUrl = cenc.url
+        VideoPlay.cencCodec = cenc.codec?.lowercase()
+
+        val key = hexToBytesOrNull(cenc.keyHex)?.takeIf { it.size == 16 }
+        if (key == null) {
+            VideoPlay.cencKid = cenc.kid
+            AppLog.put(
+                "Pipeline: CENC 声明命中（无内容密钥）, kidLen=${cenc.kid?.length ?: 0}, " +
+                    "encryptionMatched=${CencDrmSessionProvider.isCencEncryption(cenc.encryption)}"
+            )
+            return null
+        }
+
+        var kid = cenc.kid
+        if (kid.isNullOrBlank()) {
+            kid = resolveKidFromContainer(ctx, cenc.url, book, chapter)?.let { HexUtil.encodeHexStr(it) }
+        }
+        if (!kid.isNullOrBlank()) {
+            VideoPlay.cencKid = kid
+            VideoPlay.cencKeyTransient = key
+            if (decideKidRoute(CencDrmSessionProvider.isClearKeySupported(), AppConfig.cencDrmPreferred) == KidRoute.DRM) {
+                VideoPlay.cencStreamingUrl = null
+                CencKeyStore.registerTransient(kid, key)
+                AppLog.put("Pipeline: CENC ClearKey 就绪, kidLen=${kid.length}, keyLen=${key.size}, route=drm")
+                return null
+            }
+            // P1（2026-11-25 真机）：默认改走「下载 + 本地解密」——真机虽支持 ClearKey，
+            // 但 DefaultDrmSessionMgr 会话构建抛 IllegalStateException ⇒ ExoPlayer 1004。
+            // 本地解密在真机已跑通（e98e0653）；DRM 仅当用户显式打开「DRM 优先」时才用。
+            val local = prepareCencLocalWithKid(ctx, cenc.url, book, chapter, kid, key)
+            if (local != null) {
+                VideoPlay.cencStreamingUrl = null
+                // 本地产物已是明文：必须清掉 kid，否则 ExoPlayer 仍会按 CENC 挂 DRM（无 ClearKey 即黑屏）
+                VideoPlay.cencKid = null
+                AppLog.put(
+                    "Pipeline: CENC 本地解密完成, clearKeySupported=${CencDrmSessionProvider.isClearKeySupported()}, " +
+                        "drmPreferred=${AppConfig.cencDrmPreferred}, route=local_decrypt, urlLen=${local.length}"
+                )
+                return local
+            }
+            VideoPlay.cencStreamingUrl = null
+            AppLog.putWarn("Pipeline: CENC 本地解密失败，保持原地址（若设备无 ClearKey 可能黑屏）")
+            return null
+        }
+
+        VideoPlay.cencKid = null
+        VideoPlay.cencKeyTransient = key
+        if (decideNoKidRoute(AppConfig.cencStreamingDecryptEnabled) == NoKidRoute.LOCAL_DECRYPT) {
+            val local = prepareCencLocalNoKid(ctx, cenc.url, book, chapter)
+            if (local != null) {
+                VideoPlay.cencStreamingUrl = null
+                AppLog.put("Pipeline: CENC 无 kid，已下载解密为本地明文, urlLen=${local.length}")
+                return local
+            }
+            AppLog.putWarn("Pipeline: CENC 无 kid 且下载解密失败，退回流式（可能不可拖）")
+        }
+        VideoPlay.cencStreamingUrl = cenc.url
+        AppLog.put("Pipeline: CENC 无 kid，启用流式兜底, keyLen=${key.size}")
+        return null
+    }
+
+    /** 无 kid 时的通路选择（纯函数，单测锁定默认口径：默认下载解密，开关打开才流式）。 */
+    internal enum class NoKidRoute { LOCAL_DECRYPT, STREAMING }
+
+    internal fun decideNoKidRoute(streamingEnabled: Boolean): NoKidRoute =
+        if (streamingEnabled) NoKidRoute.STREAMING else NoKidRoute.LOCAL_DECRYPT
+
+    /** 有 kid 时的通路：默认下载解密；仅「DRM 优先」开关打开且设备支持 ClearKey 时走 DRM。 */
+    internal enum class KidRoute { DRM, LOCAL_DECRYPT }
+
+    internal fun decideKidRoute(clearKeySupported: Boolean, drmPreferred: Boolean): KidRoute {
+        // P1：`clearKeySupported` 在真机上会误报可用（会话构建仍失败），故不能作为唯一判据；
+        // 必须叠加用户显式偏好，默认一律本地解密（可播、可拖、零设备依赖）。
+        return if (drmPreferred && clearKeySupported) KidRoute.DRM else KidRoute.LOCAL_DECRYPT
+    }
+
+    /**
+     * 有 kid 的下载解密前置（设备无 ClearKey 时使用）：把远端 CENC 流下载解密为本地明文 fMP4。
+     * 失败静默返回 null（调用方保持原地址）。
+     */
+    private suspend fun prepareCencLocalWithKid(
+        ctx: PipelineContext,
+        url: String,
+        book: Book,
+        chapter: BookChapter,
+        kid: String,
+        key: ByteArray
+    ): String? {
+        if (!CencDrmSessionProvider.isCencEncryption(VideoPlay.cencEncryption)) return null
+        val headers = kotlin.runCatching {
+            AnalyzeUrl(url, source = ctx.source, ruleData = book, chapter = chapter).headerMap
+        }.getOrDefault(emptyMap())
+        val localFile = CencLocalFallback.prepare(url, headers, kid, key) ?: return null
+        return android.net.Uri.fromFile(localFile).toString()
+    }
+
+    /**
+     * 无 kid 的下载解密前置：有瞬时 key 且声明为 CENC 时，把远端加密流下载解密为本地明文 fMP4。
+     * 失败静默返回 null（调用方退回流式）。
+     */
+    private suspend fun prepareCencLocalNoKid(
+        ctx: PipelineContext,
+        url: String,
+        book: Book,
+        chapter: BookChapter
+    ): String? {
+        if (!CencDrmSessionProvider.isCencEncryption(VideoPlay.cencEncryption)) return null
+        val key = VideoPlay.cencKeyTransient ?: return null
+        val headers = kotlin.runCatching {
+            AnalyzeUrl(url, source = ctx.source, ruleData = book, chapter = chapter).headerMap
+        }.getOrDefault(emptyMap())
+        val localFile = CencLocalFallback.prepareWithoutKid(url, headers, key) ?: return null
+        return android.net.Uri.fromFile(localFile).toString()
+    }
+
+    /**
+     * 从容器 init 段解析 `tenc.default_KID`（Range 2MB 上限，失败静默返回 null）。
+     * 只发一次 GET，不落盘、不记录 URL/key。
+     */
+    private fun resolveKidFromContainer(
+        ctx: PipelineContext,
+        url: String,
+        book: Book,
+        chapter: BookChapter
+    ): ByteArray? = kotlin.runCatching {
+        val headers = AnalyzeUrl(url, source = ctx.source, ruleData = book, chapter = chapter).headerMap
+        val request = Request.Builder()
+            .url(url)
+            .header("Range", "bytes=0-2097151")
+            .apply { headers.forEach { (k, v) -> header(k, v) } }
+            .build()
+        okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val bytes = response.body?.bytes() ?: return@use null
+            if (bytes.isEmpty()) return@use null
+            CencKidReader.read(bytes).defaultKid
+        }
+    }.getOrNull()
+
+    /** ByteVC2/VVC 等当前客户端无法解码的编码（SD-05）。 */
+    internal fun isUnsupportedCodec(codec: String?): Boolean {
+        val normalized = codec?.trim()?.lowercase() ?: return false
+        return normalized in setOf("bytevc2", "bytevc1", "vvc", "h266", "h.266")
     }
 }

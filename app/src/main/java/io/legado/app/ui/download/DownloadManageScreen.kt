@@ -1,8 +1,10 @@
 package io.legado.app.ui.download
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -245,44 +248,12 @@ fun DownloadManageScreen(
                     title = stringResource(R.string.download_empty),
                     modifier = Modifier.fillMaxSize()
                 )
-                else -> Box(modifier = Modifier.fillMaxSize()) {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                            horizontal = 16.dp, vertical = 8.dp
-                        ),
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .navigationBarsPadding()
-                    ) {
-                        itemsIndexed(items, key = { _, item -> item.id }) { _, item ->
-                            DownloadTaskItemRow(
-                                item = item,
-                                onClick = { menuItemId = item.id },
-                                onErrorDetailClick = { errorDetailItemId = item.id }
-                            )
-                        }
-                    }
-                    if (items.isEmpty()) {
-                        // CP-2：该 Tab 筛后为空 —— 保留列表容器、仅叠加区分文案。
-                        // 改造前此处整页替换为空态，用户上滑/切 Tab 时感知为「列表收缩消失」。
-                        EmptyStatePlaceholder(
-                            icon = Icons.Default.Download,
-                            title = stringResource(R.string.download_tab_empty),
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .fillMaxSize()
-                        )
-                    } else {
-                        VerticalScrollbar(
-                            listState = listState,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxSize()
-                        )
-                    }
-                }
+                else -> DownloadTaskList(
+                    items = items,
+                    listState = listState,
+                    onItemClick = { menuItemId = it.id },
+                    onErrorDetailClick = { errorDetailItemId = it.id }
+                )
             }
         }
     }
@@ -418,6 +389,58 @@ fun DownloadManageScreen(
             },
             onDismiss = { dirSettingVisible = false }
         )
+    }
+}
+
+/**
+ * 下载任务列表区（列表 + 滚动条 + 「该 Tab 筛后为空」叠加文案）。
+ *
+ * 抽为独立 composable 的原因：整页壳（顶部 GlassTopAppBar）在 Robolectric 下会触达
+ * `AppConst.<clinit>` 的签名读取（JVM 侧无签名 ⇒ NPE），无法挂载；抽出本区后即可在
+ * JVM 侧锁定「上滑后内容仍可见 / 滚动条轨道恒 4dp」这条真机回归点。
+ */
+@Composable
+internal fun DownloadTaskList(
+    items: List<DownloadDisplayItem>,
+    listState: LazyListState,
+    onItemClick: (DownloadDisplayItem) -> Unit,
+    onErrorDetailClick: (DownloadDisplayItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+        ) {
+            itemsIndexed(items, key = { _, item -> item.id }) { _, item ->
+                DownloadTaskItemRow(
+                    item = item,
+                    onClick = { onItemClick(item) },
+                    onErrorDetailClick = { onErrorDetailClick(item) }
+                )
+            }
+        }
+        if (items.isEmpty()) {
+            // CP-2：该 Tab 筛后为空 —— 保留列表容器、仅叠加区分文案。
+            // 改造前此处整页替换为空态，用户上滑/切 Tab 时感知为「列表收缩消失」。
+            EmptyStatePlaceholder(
+                icon = Icons.Default.Download,
+                title = stringResource(R.string.download_tab_empty),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxSize()
+            )
+        } else {
+            VerticalScrollbar(
+                listState = listState,
+                // 只传定位修饰符：尺寸由组件内部固定 4dp（传 fillMaxSize 会把轨道撑满列表并遮住内容）
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
+        }
     }
 }
 

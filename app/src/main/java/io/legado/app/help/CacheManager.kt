@@ -6,6 +6,7 @@ import androidx.annotation.Keep
 import androidx.collection.LruCache
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Cache
+import io.legado.app.help.memory.FairMemoryPolicy
 import io.legado.app.model.analyzeRule.QueryTTF
 import io.legado.app.utils.ACache
 import io.legado.app.utils.memorySize
@@ -14,11 +15,10 @@ import kotlinx.coroutines.runBlocking
 
 private val queryTTFMap = LruCache<String, QueryTTF>(4)
 
-private const val M = 1024 * 1024
-
 // B13: 内存缓存上限随堆大小动态调整，小内存设备减少 OOM 风险
+// W3-4.3（R-NS-02）：口径统一收敛到 FairMemoryPolicy，避免文本层/图片层预算各写一份
 private fun memoryCacheSize(): Int {
-    return (MemoryPressure.maxMemory / 16).coerceIn(8L * M, 50L * M).toInt()
+    return FairMemoryPolicy.textBudget(MemoryPressure.maxMemory)
 }
 
 /**
@@ -68,6 +68,23 @@ object AppCacheManager {
 object CacheManager {
 
     /**
+     * 是否允许写入内存快路径：**只有无 TTL 的值可以**。
+     *
+     * `get()` 的内存分支没有过期判定（纯 JVM 快速路径），带 TTL 的值一旦写入内存，会绕过
+     * DB 的 deadline 检查并在整个进程生命周期内被继续返回（书源 `cacheFile(url, saveTime)`
+     * 永不刷新、`infoMap` 的 TTL 形同虚设）。
+     */
+    internal fun shouldUseMemory(saveTime: Int): Boolean = saveTime == 0
+
+    /**
+     * 是否允许把从持久层读到的值**提升**进内存快路径：同样只有无 TTL 的值可以。
+     *
+     * `get()` 的内存分支没有过期判定 ⇒ 带 TTL 的值从 DB 读出后一旦提升进内存，
+     * 会在进程存活期间被持续返回（deadline 检查被绕过），TTL 退化为「首次读库之前有效」。
+     */
+    internal fun shouldPromoteToMemory(deadline: Long): Boolean = deadline == 0L
+
+    /**
      * saveTime 单位为秒
      */
     @JvmOverloads
@@ -78,7 +95,12 @@ object CacheManager {
             is ByteArray -> ACache.get().put(key, value, saveTime)
             else -> {
                 val valueStr = value.toString()
-                putMemory(key, valueStr)
+                if (shouldUseMemory(saveTime)) {
+                    putMemory(key, valueStr)
+                } else {
+                    // 带 TTL：不进内存；并清掉同名旧的内存值，避免无 TTL 的旧值反过来遮蔽新的 TTL 值
+                    deleteMemory(key)
+                }
                 val cache = Cache(key, valueStr, deadline)
                 runBlocking(IO) { appDb.cacheDao.insert(cache) }
             }
@@ -114,7 +136,10 @@ object CacheManager {
         val cache = runBlocking(IO) { appDb.cacheDao.get(key) }
         if (cache != null && (cache.deadline == 0L || cache.deadline > System.currentTimeMillis())) {
             return cache.value?.also {
-                putMemory(key, it)
+                // 带 TTL 的值不得提升进内存（内存分支无过期判定，否则 deadline 被永久绕过）
+                if (shouldPromoteToMemory(cache.deadline)) {
+                    putMemory(key, it)
+                }
             }
         }
         return null

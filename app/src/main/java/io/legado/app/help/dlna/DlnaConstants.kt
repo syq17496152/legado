@@ -52,6 +52,23 @@ object DlnaConstants {
     /** 拉取设备描述文档的超时 */
     const val TIMEOUT_DESCRIPTION_MS = 5_000L
 
+    /**
+     * SOAP 建连超时。
+     *
+     * 原值 3s 对老电视 + 弱 Wi-Fi 偏短：真机实测（小米电视 4，手机 ping 丢包 25%）下
+     * `SetAVTransportURI` 建连 3s 即超时，投屏必然失败。放宽到 8s 以覆盖握手抖动，
+     * 仍远小于 [TIMEOUT_SOAP_MS]（10s），不会让 UI 长时间无响应。
+     */
+    const val TIMEOUT_CONNECT_MS = 8_000L
+
+    /**
+     * Android 17（API 37）新增的「本地网络」运行时权限。
+     *
+     * 未授予时向局域网地址 `sendto` 会直接 `EPERM`，SSDP 组播与电视控制端口全部不可用。
+     * 低版本系统无此权限，判定时按已授予处理（见 LocalNetworkPermission）。
+     */
+    const val PERM_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+
     /** 单次 SOAP 调用（AVTransport / RenderingControl）超时 */
     const val TIMEOUT_SOAP_MS = 10_000L
 

@@ -20,6 +20,7 @@ import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
+import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.CacheManager
 import io.legado.app.help.WebCacheManager
@@ -43,8 +44,8 @@ import io.legado.app.utils.get
 import io.legado.app.utils.runOnUI
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Runnable
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Protocol
@@ -84,6 +85,22 @@ class BackstageWebView(
     private var pooledWebView: PooledWebView? = null
     private var closed = false
 
+    // 2026-12-01：嗅探正则**预编译一次**并兜底（源/链接选项的正则未校验，直接在 WebView 回调里
+    // toRegex() 抛 PatternSyntaxException 会沿系统线程逃逸并终止进程；顺带消除每次请求重复编译）
+    private val sourceRegexPattern: Regex? = VideoSniffPolicy.compileSniffRegex(sourceRegex)
+    private val overrideUrlRegexPattern: Regex? = VideoSniffPolicy.compileSniffRegex(overrideUrlRegex)
+
+    // 2026-12-01：书源对象在进入 UI 线程前预取（load() 于 runOnUI 内执行，主线程查库会卡 UI）
+    private var prefetchedBookSource: BookSource? = null
+
+    // NB-12a（G-1/G-3）：本会话分段计时（纯逻辑在 WebViewLoadTrace，单测可断言）
+    private val loadTrace = WebViewLoadTrace()
+
+    /** NB-12a：统一落 webview 段事件（traceId 固定取本会话计时器） */
+    private fun logLoadEvent(step: String, elapsedMs: Long? = null, extras: Map<String, Any?> = emptyMap()) {
+        AppLog.putEvent("webview", step, traceId = loadTrace.traceId, elapsedMs = elapsedMs, extras = extras)
+    }
+
     // video-sniff-403-and-rss-classic-fix R-P1-1/AD-01：四路命中点写入嗅探上下文候选，
     // 调用方在 getStrResponse 返回后读取（池化复用实例，getStrResponse 开始时重置防残留）
     var lastSniffCandidate: SniffCandidate? = null
@@ -112,7 +129,29 @@ class BackstageWebView(
 
     private fun isVideoUrlPattern(url: String): Boolean = VIDEO_URL_PATTERN.matches(url)
 
-    suspend fun getStrResponse(): StrResponse = withTimeout(timeout ?: 60000L) {
+    suspend fun getStrResponse(): StrResponse {
+        loadTrace.start()
+        logLoadEvent(
+            "wv_load_start",
+            extras = mapOf("scope" to poolScope.name, "delay" to delayTime, "hasHtml" to !html.isNullOrEmpty())
+        )
+        return try {
+            getStrResponseInternal()
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            // NB-12a：超时不再只有上层 catch 的一句异常，先落统一错误信封（带分段已耗时）
+            AppLog.putErrorEnvelope(
+                scene = "webview",
+                step = "wv_timeout_fallback",
+                code = "WEBVIEW_TIMEOUT",
+                hint = "timeoutMs=${timeout ?: 60000L} pageFinished=${loadTrace.hasPageFinished()}",
+                traceId = loadTrace.traceId,
+                elapsedMs = loadTrace.elapsedMs()
+            )
+            throw e
+        }
+    }
+
+    private suspend fun getStrResponseInternal(): StrResponse = withTimeout(timeout ?: 60000L) {
         lastSniffCandidate = null
         // video-sniff-403-and-rss-classic-fix Phase 4 (5.3)：候选缓冲/探测去重集合同步重置防残留
         synchronized(sniffHitsLock) {
@@ -121,6 +160,21 @@ class BackstageWebView(
         }
         interceptedCount.set(0)
         mediaPatternCount.set(0)
+        // 2026-12-01：持久化动作必须在主线程之外完成 —— 紧随其后的 load() 在 runOnUI 内执行，
+        // 原实现把「书源缓存未命中查库」与「html 结果写缓存」的 runBlocking(IO) 放在 load() 里，
+        // 等于在 UI 线程同步等 DB（书源 WebView 首次打开会明显卡顿，极端情况触发 ANR）。
+        prefetchedBookSource = if (isRule && !html.isNullOrEmpty()) {
+            tag?.let { key ->
+                withContext(IO) {
+                    SourceHelp.getCachedBookSource(key)
+                        ?: appDb.bookSourceDao.getBookSource(key)
+                            ?.also { SourceHelp.putBookSourceCache(key, it) }
+                }
+            }
+        } else null
+        if (!html.isNullOrEmpty()) {
+            result?.let { withContext(IO) { CacheManager.put("webview_result", it) } }
+        }
         suspendCancellableCoroutine { block ->
             block.invokeOnCancellation {
                 runOnUI {
@@ -165,31 +219,21 @@ class BackstageWebView(
                 !html.isNullOrEmpty() -> {
                     if (isRule) {
                         webView.addJavascriptInterface(WebCacheManager, nameCache)
-                        tag?.let { key ->
-                           // B1 修复：先读内存缓存，未命中再 runBlocking 查数据库并写入缓存
-                           // 原实现直接 runBlocking 主线程阻塞，长跑下频繁调用影响 UI 流畅度
-                           val bookSource = SourceHelp.getCachedBookSource(key)
-                               ?: runBlocking(IO) {
-                                   appDb.bookSourceDao.getBookSource(key)
-                               }?.also { SourceHelp.putBookSourceCache(key, it) }
-                           bookSource?.let {
-                               webView.webChromeClient = object : WebChromeClient() {
-                                   /* 监听网页日志 */
-                                   override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                                       val messageLevel = consoleMessage.messageLevel().name
-                                       val message = consoleMessage.message()
-                                       Debug.log(it.bookSourceUrl, "${messageLevel}: $message", true)
-                                       return true
-                                   }
-                               }
-                               webView.addJavascriptInterface(it as BaseSource, nameSource)
-                               val webJsExtensions = WebJsExtensions(it, null, webView)
-                               webView.addJavascriptInterface(webJsExtensions, nameJava)
+                        // 书源对象已在 getStrResponseInternal 预取（主线程外查库），此处只做接线
+                        prefetchedBookSource?.let {
+                            webView.webChromeClient = object : WebChromeClient() {
+                                /* 监听网页日志 */
+                                override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                                    val messageLevel = consoleMessage.messageLevel().name
+                                    val message = consoleMessage.message()
+                                    Debug.log(it.bookSourceUrl, "${messageLevel}: $message", true)
+                                    return true
+                                }
                             }
+                            webView.addJavascriptInterface(it as BaseSource, nameSource)
+                            val webJsExtensions = WebJsExtensions(it, null, webView)
+                            webView.addJavascriptInterface(webJsExtensions, nameJava)
                         }
-                    }
-                    result?.let {
-                        CacheManager.put("webview_result", it)
                     }
                     webView.loadDataWithBaseURL(url, html, "text/html", getEncoding(), url)
                 }
@@ -377,6 +421,9 @@ class BackstageWebView(
 
         override fun onPageFinished(view: WebView, url: String) {
             setCookie(url)
+            val finishedElapsed = loadTrace.onPageFinished()
+            // NB-12a（G-1）：S2 中段终点。重复回调（重定向/多次 finish）由 putEvent 的 1s 限流兜底
+            logLoadEvent("wv_page_finished", finishedElapsed, mapOf("scope" to poolScope.name))
             result?.let {
                 view.evaluateJavascript("window.result = $nameCache.getFromMemory('webview_result')", null)
             }
@@ -438,6 +485,13 @@ class BackstageWebView(
             }
 
             private fun buildStrResponse(content: String): StrResponse {
+                // NB-12a（G-1）：首个非空结果 —— S3 终点；second 是页面就绪后的解析等待
+                val (totalElapsed, afterPageFinished) = loadTrace.onFirstNonEmpty()
+                logLoadEvent(
+                    "wv_first_nonempty",
+                    totalElapsed,
+                    mapOf("scope" to poolScope.name, "size" to content.length, "afterPageFinishedMs" to afterPageFinished)
+                )
                 if (!isRedirect) {
                     return StrResponse(url, content)
                 }
@@ -480,7 +534,7 @@ class BackstageWebView(
                 // 新顺序：先视频特征判定（URL 模式/源正则），排除规则后置且仅对
                 //   "既无视频 URL 特征又无视频 Content-Type"的请求生效
                 val urlPatternHit = isVideoUrlPattern(resUrl)
-                val regexHit = sourceRegex?.let { resUrl.matches(it.toRegex()) } == true
+                val regexHit = sourceRegexPattern?.let { resUrl.matches(it) } == true
                 // 嵌套URL排除（后置，参考 Sniffer.java isVideoFormat 第3步）：
                 // 避免 ?url=https://cdn.com/video.m3u8 重定向嵌套URL误匹配（无视频特征时保留原排除语义）
                 if ((resUrl.contains("url=http") || resUrl.contains("v=http")) &&
@@ -551,7 +605,29 @@ class BackstageWebView(
             super.onPageStarted(view, url, favicon)
             videoSniffJs?.let { js ->
                 view?.evaluateJavascript(js, null)
+                // 早启轻推：部分播放页 onPageFinished 长期不触发（长连接/广告挂起），
+                // 若只在 onPageFinished 后 nudge 会 0 命中 ⇒ 此处自页面开始每秒轻推一次（≤12 次）
+                scheduleEarlyNudge(view)
             }
+        }
+
+        /**
+         * 早启轻推调度：仅 videoSniffJs 会话生效，命中/关闭/超次即停。
+         *
+         * 背景：RSS 视频详情页在 WebView 中 `pageFinished=false`（真机 elapsedMs=30000），
+         * 播放器需用户手势才发 m3u8。该调度在页面加载早期反复执行 [VideoSniffPolicy.PLAY_NUDGE_JS]
+         * （内部已限流），让媒体请求尽早出现，嗅探器命中即交付，不必等页面结束。
+         */
+        private fun scheduleEarlyNudge(
+            webView: WebView?,
+            left: Int = VideoSniffPolicy.EARLY_NUDGE_MAX_ATTEMPTS
+        ) {
+            if (closed || callback == null || webView == null || left <= 0) return
+            mHandler.postDelayed({
+                if (closed || callback == null) return@postDelayed
+                webView.evaluateJavascript(VideoSniffPolicy.PLAY_NUDGE_JS) { _ -> }
+                scheduleEarlyNudge(webView, left - 1)
+            }, VideoSniffPolicy.EARLY_NUDGE_INTERVAL_MS)
         }
 
         override fun shouldOverrideUrlLoading(
@@ -573,8 +649,8 @@ class BackstageWebView(
         }
 
         private fun checkOverrideUrlHit(view: WebView, requestUrl: String): Boolean {
-            overrideUrlRegex?.let {
-                if (requestUrl.matches(it.toRegex())) {
+            overrideUrlRegexPattern?.let {
+                if (requestUrl.matches(it)) {
                     try {
                         // R-P1-1/AD-01：记录命中现场上下文
                         val candidate = SniffCandidate.fromWebViewHit(
@@ -600,8 +676,8 @@ class BackstageWebView(
         }
 
         override fun onLoadResource(view: WebView, resUrl: String) {
-            sourceRegex?.let {
-                if (resUrl.matches(it.toRegex())) {
+            sourceRegexPattern?.let {
+                if (resUrl.matches(it)) {
                     try {
                         // R-P1-1/AD-01：记录命中现场上下文
                         val candidate = SniffCandidate.fromWebViewHit(
@@ -647,7 +723,7 @@ class BackstageWebView(
                         AppLog.putInfo("R5网络抓包: nudge result(2)=$r")
                     }
                 }, 300L + (delayTime * 2 / 3))
-                val readRunnable = ReadVideoUrlsRunnable(webView, sourceRegex)
+                val readRunnable = ReadVideoUrlsRunnable(webView, sourceRegexPattern)
                 mHandler.postDelayed(readRunnable, 200L + delayTime)  // 200L 确保 JS hook 已执行
             }
         }
@@ -666,7 +742,7 @@ class BackstageWebView(
         // 覆盖 video.src 直接赋值、MSE blob 等 shouldInterceptRequest/onLoadResource 无法捕获的场景
         private inner class ReadVideoUrlsRunnable(
             webView: WebView,
-            private val regex: String?
+            private val regex: Regex?
         ) : Runnable {
             private val mWebView: WeakReference<WebView> = WeakReference(webView)
             override fun run() {
@@ -695,14 +771,14 @@ class BackstageWebView(
                     // 真机证据：拦截计数只有页面自身、video 有 src 但 readyState=0 时，需要区分
                     // 「播放器用 MSE（blob）→ 流地址只在分片请求里」与「直链 URL 形态不匹配源正则」。
                     val shape = VideoSniffPolicy.classifyCandidates(urls) { u ->
-                        regex?.let { u.matches(it.toRegex()) } == true
+                        regex?.let { u.matches(it) } == true
                     }
                     AppLog.putInfo(
                         "R5网络抓包: 候选形态 total=${shape.total}, http=${shape.http}, " +
                             "blob/mse=${shape.blobOrMse}, mime=${shape.mime}, 匹配源正则=${shape.matched}"
                     )
                     for (url in urls) {
-                        if (regex != null && url.matches(regex.toRegex())) {
+                        if (regex != null && regex.matches(url)) {
                             AppLog.putInfo("R5网络抓包: window.__videoUrls__ 命中, sameAsPage=${url == this@BackstageWebView.url}")
                             // R-P1-1/AD-01：记录命中现场上下文（JS 运行时命中，页面上下文取当前 WebView）
                             val candidate = SniffCandidate.fromWebViewHit(

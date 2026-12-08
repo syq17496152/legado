@@ -20,7 +20,9 @@ class TocActivityResult : ActivityResultContract<String, Array<Any>?>() {
                     it.getIntExtra("chapterPos", 0),
                     it.getBooleanExtra("chapterChanged", false),
                     it.getIntExtra("durVolumeIndex", 0),
-                    it.getIntExtra("chapterInVolumeIndex", 0)
+                    it.getIntExtra("chapterInVolumeIndex", 0),
+                    // W3-4.2：书签源坐标（老书签/章节跳转为 -1 ⇒ 走渲染坐标）
+                    it.getIntExtra("sourcePos", -1)
                 )
             }
         }

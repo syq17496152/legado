@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.sync.Semaphore
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -194,21 +196,44 @@ inline fun <T> Flow<T>.onEachAsyncIndexed(
     }.buffer(0)
 }
 
+/**
+ * T1-18：向 callbackFlow 的 channel 发送；下游已取消时静默丢弃（预期取消，不向上抛）。
+ */
+private suspend fun <T> SendChannel<T>.sendUnlessClosed(value: T) {
+    val result = kotlin.runCatching { send(value) }
+    if (result.isFailure && !FlowChannelGuard.isExpectedCancel(result.exceptionOrNull())) {
+        result.getOrThrow()
+    }
+}
+
+/**
+ * T1-18：等待生产者信号；生产者随生命周期取消时返回 false（本轮跳过），其它异常照常抛出。
+ */
+private suspend fun ReceiveChannel<*>.awaitSignalOrSkip(): Boolean =
+    kotlin.runCatching { receive() }.fold(
+        onSuccess = { true },
+        onFailure = { if (FlowChannelGuard.isExpectedCancel(it)) false else throw it }
+    )
+
 fun <T> Flow<T>.flowWithLifecycleFirst(
     lifecycle: Lifecycle,
     minActiveState: Lifecycle.State = Lifecycle.State.STARTED
 ): Flow<T> = callbackFlow {
-    if (!lifecycle.currentState.isAtLeast(minActiveState)) {
-        firstOrNull()?.let {
-            send(it)
+    try {
+        if (!lifecycle.currentState.isAtLeast(minActiveState)) {
+            firstOrNull()?.let {
+                sendUnlessClosed(it)
+            }
         }
-    }
-    lifecycle.repeatOnLifecycle(minActiveState) {
-        this@flowWithLifecycleFirst.collect {
-            send(it)
+        lifecycle.repeatOnLifecycle(minActiveState) {
+            this@flowWithLifecycleFirst.collect {
+                sendUnlessClosed(it)
+            }
         }
+    } finally {
+        // T1-18：repeatOnLifecycle 只在销毁/取消时返回，块尾 close() 永远不会执行 ⇒ 必须在 finally
+        close()
     }
-    close()
 }
 
 fun <T> Flow<T>.flowWithLifecycleAndDatabaseChange(
@@ -222,16 +247,21 @@ fun <T> Flow<T>.flowWithLifecycleAndDatabaseChange(
         .conflate()
         .onEach { update++ }
         .produceIn(this)
-    lifecycle.repeatOnLifecycle(minActiveState) {
-        if (update == 0) {
-            channel.receive()
+    try {
+        lifecycle.repeatOnLifecycle(minActiveState) {
+            if (update == 0 && !channel.awaitSignalOrSkip()) {
+                // T1-18：生产者随 STOP 被取消 ⇒ 结束本轮（原实现异常逃逸出 flow）
+                return@repeatOnLifecycle
+            }
+            this@flowWithLifecycleAndDatabaseChange.collect {
+                update = 0
+                sendUnlessClosed(it)
+            }
         }
-        this@flowWithLifecycleAndDatabaseChange.collect {
-            update = 0
-            send(it)
-        }
+    } finally {
+        channel.cancel()
+        close()
     }
-    close()
 }
 
 fun <T> Flow<T>.flowWithLifecycleAndDatabaseChangeFirst(
@@ -246,19 +276,24 @@ fun <T> Flow<T>.flowWithLifecycleAndDatabaseChangeFirst(
         .conflate()
         .onEach { update++ }
         .produceIn(this)
-    if (!isActive) {
-        firstOrNull()?.let {
-            send(it)
+    try {
+        if (!isActive) {
+            firstOrNull()?.let {
+                sendUnlessClosed(it)
+            }
         }
+        lifecycle.repeatOnLifecycle(minActiveState) {
+            if (update == 0 && !channel.awaitSignalOrSkip()) {
+                // T1-18：生产者随 STOP 被取消 ⇒ 结束本轮（原实现异常逃逸出 flow）
+                return@repeatOnLifecycle
+            }
+            this@flowWithLifecycleAndDatabaseChangeFirst.collect {
+                update = 0
+                sendUnlessClosed(it)
+            }
+        }
+    } finally {
+        channel.cancel()
+        close()
     }
-    lifecycle.repeatOnLifecycle(minActiveState) {
-        if (update == 0) {
-            channel.receive()
-        }
-        this@flowWithLifecycleAndDatabaseChangeFirst.collect {
-            update = 0
-            send(it)
-        }
-    }
-    close()
 }

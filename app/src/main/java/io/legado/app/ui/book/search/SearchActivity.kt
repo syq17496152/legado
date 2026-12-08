@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AllInclusive
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ManageSearch
@@ -65,6 +66,7 @@ import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.help.book.isVideo
+import io.legado.app.help.search.SearchResultFilter
 import io.legado.app.help.video.VideoPlaylistHolder
 import io.legado.app.lib.theme.Selector
 import io.legado.app.lib.theme.accentColor
@@ -81,6 +83,7 @@ import io.legado.app.ui.widget.components.MenuAction
 import io.legado.app.ui.widget.components.SettingsSearchBar
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.distinctByStableKey
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.showDialogFragment
@@ -112,7 +115,12 @@ import splitties.init.appCtx
  * （与兄弟页 `activity_search_content` / `activity_rss_search` 同构；本源分组 chips 换共享 `AppFilterChip`）。
  */
 class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
-    SearchScopeDialog.Callback {
+    SearchScopeDialog.Callback, SearchSecondaryFilterDialog.CallBack {
+
+    /** CT-04：筛选弹窗确认 → 交给 ViewModel 重放筛选并持久化 */
+    override fun onSecondaryFilterChanged(state: SearchResultFilter.State) {
+        viewModel.setSecondaryFilter(state)
+    }
 
     // CE 5.2：原 activity_book_search.xml 已退役 ⇒ 改 composeShell 工厂创建合成壳（空 FrameLayout）
     override val binding: ViewBinding by lazy { composeShell(this) }
@@ -176,11 +184,33 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
         // F74/F75：读盘取两个开关的持久化初值（构造期读会 NPE，见字段注释）
         precisionSearchEnabled = getPrefBoolean(PreferKey.precisionSearch)
         compactSearchResult = getPrefBoolean(PreferKey.searchResultCompact)
+        // T1-39：先回填状态（关键词/分组/搜索中/结果可见），再走 intent 与自动重搜
+        savedInstanceState?.let { state ->
+            composeSearchQuery = state.getString(KEY_QUERY).orEmpty()
+            selectedGroupNames = state.getStringArrayList(KEY_GROUPS)?.toSet() ?: emptySet()
+        }
         initComposeContent()
         initData()
-        // 原 initSearchView() 末行：初始展示输入帮助区（顺带加载搜索历史/书架命中）
-        visibleInputHelp(true)
+        // 原 initSearchView() 末行：初始展示输入帮助区（顺带加载搜索历史/书架命中）；
+        // 进程重建且当时结果可见 ⇒ 保持结果页，不回到输入帮助层
+        visibleInputHelp(savedInstanceState?.getBoolean(KEY_SUMMARY_VISIBLE) != true)
         receiptIntent(intent)
+        // T1-39：重建时若当时正在搜索，按保存词重启一次（intent 直达由 receiptIntent 负责，避免双触发）
+        if (savedInstanceState?.getBoolean(KEY_SEARCHING) == true &&
+            composeSearchQuery.isNotBlank() &&
+            !intent.hasExtra("key")
+        ) {
+            submitSearch(composeSearchQuery)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // T1-39：关键词/分组/搜索中态/结果可见性（后台被回收后返回不丢）
+        outState.putString(KEY_QUERY, composeSearchQuery)
+        outState.putStringArrayList(KEY_GROUPS, ArrayList(selectedGroupNames))
+        outState.putBoolean(KEY_SEARCHING, progressLoading)
+        outState.putBoolean(KEY_SUMMARY_VISIBLE, !inputHelpVisible)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -195,8 +225,8 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
      *  · `search_view`（原生 SearchView，42dp）+ `btn_menu`（`bg_more_icon_button_clear`）
      *    → `GlassTopAppBar` + `SettingsSearchBar` + `AppDropdownMenu`（全站搜索类页面统一顶栏组件族）
      *  · `refresh_progress_bar`（2dp，仅搜索中显示）→ `AndroidView` 托管 `RefreshProgressBar`
-     *  · `content_view`(DynamicFrameLayout) + `compose_results` → `Box(weight(1f))` + `SearchResultScreen`
-     *    （本页 `DynamicFrameLayout` 从未调用其 ViewSwitcher API，只是容器 ⇒ 退化为普通容器，行为等价）
+     *  · 原 `content_view`（纯容器）+ `compose_results` → `Box(weight(1f))` + `SearchResultScreen`
+     *    （本页从未使用任何内容状态切换能力 ⇒ 原 XML 该处只是普通容器，行为等价）
      *  · `hsv_source_group_bar` + `ll_source_group_tags`（程序化 TextView chips）
      *    → 悬浮 `Row(horizontalScroll)` + 共享 `AppFilterChip`（其 KDoc 明文本页原 chip 同口径 ⇒ 单源收敛）
      *  · `ll_input_help`(gone + clickable 挡点击) + `compose_input_help` → 条件组合 + 挡点击 overlay
@@ -488,6 +518,16 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
                     onClick = { handleMenuAction(R.id.menu_search_scope) }
                 )
             )
+            // CT-04：结果后二次筛选（字数五档 + 分类词）
+            add(
+                MenuAction(
+                    Icons.Default.FilterList,
+                    getString(R.string.search_secondary_filter),
+                    onClick = {
+                        showDialogFragment(SearchSecondaryFilterDialog(viewModel.filterState))
+                    }
+                )
+            )
             add(
                 MenuAction(
                     Icons.Default.Info,
@@ -567,8 +607,10 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
             // 新搜索会以更短的列表重置(流式追加则只增长)，据此判断是否需要回到顶部。
             val isFreshSearch = it.size < searchResults.size ||
                 (it.isNotEmpty() && searchResults.isNotEmpty() && it.first().bookUrl != searchResults.first().bookUrl)
+            // 同一 (源|bookUrl) 重复会让 Compose LazyColumn key 撞车崩溃 ⇒ 渲染前去重
+            val unique = it.distinctByStableKey()
             searchResults.clear()
-            searchResults.addAll(it)
+            searchResults.addAll(unique)
             if (isFreshSearch) {
                 resultScrollToTopSignal.intValue++
             }
@@ -662,10 +704,18 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
             if (key.isNullOrBlank()) {
                 bookshelfHintBooks.clear()
             } else {
-                appDb.bookDao.flowSearchDisplayInfos(key).conflate().collect { displayInfos ->
-                    val books = displayInfos.map { it.toBook() }
+                // N-09：书架命中走 FTS，需把关键词转成切分后的 MATCH 表达式
+                val match = io.legado.app.help.book.BookSearchIndexer.tokenizeQuery(key)
+                if (match.isNotBlank()) {
+                    io.legado.app.service.kernel.SearchKernel.flowBookshelfDisplayInfos(match)
+                        .conflate().collect { displayInfos ->
+                        val books = displayInfos.map { it.toBook() }
+                        bookshelfHintBooks.clear()
+                        bookshelfHintBooks.addAll(books)
+                    }
+                } else {
+                    // 纯符号/emoji 等切词为空：必须清空上一次命中，否则显示过期结果
                     bookshelfHintBooks.clear()
-                    bookshelfHintBooks.addAll(books)
                 }
             }
         }
@@ -854,6 +904,12 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
     }
 
     companion object {
+
+        // T1-39：进程被回收后返回的状态键
+        private const val KEY_QUERY = "searchActivity.query"
+        private const val KEY_GROUPS = "searchActivity.groups"
+        private const val KEY_SEARCHING = "searchActivity.searching"
+        private const val KEY_SUMMARY_VISIBLE = "searchActivity.summaryVisible"
 
         fun start(context: Context, key: String?, searchScope: String? = null) {
             context.startActivity<SearchActivity> {

@@ -41,8 +41,12 @@ import io.legado.app.R
 import io.legado.app.base.BaseFragment
 import io.legado.app.base.attachComposeContent
 import io.legado.app.constant.AppConst
+import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.BaseSource
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.CookieStore
+import io.legado.app.help.log.DiagEvent
+import io.legado.app.help.login.LoginHeaderScopePolicy
 import io.legado.app.help.webView.PooledWebView
 import io.legado.app.help.webView.SilentSslWebViewClient
 import io.legado.app.lib.theme.accentColor
@@ -256,7 +260,23 @@ class WebViewLoginFragment : BaseFragment(0) {
     private fun loadUrl(source: BaseSource) {
         val loginUrl = source.loginUrl ?: return
         val absoluteUrl = NetworkUtils.getAbsoluteURL(source.getKey(), loginUrl)
-        currentWebView?.loadUrl(absoluteUrl, viewModel.headerMap)
+        val headers = viewModel.headerMap
+        // T0-04：跨注册域时写 WARN（只记指纹，不落域名）；严格模式下剔除凭据类头
+        val sourceUrl = source.getKey()
+        if (LoginHeaderScopePolicy.isCrossScope(sourceUrl, absoluteUrl) &&
+            LoginHeaderScopePolicy.hasCredentialHeaders(headers)
+        ) {
+            AppLog.putDebugWithTag(
+                AppLog.TAG_NETWORK_LOG,
+                "登录头跨域：src#${DiagEvent.hash8(sourceUrl)} dst#${DiagEvent.hash8(absoluteUrl)}" +
+                    " strict=${AppConfig.loginHeaderScopeStrict}",
+                level = AppLog.Level.WARN
+            )
+        }
+        val safeHeaders = LoginHeaderScopePolicy.sanitizeHeaders(
+            headers, AppConfig.loginHeaderScopeStrict, sourceUrl, absoluteUrl
+        )
+        currentWebView?.loadUrl(absoluteUrl, safeHeaders)
     }
 
     override fun onDestroy() {

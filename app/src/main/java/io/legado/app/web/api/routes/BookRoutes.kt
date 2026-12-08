@@ -19,9 +19,12 @@ object BookRoutes {
             BookController.bookshelf
         },
         ApiRoute(Method.GET, "/getChapterList", Level.READONLY, mcpToolName = "book_get_chapters") { ctx ->
-            BookController.getChapterList(ctx.parameters)
+            // 空目录回落会联网抓取并重写章节表（写操作）⇒ 只读令牌不得借读端点触发写库
+            BookController.getChapterList(ctx.parameters, allowRefresh = ctx.level >= Level.MANAGE)
         },
-        ApiRoute(Method.GET, "/refreshToc", Level.READONLY, mcpToolName = "book_refresh_toc") { ctx ->
+        // 刷新目录 = 联网抓取 + 章节表 del/insert + book 更新（写操作）⇒ 必须 MANAGE；
+        // 旧版声明为 READONLY，过渡期（strict=false）下同网段无令牌即可重写任意书籍目录
+        ApiRoute(Method.GET, "/refreshToc", Level.MANAGE, mcpToolName = "book_refresh_toc") { ctx ->
             BookController.refreshToc(ctx.parameters)
         },
         ApiRoute(Method.GET, "/getBookContent", Level.READONLY, mcpToolName = "book_get_content") { ctx ->

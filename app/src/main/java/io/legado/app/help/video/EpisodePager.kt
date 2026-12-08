@@ -107,6 +107,20 @@ object EpisodePager {
     }
 
     /**
+     * 分组标签（按真实集号，纯文字修复）。
+     *
+     * 目录集号可能不从 1 开始或非连续（实测某剧为 4..60），序号制的 [displayLabel] 会与网格里的
+     * 真实集号错位（标签 `1-10` 实际对应 `第4-13集`）。组首末集都能解析出集号时改用真实集号区间
+     * （正序 `4-13`、倒序 `13-4`）；任一解析不到则回退序号制，保证与既有行为兼容。
+     */
+    fun displayLabelForNumbers(group: Group, descending: Boolean, numbers: List<Int?>): String {
+        val startNo = numbers.getOrNull(group.startIndex)
+        val endNo = numbers.getOrNull(group.endIndex)
+        if (startNo == null || endNo == null) return displayLabel(group, descending)
+        return if (descending) "$endNo-$startNo" else "$startNo-$endNo"
+    }
+
+    /**
      * 分组行的展示顺序：正序 `0,1,2…`；倒序 `…,2,1,0`（最后一批集数排在最前）。
      */
     fun displayGroupOrder(groupCount: Int, descending: Boolean): List<Int> {

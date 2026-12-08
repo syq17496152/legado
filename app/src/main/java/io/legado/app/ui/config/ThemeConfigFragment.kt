@@ -4,7 +4,7 @@ import android.os.Build
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
 import io.legado.app.R
-import io.legado.app.constant.EventBus
+import io.legado.app.ui.theme.ThemeRebuildCoordinator
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.LauncherIconHelp
 import io.legado.app.help.config.AppConfig
@@ -19,7 +19,6 @@ import io.legado.app.ui.config.compose.SettingSectionSpec
 import io.legado.app.ui.config.compose.SettingSliderSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
 import io.legado.app.ui.widget.components.MenuAction
-import io.legado.app.utils.postEvent
 import io.legado.app.utils.startActivity
 
 class ThemeConfigFragment : ComposeSettingFragment() {
@@ -43,10 +42,12 @@ class ThemeConfigFragment : ComposeSettingFragment() {
         return SettingPageSpec(
             titleRes = titleRes,
             sections = listOf(
-                // A3.6 主题设置组织：原 12 项单列平铺 → 三分区（外观与沉浸 / 主题与导航栏 / 界面元素与分享）
+                // A3.6 主题设置组织：原 12 项单列平铺 → 三分区
+                // ui-ux-consolidation 3.1：分区标题编码四层（主题模式 / 应用主题 / 界面形态 / 阅读主题），
+                // 不改 SettingPageSpec 结构（无 header 槽）也不删任何 item/key（设置搜索依赖 key）。
                 // 分区 1：外观与沉浸
                 SettingSectionSpec(
-                    title = getString(R.string.theme_section_appearance),
+                    title = getString(R.string.uiux_b_theme_section_appearance),
                     items = listOf(
                         SettingChoiceSpec(
                             key = PreferKey.launcherIcon,
@@ -56,15 +57,6 @@ class ThemeConfigFragment : ComposeSettingFragment() {
                             selectedValue = stringSetting(PreferKey.launcherIcon, DEFAULT_LAUNCHER_ICON),
                             visible = Build.VERSION.SDK_INT >= 26,
                             onSelected = { updateStringSetting(PreferKey.launcherIcon, it) }
-                        ),
-                        SettingSwitchSpec(
-                            key = PreferKey.mainTransparentStatusBar,
-                            title = getString(R.string.main_immersion_status_bar),
-                            summary = getString(R.string.main_status_bar_immersion),
-                            checked = booleanSetting(PreferKey.mainTransparentStatusBar, false),
-                            onCheckedChange = {
-                                updateBooleanSetting(PreferKey.mainTransparentStatusBar, it)
-                            }
                         ),
                         SettingSwitchSpec(
                             key = PreferKey.immersiveManageBar,
@@ -99,21 +91,22 @@ class ThemeConfigFragment : ComposeSettingFragment() {
                         )
                     )
                 ),
-                // 分区 2：主题与系统导航
+                // 分区 2：主题与界面形态
                 SettingSectionSpec(
-                    title = getString(R.string.theme_section_theme_nav),
+                    title = getString(R.string.uiux_b_theme_section_theme_nav),
                     items = listOf(
+                        // AD-23：主题/顶栏/导航栏/封面/气泡五个单独入口全部收敛到这一个 Tab 页；
+                        // 旧管理页保留深链（通知/资源中心/搜索可直达），设置页不再分别暴露。
                         SettingActionSpec(
-                            key = KEY_THEME_MANAGE,
-                            title = getString(R.string.theme_list),
-                            summary = getString(R.string.theme_list_summary),
-                            onClick = { startActivity<ThemeManageActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_NAVIGATION_BAR_MANAGE,
-                            title = getString(R.string.navigation_bar_manage),
-                            summary = getString(R.string.navigation_bar_manage_summary),
-                            onClick = { startActivity<NavigationBarManageActivity>() }
+                            key = KEY_INTERFACE_COMPONENT_MANAGE,
+                            title = getString(R.string.uiux_b_interface_component_manage),
+                            summary = getString(R.string.uiux_b_interface_component_manage_summary),
+                            searchKeys = listOf("界面组件", "主题管理", "顶栏管理", "导航栏管理", "封面管理", "气泡管理"),
+                            onClick = {
+                                startActivity<ConfigActivity> {
+                                    putExtra("configTag", ConfigTag.INTERFACE_COMPONENT)
+                                }
+                            }
                         ),
                         SettingActionSpec(
                             key = KEY_DISCOVERY_SUBSCRIPTION_SETTINGS,
@@ -126,28 +119,16 @@ class ThemeConfigFragment : ComposeSettingFragment() {
                             }
                         ),
                         SettingActionSpec(
-                            key = KEY_TOP_BAR_MANAGE,
-                            title = getString(R.string.top_bar_manage),
-                            summary = getString(R.string.top_bar_manage_summary),
-                            onClick = { startActivity<TopBarManageActivity>() }
-                        ),
-                        SettingActionSpec(
                             key = KEY_BOOK_INFO_MANAGE,
                             title = getString(R.string.book_info_manage),
                             summary = getString(R.string.book_info_manage_summary),
                             onClick = { startActivity<BookInfoManageActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_BUBBLE_MANAGE,
-                            title = getString(R.string.bubble_manage),
-                            summary = getString(R.string.bubble_manage_summary),
-                            onClick = { startActivity<BubbleManageActivity>() }
                         )
                     )
                 ),
-                // 分区 3：模板与封面
+                // 分区 3：模板与资源
                 SettingSectionSpec(
-                    title = getString(R.string.theme_section_elements),
+                    title = getString(R.string.uiux_b_theme_section_elements),
                     items = listOf(
                         SettingActionSpec(
                             key = KEY_SHARE_NOTE_TEMPLATE_MANAGE,
@@ -158,10 +139,18 @@ class ThemeConfigFragment : ComposeSettingFragment() {
                         ),
                         SettingActionSpec(
                             key = KEY_READER_TEMPLATE_MANAGE,
-                            title = "阅读页面模板",
-                            summary = "管理阅读页外观模板（仅作用于在线正文 / 本地 txt / md）",
-                            searchKeys = listOf("页面模板", "阅读模板", "排版模板", "正文模板"),
+                            title = getString(R.string.uiux_b_reader_template_manage_title),
+                            summary = getString(R.string.uiux_b_reader_template_manage_summary),
+                            searchKeys = listOf("页面模板", "阅读模板", "排版模板", "正文模板", "模板包"),
                             onClick = { startActivity<ReaderTemplateManageActivity>() }
+                        ),
+                        // W4-5.19（R-NG-01）：统一资源入口（只读清单；安装/校验/回滚跳各自页面）
+                        SettingActionSpec(
+                            key = KEY_RESOURCE_REGISTRY,
+                            title = "资源中心",
+                            summary = "统一查看主题包与阅读模板包的版本、来源与指纹",
+                            searchKeys = listOf("资源", "资源中心", "主题包", "模板包", "版本"),
+                            onClick = { startActivity<ResourceRegistryActivity>() }
                         ),
                         SettingActionSpec(
                             key = KEY_EPUB_LOADING_TEMPLATE_MANAGE,
@@ -195,7 +184,6 @@ class ThemeConfigFragment : ComposeSettingFragment() {
                 stringSetting(PreferKey.launcherIcon, DEFAULT_LAUNCHER_ICON)
             )
 
-            PreferKey.mainTransparentStatusBar,
             PreferKey.transparentStatusBar,
             PreferKey.immersiveManageBar,
             PreferKey.immNavigationBar -> recreateActivities()
@@ -215,19 +203,18 @@ class ThemeConfigFragment : ComposeSettingFragment() {
     }
 
     private fun recreateActivities() {
-        postEvent(EventBus.RECREATE, "")
+        // R-22：统一走重建协调器（400ms 合并 + 2s 冷却），连续调色不再连发 RECREATE 导致页面连闪
+        ThemeRebuildCoordinator.request("theme-config")
     }
 
     companion object {
         private const val DEFAULT_LAUNCHER_ICON = "ic_launcher"
-        private const val KEY_THEME_MANAGE = "theme_manage"
-        private const val KEY_NAVIGATION_BAR_MANAGE = "navigation_bar_manage"
+        private const val KEY_INTERFACE_COMPONENT_MANAGE = "interface_component_manage"
         private const val KEY_DISCOVERY_SUBSCRIPTION_SETTINGS = "discoverySubscriptionSettings"
-        private const val KEY_TOP_BAR_MANAGE = "top_bar_manage"
         private const val KEY_BOOK_INFO_MANAGE = "book_info_manage"
-        private const val KEY_BUBBLE_MANAGE = "bubble_manage"
         private const val KEY_SHARE_NOTE_TEMPLATE_MANAGE = "share_note_template_manage"
         private const val KEY_READER_TEMPLATE_MANAGE = "reader_template_manage"
+        private const val KEY_RESOURCE_REGISTRY = "resource_registry"
         private const val KEY_EPUB_LOADING_TEMPLATE_MANAGE = "epub_loading_template_manage"
     }
 }

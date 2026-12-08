@@ -8,6 +8,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.web.TokenManager.Level
 import io.legado.app.web.api.ApiContext
+import io.legado.app.web.api.ApiHandler
 import io.legado.app.web.api.ApiRoute
 import io.legado.app.web.mcp.McpArgs
 
@@ -25,6 +26,22 @@ import io.legado.app.web.mcp.McpArgs
  */
 object DiscoverRoutes {
 
+    /**
+     * 发现结果处理的**唯一实现**：`/exploreBooks` 与兼容别名 `/exploreBook` 共用同一引用。
+     *
+     * R-KO-01：第三方插件按单数路径调用，若复制一份 lambda，两份逻辑必然漂移
+     * （P-2 已量化「30 处网络入口各自为政」的教训）。
+     */
+    private val exploreBooksHandler = ApiHandler { ctx ->
+        ReturnData().setData(
+            ExploreKernel.books(
+                sourceUrl = ctx.requireParam("sourceUrl"),
+                url = ctx.requireParam("exploreUrl"),
+                page = ctx.intParam("page", 1),
+            )
+        )
+    }
+
     val routes: Array<ApiRoute> = arrayOf(
         // O1 发现栏目首页（书源分组）
         ApiRoute(Method.GET, "/exploreSources", Level.READONLY, mcpToolName = "explore_sources") { _ ->
@@ -37,15 +54,12 @@ object DiscoverRoutes {
         },
 
         // O3 探索结果（分页）
-        ApiRoute(Method.GET, "/exploreBooks", Level.READONLY, mcpToolName = "explore_books") { ctx ->
-            ReturnData().setData(
-                ExploreKernel.books(
-                    sourceUrl = ctx.requireParam("sourceUrl"),
-                    url = ctx.requireParam("exploreUrl"),
-                    page = ctx.intParam("page", 1),
-                )
-            )
-        },
+        ApiRoute(
+            Method.GET, "/exploreBooks", Level.READONLY,
+            mcpToolName = "explore_books", handler = exploreBooksHandler
+        ),
+        // R-KO-01：第三方插件兼容别名（与上面**共享同一 handler 引用**；不投影为 MCP 工具）
+        ApiRoute(Method.GET, "/exploreBook", Level.READONLY, handler = exploreBooksHandler),
 
         // O4 / O5 发现套件（7 种 widget：随机 / 标签 / 榜单 / 书单 / 横滑 / 排行 / 瀑布）
         ApiRoute(Method.GET, "/discoverySuiteGet", Level.READONLY, mcpToolName = "discovery_suite_get") { _ ->

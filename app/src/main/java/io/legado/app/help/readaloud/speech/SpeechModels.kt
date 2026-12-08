@@ -123,9 +123,12 @@ data class SpeechRoute(
                 ) {
                     fromJson(raw)
                 } else {
+                    // 2026-12-02：旧版 SelectItem（{title,value}）应取 `value` 作包名 —— 与
+                    // resolveSpeechRoute 的 ③ 分支保持一致；原实现把整串 JSON 塞进 engineValue，
+                    // 导致配置弹窗把 JSON 当引擎值显示（播放侧走 resolveSpeechRoute 仍是包名）。
                     SpeechRoute(
                         engineType = ENGINE_SYSTEM,
-                        engineValue = raw,
+                        engineValue = obj.optString("value").ifBlank { raw },
                         speakerName = obj.optString("title").ifBlank { "系统默认" },
                         source = SOURCE_MANUAL
                     )

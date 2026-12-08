@@ -62,6 +62,11 @@ static def patchClassVersion(byte[] bytes) {
 def prepareCronetJars = tasks.register('prepareCronetJars') {
     group = 'cronet'
     description = 'Copy official Cronet jars with class-file version downgrade to Java 17'
+    // 2026-12-03：doLast 引用脚本级 static 方法 patchClassVersion，该引用无法被配置缓存序列化；
+    // 一旦任务需要真正执行（非 UP-TO-DATE）就报 "Could not find method patchClassVersion()"
+    // （实测：fast 首次 UP-TO-DATE 通过，改 build.gradle 后重跑即失败）。
+    // 标记不兼容 ⇒ 需要执行本任务时 Gradle 自动停用配置缓存，方法解析恢复正常。
+    notCompatibleWithConfigurationCache('doLast calls script-level static patchClassVersion(byte[])')
     inputs.files(CRONET_JARS.collect { cronetJarsDir.toPath().resolve(it).toFile() })
     inputs.property('version', CronetVersion)
     outputs.dir(preparedDir)

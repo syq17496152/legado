@@ -27,13 +27,16 @@ object BookTagManagement {
 
     /** Returns null when the stored value does not need an update. */
     fun updateTag(customTag: String?, tag: String, selected: Boolean): String? {
+        // 与 parse/join 一致：先 trim 再比较，否则带首尾空白的标签既勾不上也取消不掉
+        val wanted = tag.trim()
+        if (wanted.isEmpty()) return null
         val tags = BookTagHelper.parse(customTag).toMutableList()
-        val hasTag = tags.any { it.equals(tag, ignoreCase = true) }
+        val hasTag = tags.any { it.equals(wanted, ignoreCase = true) }
         if (hasTag == selected) return null
         if (selected) {
-            tags.add(tag)
+            tags.add(wanted)
         } else {
-            tags.removeAll { it.equals(tag, ignoreCase = true) }
+            tags.removeAll { it.equals(wanted, ignoreCase = true) }
         }
         return BookTagHelper.join(tags)
     }

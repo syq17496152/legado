@@ -21,7 +21,6 @@ import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import java.io.File
-import java.io.FileOutputStream
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
@@ -114,9 +113,8 @@ class S3CloudStorageBackend(
             file.parentFile?.mkdirs()
             request("GET", path, requireContainer().toConfig()).use { response ->
                 checkResult(response)
-                FileOutputStream(file).use { output ->
-                    response.body.byteStream().copyTo(output)
-                }
+                // 原子落盘：失败时保留上一份可用备份，不留下半截产物
+                io.legado.app.help.storage.copyStreamToFileAtomically(response.body.byteStream(), file)
             }
         }
     }
@@ -168,9 +166,7 @@ class S3CloudStorageBackend(
             file.parentFile?.mkdirs()
             request("GET", path, container.toConfig()).use { response ->
                 checkResult(response)
-                FileOutputStream(file).use { output ->
-                    response.body.byteStream().copyTo(output)
-                }
+                io.legado.app.help.storage.copyStreamToFileAtomically(response.body.byteStream(), file)
             }
         }
     }

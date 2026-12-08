@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.config
 
+import androidx.annotation.Keep
 import io.legado.app.help.HighlightStyle
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
@@ -11,7 +12,11 @@ import io.legado.app.utils.fromJsonObject
  *
  * F-P1-2 高亮规则系统：新增 isRegex/styleJson/timeoutMillisecond 字段 + toHighlightStyle() 映射（方案 A+）
  * 旧字段保留不变，styleJson 优先，无 styleJson 时从旧字段降级映射
+ *
+ * R-15：日夜双色 —— `nightOverrideEnabled` + 可空 `nightStyleJson`（存 SharedPreferences JSON，无 DB 迁移）。
+ * ⚠️ 必须 `@Keep`：本类经 Gson 存于 prefs（`List<HighlightRule>`），R8 剥离泛型签名会退化为 LinkedTreeMap。
  */
+@Keep
 data class HighlightRule(
     var id: String = System.currentTimeMillis().toString(),
     var name: String = "",
@@ -29,6 +34,8 @@ data class HighlightRule(
     var bgImage: String? = null,
     var bgImageFit: Int = 0,
     var bgImageScale: Float = 1f,
+    /** R-03：背景图外扩档位（0 小 / 1 中 / 2 大）；legacy 承载，便于备份按字段收集 */
+    var bgImageExtend: Int = 0,
     // F-P1-2 新增字段
     var isRegex: Boolean = false,
     var styleJson: String? = null,
@@ -36,6 +43,9 @@ data class HighlightRule(
     // B15 新增：捕获组样式模板（如 <b><font color="red">$1</font></b>）与点号匹配换行
     var replacement: String = "",
     var isDotAll: Boolean = false,
+    // R-15 新增：夜间独立配色（开关关闭或 JSON 为空 ⇒ 完全回落日间样式）
+    var nightOverrideEnabled: Boolean = false,
+    var nightStyleJson: String? = null,
 ) {
 
     fun styleSummary(): String {
@@ -69,14 +79,21 @@ data class HighlightRule(
         if (style.bold) parts.add("加粗")
         if (style.italic) parts.add("斜体")
         if (style.fontPath.isNotEmpty()) parts.add("自定义字体")
-        if (!bgImage.isNullOrBlank()) {
+        // R-03：背景图以样式通道为准（styleJson），legacy 字段仅作旧数据兜底
+        if (style.hasBgImage || !bgImage.isNullOrBlank()) {
+            val fit = if (style.hasBgImage) style.resolvedBgImageFit else bgImageFit
             parts.add(
-                when (bgImageFit) {
+                when (fit) {
                     1 -> "背景图(拉伸)"
                     2 -> "背景图(裁剪)"
+                    3 -> "背景图(完整)"
                     else -> "背景图(平铺)"
                 }
             )
+        }
+        // R-15：列表摘要显式标注夜间独立配色，便于用户识别（不影响日间样式展示）
+        if (nightOverrideEnabled && !nightStyleJson.isNullOrBlank()) {
+            parts.add("夜间独立色")
         }
         if (parts.size <= 1) {
             parts.add("无样式")
@@ -112,12 +129,24 @@ data class HighlightRule(
     /**
      * F-P1-2 方案 A+ 映射: 将 HighlightRule 转为 HighlightStyle
      * 优先读 styleJson(新通道), 没有则从旧字段降级映射
+     *
+     * @param night true 且 `nightOverrideEnabled` 且夜间 JSON 有效时返回夜间样式，否则完全回落日间逻辑
      */
-    fun toHighlightStyle(): HighlightStyle {
+    fun toHighlightStyle(night: Boolean = false): HighlightStyle {
+        // R-15：夜间独立配色（缺失/损坏 JSON 一律回落日间，保证旧数据与异常数据可用）
+        if (night && nightOverrideEnabled) {
+            nightStyleJson?.takeIf { it.isNotBlank() }?.let { json ->
+                GSON.fromJsonObject<HighlightStyle>(json).getOrNull()?.let {
+                    return mergeLegacyBgImage(it.sanitized())
+                }
+            }
+        }
         // 优先: styleJson 完整样式
         if (!styleJson.isNullOrBlank()) {
             // 健壮性：GSON 反序列化缺失字段会写入 null（如 fontPath），必须兜底后再返回
-            GSON.fromJsonObject<HighlightStyle>(styleJson).getOrNull()?.let { return it.sanitized() }
+            GSON.fromJsonObject<HighlightStyle>(styleJson).getOrNull()?.let {
+                return mergeLegacyBgImage(it.sanitized())
+            }
         }
         // 降级: 从旧字段映射
         val underline = underlineModeToKind()?.let { kind ->
@@ -134,6 +163,29 @@ data class HighlightRule(
             fill = 0,
             textColor = textColor ?: 0,
             underline = underline
+        ).let { mergeLegacyBgImage(it) }
+    }
+
+    /**
+     * R-03：把 legacy 背景图字段并入样式。
+     *
+     * 背景：`bgImage/bgImageFit/bgImageScale` 是早期就存在的"死字段"（渲染链从未消费）。
+     * 现在背景图改由 `HighlightStyle` 承载（跟随 styleJson 一起保存）；为避免用户已填的旧数据
+     * 永久失效，样式未携带背景图时用 legacy 字段补齐。样式已带背景图 ⇒ 以样式为准。
+     */
+    private fun mergeLegacyBgImage(style: HighlightStyle): HighlightStyle {
+        val legacyPath = bgImage?.takeIf { it.isNotBlank() } ?: return style
+        if (style.hasBgImage) return style
+        return style.copy(
+            bgImage = legacyPath,
+            bgImageFit = bgImageFit.coerceIn(
+                HighlightStyle.BgFit.MIN, HighlightStyle.BgFit.MAX
+            ),
+            // legacy 默认 1f；GSON 缺失时为 0 → 视为未设置
+            bgImageScale = bgImageScale.takeIf { it > 0f && it != 1f },
+            bgImageExtend = bgImageExtend.coerceIn(
+                HighlightStyle.BgExtend.MIN, HighlightStyle.BgExtend.MAX
+            )
         )
     }
 

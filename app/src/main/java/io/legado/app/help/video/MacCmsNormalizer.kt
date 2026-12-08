@@ -25,8 +25,7 @@ object MacCmsNormalizer {
         val json = kotlin.runCatching { JSONObject(body) }.getOrNull() ?: return body
         val item = json.optJSONArray("list")?.optJSONObject(0) ?: json
         // 对称冲突检测：注入目标在顶层，item 若已有同名键同样视为已规范化
-        if (item == null
-            || json.has(KEY_ROUTES) || json.has(KEY_CHAPTERS)
+        if (json.has(KEY_ROUTES) || json.has(KEY_CHAPTERS)
             || item.has(KEY_ROUTES) || item.has(KEY_CHAPTERS)
         ) {
             return body
@@ -37,10 +36,14 @@ object MacCmsNormalizer {
         return kotlin.runCatching {
             val names = from.split("\$\$\$")
             val groups = urls.split("\$\$\$")
+            // 以两者较大者为线路数：`vod_play_from` 缺失或短于 `vod_play_url` 时，
+            // 按 urls 分段补位（修复前只遍历 from 的分段，多余的播放地址整组丢失）。
+            val routeCount = maxOf(names.size, groups.size)
             val routes = JSONArray()
             val chapters = JSONArray()
-            names.forEachIndexed { i, name ->
-                val routeName = name.trim()
+            for (i in 0 until routeCount) {
+                // 空线路名兜底为「线路N」，避免派生卷标题出现空白分组
+                val routeName = names.getOrNull(i)?.trim().orEmpty().ifBlank { "线路${i + 1}" }
                 // 卷行（线路）：url 留空，卷不参与播放
                 chapters.put(
                     JSONObject()

@@ -10,6 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import io.legado.app.constant.AppLog
 import io.legado.app.data.dao.AiAgentDao
 import io.legado.app.data.dao.AiGeneratedImageDao
+import io.legado.app.data.dao.AiFeedbackDao
 import io.legado.app.data.dao.AiImageGroupDao
 import io.legado.app.data.dao.AiMemoryDao
 import io.legado.app.data.dao.AiReadAloudRoleCacheDao
@@ -19,11 +20,13 @@ import io.legado.app.data.dao.BookAiChapterSummaryDao
 import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.dao.BookCharacterDao
 import io.legado.app.data.dao.BookDao
+import io.legado.app.data.dao.BookSearchFtsDao
 import io.legado.app.data.dao.BookHighlightDao
 import io.legado.app.data.dao.BookGroupDao
 import io.legado.app.data.dao.BookSourceDao
 import io.legado.app.data.dao.BookmarkDao
 import io.legado.app.data.dao.CacheDao
+import io.legado.app.data.dao.ChapterProofreadDao
 import io.legado.app.data.dao.CookieDao
 import io.legado.app.data.dao.CoverGalleryDao
 import io.legado.app.data.dao.DictRuleDao
@@ -59,6 +62,7 @@ import io.legado.app.data.entities.AiAgentTrace
 import io.legado.app.data.entities.TtsCastingTemplate
 import io.legado.app.data.dao.TtsCastingTemplateDao
 import io.legado.app.data.entities.AiGeneratedImage
+import io.legado.app.data.entities.AiFeedback
 import io.legado.app.data.entities.AiImageGroup
 import io.legado.app.data.entities.AiMemoryFragment
 import io.legado.app.data.entities.AiMemoryFragmentFts
@@ -67,6 +71,7 @@ import io.legado.app.data.entities.AiMemoryItemFts
 import io.legado.app.data.entities.AiReadAloudRoleCache
 import io.legado.app.data.entities.AiReadAloudUsageRecord
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookSearchFts
 import io.legado.app.data.entities.BookAiChapterSummary
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookCharacter
@@ -78,6 +83,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.data.entities.Cache
+import io.legado.app.data.entities.ChapterProofread
 import io.legado.app.data.entities.Cookie
 import io.legado.app.data.entities.CoverGalleryGroup
 import io.legado.app.data.entities.CoverGalleryImage
@@ -129,7 +135,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 115,
+    version = 124,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -150,7 +156,9 @@ val appDb by lazy {
         AiReadAloudUsageRecord::class,
         AiAgentSession::class, AiAgentJob::class, AiAgentTrace::class,
         AiMemoryItem::class, AiMemoryFragment::class, AiMemoryItemFts::class, AiMemoryFragmentFts::class,
-        DownloadTaskEntity::class, SceneBookmark::class, McpAudit::class],
+        BookSearchFts::class,
+        DownloadTaskEntity::class, SceneBookmark::class, McpAudit::class, ChapterProofread::class,
+        AiFeedback::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -217,11 +225,17 @@ val appDb by lazy {
         // next-stage-mainline W3（AD-07）: 110→111 使用手动 Migration（migration_110_111），books 增列 voiceParagraphAnchor/voiceParagraphAnchorChapter（朗读段落锚点）
         // next-stage-mainline W8（AD-12）: 111→112 使用手动 Migration（migration_111_112），新建 sceneBookmarks 表（名场面书签）
         // web-mcp-productization 一期 3.6: 112→113 使用手动 Migration（migration_112_113），新建 mcp_audit 表（写面调用审计）
+        // competitor-high-value W2-3.1（R-FORK-04）: 116→117 使用手动 Migration（migration_116_117），auto_task_rules 新增 checkpoint（任务级续跑断点）
+        // competitor-high-value W3-4.2（R-NS-01）: 117→118 使用手动 Migration（migration_117_118），bookmarks 新增 sourcePos；highlights 新增 sourcePos/sourcePosEnd（书签/划线跨替换规则不漂移）
+        // competitor-high-value W4-5.6（R-NS-05）: 119→120 使用手动 Migration（migration_119_120），新建 chapter_proofreads 表（章节校对正式层，只存 diff）
+        // competitor-high-value W4-5.8（R-NS-07）: 120→121 使用手动 Migration（migration_120_121），新建 ai_feedback 表（AI 提案反馈闭环，7 天保护期 + CSV 导出）
+        // js-rss-source（AD-01）: 121→122 使用手动 Migration（migration_121_122），rssSources 新增 mainJs（单文件 JS 订阅源脚本）
     ]
 )
 abstract class AppDatabase : RoomDatabase() {
 
     abstract val bookDao: BookDao
+    abstract val bookSearchFtsDao: BookSearchFtsDao
     abstract val bookGroupDao: BookGroupDao
     abstract val bookSourceDao: BookSourceDao
     abstract val bookChapterDao: BookChapterDao
@@ -275,6 +289,12 @@ abstract class AppDatabase : RoomDatabase() {
 
     // web-mcp-productization 一期 3.6：写面调用审计
     abstract val mcpAuditDao: McpAuditDao
+
+    // competitor-high-value W4-5.6（R-NS-05）：章节校对正式层（只存 diff）
+    abstract val chapterProofreadDao: ChapterProofreadDao
+
+    // competitor-high-value W4-5.8（R-NS-07）：AI 提案反馈闭环
+    abstract val aiFeedbackDao: AiFeedbackDao
 
     companion object {
 

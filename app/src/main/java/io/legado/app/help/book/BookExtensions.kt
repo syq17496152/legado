@@ -73,6 +73,10 @@ val Book.isMarkdown: Boolean
 val Book.isUmd: Boolean
     get() = isLocal && originName.endsWith(".umd", true)
 
+/** N-01：CBZ 本地漫画书（隔离类型，走图片书阅读路径；`.zip` 仍归既有压缩包导入，避免冲突）。 */
+val Book.isCbz: Boolean
+    get() = isLocal && originName.endsWith(".cbz", true)
+
 val Book.isPdf: Boolean
     get() = isLocal && originName.endsWith(".pdf", true)
 
@@ -330,7 +334,7 @@ fun Book.isSameNameAuthor(other: Any?): Boolean {
 fun Book.getExportFileName(suffix: String): String {
     val jsStr = AppConfig.bookExportFileName
     if (jsStr.isNullOrBlank()) {
-        return "$name 作者：${getRealAuthor()}.$suffix"
+        return BookExportNaming.sanitize("$name 作者：${getRealAuthor()}", suffix)
     }
     val bindings = buildScriptBindings { bindings ->
         bindings["epubIndex"] = ""// 兼容老版本,修复可能存在的错误
@@ -338,10 +342,11 @@ fun Book.getExportFileName(suffix: String): String {
         bindings["author"] = getRealAuthor()
     }
     return kotlin.runCatching {
-        RhinoScriptEngine.eval(jsStr, bindings).toString() + "." + suffix
+        // T1-28：脚本输出同样要兜底（非法字符/超长/保留名会让导出直接失败）
+        BookExportNaming.sanitize(RhinoScriptEngine.eval(jsStr, bindings).toString(), suffix)
     }.onFailure {
         AppLog.put("导出书名规则错误,使用默认规则\n${it.localizedMessage}", it)
-    }.getOrDefault("$name 作者：${getRealAuthor()}.$suffix")
+    }.getOrDefault(BookExportNaming.sanitize("$name 作者：${getRealAuthor()}", suffix))
 }
 
 /**
@@ -353,7 +358,7 @@ fun Book.getExportFileName(
     jsStr: String? = AppConfig.episodeExportFileName
 ): String {
     // 默认规则
-    val default = "$name 作者：${getRealAuthor()} [${epubIndex}].$suffix"
+    val default = BookExportNaming.sanitize("$name 作者：${getRealAuthor()} [$epubIndex]", suffix)
     if (jsStr.isNullOrBlank()) {
         return default
     }
@@ -363,17 +368,25 @@ fun Book.getExportFileName(
         bindings["epubIndex"] = epubIndex
     }
     return kotlin.runCatching {
-        RhinoScriptEngine.eval(jsStr, bindings).toString() + "." + suffix
+        BookExportNaming.sanitize(RhinoScriptEngine.eval(jsStr, bindings).toString(), suffix)
     }.onFailure {
         AppLog.put("导出书名规则错误,使用默认规则\n${it.localizedMessage}", it)
-    }.getOrDefault(default).normalizeFileName()
+    }.getOrDefault(default)
 }
 
-// 根据当前日期计算章节总数
-fun Book.simulatedTotalChapterNum(): Int {
+/**
+ * 根据当前日期计算「模拟阅读」已解锁到的章节总数。
+ *
+ * @param currentDate 当前日期（默认今天；显式传入便于确定性单测）
+ *
+ * 缺陷背景：模拟阅读开启但 `config.startDate` 为空（旧数据 / 备份恢复 / 配置写入顺序）
+ * 时，原实现直接把 null 传给 `Period.between(...)` ⇒ NPE。此处按「今天开始」兜底，
+ * 与 `Book.getStartDate()` 的兜底口径一致（不依赖真实时钟，保证可测）。
+ */
+fun Book.simulatedTotalChapterNum(currentDate: LocalDate = LocalDate.now()): Int {
     return if (readSimulating()) {
-        val currentDate = LocalDate.now()
-        val daysPassed = between(config.startDate, currentDate).days + 1
+        val startDate = config.startDate ?: currentDate
+        val daysPassed = between(startDate, currentDate).days + 1
         // 计算当前应该解锁到哪一章
         val chaptersToUnlock =
             max(0, (config.startChapter ?: 0) + (daysPassed * config.dailyChapters))

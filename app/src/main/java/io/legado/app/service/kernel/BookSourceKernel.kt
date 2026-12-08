@@ -2,14 +2,19 @@ package io.legado.app.service.kernel
 
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.SourceRecycleBin
+import io.legado.app.help.cache.ExploreResultCache
 import io.legado.app.help.source.BookSourceIncrementalParser
 import io.legado.app.help.source.BookSourceScriptImport
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.SourceRecycleBinHelp
+import io.legado.app.constant.AppLog
 import io.legado.app.model.DimState
 import io.legado.app.model.SourceQualityChecker
 import io.legado.app.model.jsSource.JsSourceConfig
+import io.legado.app.model.jsSource.hasSearchCapability
+import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.GSON
 import io.legado.app.utils.QRCodeUtils
 import kotlinx.coroutines.Dispatchers.IO
@@ -31,10 +36,147 @@ import java.io.ByteArrayInputStream
  */
 object BookSourceKernel {
 
+    /** JS 书源脚本解析预算（AE-03 T1：预算必须具名，禁止散落魔数）。 */
+    private const val SCRIPT_EXTRACT_TIMEOUT_MS = 30_000L
+
     suspend fun sources(): List<BookSource> = withContext(IO) { appDb.bookSourceDao.all }
+
+    /**
+     * 全部书源轻量投影（不含规则/JS 等大字段），按 `customOrder` 排序。
+     * 文件夹桌面只消费 url/名称/分组，用投影避免大数据量下整表全字段读取。
+     */
+    suspend fun sourcesPart(): List<BookSourcePart> = withContext(IO) {
+        appDb.bookSourceDao.allPart
+    }
+
+    /** 启用书源的轻量投影（文件夹桌面映射用；口径同 [sourcesPart]）。 */
+    suspend fun enabledSourcesPart(): List<BookSourcePart> = withContext(IO) {
+        appDb.bookSourceDao.allEnabledPart
+    }
 
     suspend fun source(url: String): BookSource? =
         withContext(IO) { appDb.bookSourceDao.getBookSource(url) }
+
+    /** 按「加书地址」匹配书源（加书链路第 2 步；UI 不得直连 DAO —— G-77）。 */
+    suspend fun sourceForAddBook(baseUrl: String): BookSource? =
+        withContext(IO) { appDb.bookSourceDao.getBookSourceAddBook(baseUrl) }
+
+    /** 声明了 `bookUrlPattern` 的书源分部（加书链路最后兜底：逐条正则匹配书籍地址）。 */
+    suspend fun sourcesWithBookUrlPattern(): List<BookSourcePart> =
+        withContext(IO) { appDb.bookSourceDao.hasBookUrlPattern }
+
+    /** 按源 url 取源分部（导入页校验 `getBookSourceParts` 的返回值形状）。 */
+    suspend fun partsOf(keys: List<String>): List<BookSourcePart> {
+        if (keys.isEmpty()) return emptyList()
+        return withContext(IO) { appDb.bookSourceDao.getBookSourceParts(keys) }
+    }
+
+    // ============================================================ R-KO-01 兼容端点
+
+    /**
+     * 为指定书籍列出可换源候选（兼容第三方插件的 `getAvailableBookSource`）。
+     *
+     * 排序口径：`weight` 降序（智能排序权重） → `respondTime` 升序（越快越优先） → `customOrder` 升序。
+     * 排除书籍当前来源与不支持搜索的源；只返回技术字段，**不含任何登录凭据**。
+     *
+     * 之所以不新建「源健康表」：M 无历史成功率数据，按既有字段排序即可满足「把明显更快的源排前面」，
+     * 引入新表会与 P-2 通道表重复。
+     */
+    suspend fun availableForBook(bookUrl: String): List<Map<String, Any?>> = withContext(IO) {
+        val book = appDb.bookDao.getBook(bookUrl)
+            ?: throw NoSuchElementException("书籍不存在：$bookUrl")
+        appDb.bookSourceDao.allEnabled
+            .filter { it.bookSourceUrl != book.origin && it.hasSearchCapability() }
+            .sortedWith(
+                compareByDescending<BookSource> { it.weight }
+                    .thenBy { it.respondTime }
+                    .thenBy { it.customOrder }
+            )
+            .map { source ->
+                mapOf(
+                    "sourceUrl" to source.bookSourceUrl,
+                    "sourceName" to source.bookSourceName,
+                    "group" to source.bookSourceGroup,
+                    "weight" to source.weight,
+                    "respondTime" to source.respondTime,
+                )
+            }
+    }
+
+    /**
+     * 自动换源（兼容 `autoChangeBookSource`）：按 [availableForBook] 顺序尝试前 `maxCandidates` 个。
+     *
+     * **全部失败也返回结构化结果、不抛异常** —— 与 `exploreBooks` 的 `success=false` 口径一致，
+     * HTTP 层因此不会出现 500。换源本体委托 [ContentKernel.changeSource]，不复制业务。
+     */
+    suspend fun autoChange(bookUrl: String, maxCandidates: Int = 3): Map<String, Any?> {
+        val candidates = availableForBook(bookUrl)
+        if (candidates.isEmpty()) {
+            return mapOf("success" to false, "reason" to "no_candidate", "tried" to emptyList<Any?>())
+        }
+        val tried = arrayListOf<Map<String, Any?>>()
+        for (candidate in candidates.take(maxCandidates.coerceIn(1, 10))) {
+            val sourceUrl = candidate["sourceUrl"] as String
+            val result = kotlin.runCatching {
+                ContentKernel.changeSource(bookUrl, sourceUrl, null, null)
+            }
+            if (result.isSuccess) {
+                return mapOf(
+                    "success" to true,
+                    "sourceUrl" to sourceUrl,
+                    "tried" to tried,
+                    "detail" to result.getOrNull(),
+                )
+            }
+            // 不记录 sourceUrl（含域名），只记源名以便对照
+            AppLog.put("autoChange 候选源不可用：${candidate["sourceName"]}", result.exceptionOrNull())
+            tried.add(
+                mapOf(
+                    "sourceUrl" to sourceUrl,
+                    "error" to (result.exceptionOrNull()?.localizedMessage ?: "unknown"),
+                )
+            )
+        }
+        return mapOf("success" to false, "reason" to "all_failed", "tried" to tried)
+    }
+
+    /**
+     * 跨源搜书（兼容 `searchBook`）：取权重最高的前 `maxSources` 个支持搜索的启用源，各搜第 1 页。
+     *
+     * 单源失败只记日志并跳过（返回其余源结果），不因一个源挂了整体失败；
+     * 这与会话级「按源聚合」的既有搜索体验一致。
+     */
+    suspend fun searchBooks(key: String, maxSources: Int = 3): List<Map<String, Any?>> {
+        require(key.isNotBlank()) { "key 不能为空" }
+        val sources = withContext(IO) {
+            appDb.bookSourceDao.allEnabled
+                .filter { it.hasSearchCapability() }
+                .sortedWith(compareByDescending<BookSource> { it.weight }.thenBy { it.respondTime })
+                .take(maxSources.coerceIn(1, 10))
+        }
+        val result = arrayListOf<Map<String, Any?>>()
+        for (source in sources) {
+            kotlin.runCatching {
+                WebBook.searchBookAwait(source, key, 1)
+            }.onSuccess { books ->
+                books.take(20).forEach { book ->
+                    result.add(
+                        mapOf(
+                            "sourceUrl" to source.bookSourceUrl,
+                            "sourceName" to source.bookSourceName,
+                            "name" to book.name,
+                            "author" to book.author,
+                            "bookUrl" to book.bookUrl,
+                            "coverUrl" to book.coverUrl,
+                        )
+                    )
+                }
+            }.onFailure {
+                AppLog.put("searchBook 源搜索失败：${source.bookSourceName}", it)
+            }
+        }
+        return result
+    }
 
     suspend fun saveSource(source: BookSource) {
         withContext(IO) {
@@ -44,6 +186,8 @@ object BookSourceKernel {
                 source.mainJs = resolveScriptForSave(null, appDb.bookSourceDao.getMainJs(source.bookSourceUrl))
             }
             appDb.bookSourceDao.insert(source)
+            // NF-07 O2：源被编辑 ⇒ 该源发现结果缓存失效（规则/登录态可能已变化）
+            ExploreResultCache.invalidateSource(source.bookSourceUrl)
         }
     }
 
@@ -133,7 +277,7 @@ object BookSourceKernel {
     suspend fun parseAndValidate(json: String): ValidatedSources {
         // 单文件 JS 书源：整段文本即脚本（与 App 导入页同一分流口径），先解析 config 再走同一校验
         if (BookSourceScriptImport.isScriptText(json)) {
-            val scriptSource = withTimeout(30_000L) {
+            val scriptSource = withTimeout(SCRIPT_EXTRACT_TIMEOUT_MS) {
                 JsSourceConfig.extract(json, currentCoroutineContext())
             }
             val reason = skipReason(scriptSource)
@@ -206,9 +350,63 @@ object BookSourceKernel {
         affected
     }
 
+    /** 经典发现文件夹：单归属移动到目标分组。 */
+    suspend fun moveSourceToGroup(sourceUrl: String, targetGroup: String): Boolean =
+        withContext(IO) {
+            appDb.bookSourceDao.upGroup(sourceUrl, targetGroup)
+            true
+        }
+
+    /** 新建文件夹并把两个源移入（单归属）。 */
+    suspend fun createGroupWithSources(
+        name: String,
+        sourceUrlA: String,
+        sourceUrlB: String,
+    ): Boolean = withContext(IO) {
+        appDb.bookSourceDao.upGroup(sourceUrlA, name)
+        appDb.bookSourceDao.upGroup(sourceUrlB, name)
+        true
+    }
+
+    /** 恢复书源顺序（排序撤销；values = url→原 customOrder，逐条写回全量还原）。 */
+    suspend fun restoreSourceOrders(values: Map<String, Int>) = withContext(IO) {
+        values.forEach { (url, order) -> appDb.bookSourceDao.upOrder(url, order) }
+    }
+
+    /** 合并文件夹：成员移入目标（单归属）。 */
+    suspend fun mergeGroupInto(fromGroup: String, toGroup: String): Boolean = withContext(IO) {
+        if (fromGroup == toGroup) return@withContext false
+        val targets = appDb.bookSourceDao.getByGroup(fromGroup)
+        targets.forEach { appDb.bookSourceDao.upGroup(it.bookSourceUrl, toGroup) }
+        targets.isNotEmpty()
+    }
+
+    /** 分组封面映射（发现桌面文件夹拼图展示 / 合并撤销快照共用）。 */
+    suspend fun groupCovers(): Map<String, String> = withContext(IO) {
+        appDb.sourceGroupCoverDao.getCoversByKind(
+            io.legado.app.data.entities.SourceGroupCover.KIND_BOOK
+        ).mapNotNull { cover -> cover.cover?.let { cover.groupName to it } }.toMap()
+    }
+
+    /** 按原始分组串批量回滚（撤销拖拽；null/空串 = 未分组）。 */
+    suspend fun restoreSourceGroups(values: Map<String, String?>) = withContext(IO) {
+        values.forEach { (url, raw) -> appDb.bookSourceDao.upGroup(url, raw.orEmpty()) }
+    }
+
+    /** 设置/清除书源分组自定义封面（UI 不得直连 DAO —— G-77）。 */
+    suspend fun setGroupCover(group: String, cover: String?) = withContext(IO) {        if (cover.isNullOrBlank()) {
+            appDb.sourceGroupCoverDao.delete(io.legado.app.data.entities.SourceGroupCover.KIND_BOOK, group)
+        } else {
+            appDb.sourceGroupCoverDao.upsert(
+                io.legado.app.data.entities.SourceGroupCover(
+                    io.legado.app.data.entities.SourceGroupCover.KIND_BOOK, group, cover
+                )
+            )
+        }
+    }
+
     /** 批量启用 / 停用书源。 */
-    suspend fun setEnabled(urls: List<String>, enabled: Boolean): Int = withContext(IO) {
-        urls.count { url ->
+    suspend fun setEnabled(urls: List<String>, enabled: Boolean): Int = withContext(IO) {        urls.count { url ->
             val exist = appDb.bookSourceDao.getBookSource(url) ?: return@count false
             appDb.bookSourceDao.enable(exist.bookSourceUrl, enabled)
             true

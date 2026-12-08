@@ -38,6 +38,13 @@ class RssViewModel(application: Application) : BaseViewModel(application) {
         }
     }
 
+    /** 显式移入回收站（最终仍从原表删除，故原列表/搜索立即不可见）。 */
+    fun moveToRecycleBin(vararg rssSource: RssSource) {
+        execute {
+            SourceHelp.moveRssSourcesToRecycleBin(rssSource.toList())
+        }
+    }
+
     fun disable(rssSource: RssSource) {
         execute {
             rssSource.enabled = false

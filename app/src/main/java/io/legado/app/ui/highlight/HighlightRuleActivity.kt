@@ -73,6 +73,7 @@ class HighlightRuleActivity :
                         viewModel.update(rule.copy(enabled = enabled))
                     },
                     onDelete = { showDeleteDialog(it) },
+                    onMoveToRecycleBin = { showMoveToRecycleBinDialog(it) },
                     onToTop = { viewModel.toTop(it) },
                     onToBottom = { viewModel.toBottom(it) }
                 )
@@ -143,6 +144,16 @@ class HighlightRuleActivity :
             negativeText = getString(R.string.no),
             dangerPositive = true,
             onPositive = { viewModel.delete(rule) }
+        )
+    }
+
+    private fun showMoveToRecycleBinDialog(rule: HighlightRule) {
+        showComposeConfirmDialog(
+            title = getString(R.string.draw),
+            message = getString(R.string.move_to_recycle_bin_msg) + "\n" + rule.getDisplayName(),
+            positiveText = getString(R.string.yes),
+            negativeText = getString(R.string.no),
+            onPositive = { viewModel.moveToRecycleBin(rule) }
         )
     }
 

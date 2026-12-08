@@ -17,6 +17,7 @@ import io.legado.app.utils.printOnDebug
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.runBlocking
 import me.ag2s.epublib.domain.EpubBook
+import me.ag2s.epublib.domain.LazyResource
 import me.ag2s.epublib.domain.Resource
 import me.ag2s.epublib.domain.TOCReference
 import me.ag2s.epublib.epub.EpubReader
@@ -34,6 +35,36 @@ import java.net.URLDecoder
 import java.nio.charset.Charset
 
 class EpubFile(var book: Book) {
+
+    /**
+     * OOM v6.6：已读 xhtml 资源追踪（accessOrder，最久未用在前）。
+     * `LazyResource.getData()` 会永久驻留字节；读新章时按预算 close() 旧章，避免整书单调增长。
+     */
+    private val retainedResources = LinkedHashMap<Resource, Boolean>(16, 0.75f, true)
+
+    private fun trackResource(resource: Resource?) {
+        if (resource !is LazyResource || !resource.isInitialized) return
+        retainedResources.remove(resource)
+        retainedResources[resource] = true
+        trimResources()
+    }
+
+    private fun trimResources() {
+        if (!io.legado.app.help.config.AppConfig.epubResourceTrimEnabled) return
+        val budget = io.legado.app.help.memory.MemoryBudget.scaleBytesLong(
+            24L * 1024 * 1024,
+            io.legado.app.help.MemoryPressure.currentLevel
+        )
+        var total = retainedResources.keys.sumOf { it.size }
+        if (total <= budget) return
+        val iterator = retainedResources.keys.iterator()
+        while (total > budget && retainedResources.size > 1 && iterator.hasNext()) {
+            val eldest = iterator.next()
+            total -= eldest.size
+            iterator.remove()
+            kotlin.runCatching { eldest.close() }
+        }
+    }
 
     companion object : BaseLocalBookParse {
         private var eFile: EpubFile? = null
@@ -202,6 +233,7 @@ class EpubFile(var book: Book) {
 
         // Jsoup可能会修复不规范的xhtml文件 解析处理后再获取
         var bodyElement = Jsoup.parse(String(res.data, mCharset)).body()
+        trackResource(res)
         bodyElement.children().run {
             select("script").remove()
             select("style").remove()
@@ -332,6 +364,7 @@ class EpubFile(var book: Book) {
                         try {
                             val doc =
                                 Jsoup.parse(String(resource.data, mCharset))
+                            trackResource(resource)
                             val elements = doc.getElementsByTag("title")
                             if (elements.isNotEmpty()) {
                                 title = elements[0].text()
@@ -392,9 +425,11 @@ class EpubFile(var book: Book) {
             val chapter = BookChapter()
             var title = content.title
             if (TextUtils.isEmpty(title)) {
+                val titleResource = epubBook!!.resources.getByHref(content.href)
                 val elements = Jsoup.parse(
-                    String(epubBook!!.resources.getByHref(content.href).data, mCharset)
+                    String(titleResource.data, mCharset)
                 ).getElementsByTag("title")
+                trackResource(titleResource)
                 title =
                     if (elements.isNotEmpty() && elements[0].text().isNotBlank())
                         elements[0].text()

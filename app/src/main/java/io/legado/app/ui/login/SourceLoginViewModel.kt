@@ -11,6 +11,7 @@ import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.http.ProxyHeaderPolicy
 import io.legado.app.model.AudioPlay
 import io.legado.app.model.AutoTask
 import io.legado.app.model.ReadBook
@@ -71,9 +72,10 @@ class SourceLoginViewModel(application: Application) : BaseViewModel(application
                     }
                 }
             }
+            // W1-2.1：登录 WebView 用的头不允许携带 proxy / proxy-*（否则代理地址随登录请求外发）
             headerMap = runScriptWithContext {
                 source?.getHeaderMap(true) ?: emptyMap()
-            }
+            }.let(ProxyHeaderPolicy::stripProxy)
             source?.let{ loginInfo = it.getLoginInfoMap() }
             source
         }.onSuccess {

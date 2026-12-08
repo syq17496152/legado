@@ -1,6 +1,7 @@
 package io.legado.app.help.book.library
 
 import android.util.Base64
+import com.google.gson.JsonParser
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import java.security.MessageDigest
@@ -21,8 +22,21 @@ object LibraryContainerExportCrypto {
     private const val TAG_BITS = 128
     private const val AAD = "legado.library.container.export.v1"
 
+    /**
+     * 是否为本书库容器加密格式。
+     *
+     * 修复：此前用 `fromJsonObject<EncryptedPayload>` 判定，而该 data class 参数全有默认值 ⇒
+     * Kotlin 生成无参构造，Gson 反序列化**任意 JSON 对象**都会得到 `type=TYPE` ⇒ 明文容器配置
+     * 被误判为加密、弹解密框后无法导入。现改为检查 JSON 里**确实声明了** `type` 字段。
+     */
     fun isEncrypted(text: String): Boolean {
-        return GSON.fromJsonObject<EncryptedPayload>(text.trim()).getOrNull()?.type == TYPE
+        val obj = kotlin.runCatching { JsonParser.parseString(text.trim()) }.getOrNull()
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?: return false
+        val type = obj.get("type")
+        return type != null && type.isJsonPrimitive && type.asJsonPrimitive.isString &&
+            type.asString == TYPE
     }
 
     fun encrypt(json: String): EncryptedResult {
@@ -43,8 +57,10 @@ object LibraryContainerExportCrypto {
     }
 
     fun decrypt(text: String, decryptKey: String): String {
+        // 先确认确实是本格式：避免把普通 JSON 当成损坏密文而报"密钥不正确"
+        require(isEncrypted(text)) { "不支持的加密格式" }
         val payload = GSON.fromJsonObject<EncryptedPayload>(text.trim()).getOrThrow()
-        require(payload.type == TYPE && payload.version == VERSION) { "不支持的加密格式" }
+        require(payload.version == VERSION) { "不支持的加密格式" }
         val key = parseKey(decryptKey)
         require(payload.keyHint == checksum(key)) { "解密密钥不正确" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

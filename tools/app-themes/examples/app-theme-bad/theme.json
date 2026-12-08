@@ -1,0 +1,16 @@
+{
+  "name": "",
+  "dirName": "../escape",
+  "isNightTheme": "yes",
+  "config": {
+    "themeName": "坏样例",
+    "isNightTheme": false,
+    "primaryColor": "7E57C2",
+    "accentColor": "#B39DDB",
+    "backgroundColor": "#F7F5FB",
+    "bottomBackground": "#ECE8F4",
+    "transparentNavBar": true,
+    "backgroundImgPath": "../outside.png",
+    "backgroundImgBlur": 0
+  }
+}

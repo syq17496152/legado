@@ -1,6 +1,5 @@
 package io.legado.app.model.analyzeRule
 
-import android.text.TextUtils
 import androidx.annotation.Keep
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -135,7 +134,9 @@ class AnalyzeByXPath(doc: Any) {
         val rules = ruleAnalyzes.splitRule("&&", "||")
         if (rules.size == 1) {
             getResult(rule)?.let {
-                return TextUtils.join("\n", it)
+                // 2026-12-02：改用 Kotlin joinToString —— 纯 JVM 单测下 TextUtils.join 是默认值桩
+                // （恒返回 null），getString 的合并语义无法被测试；两者对元素节点都取 toString(=asString)。
+                return it.joinToString("\n")
             }
             return null
         } else {

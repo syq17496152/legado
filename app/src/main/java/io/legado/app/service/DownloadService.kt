@@ -18,6 +18,7 @@ import io.legado.app.data.appDb
 import io.legado.app.help.download.ChunkDownloader
 import io.legado.app.help.download.DOWNLOAD_VIDEO_EXTS
 import io.legado.app.help.download.DownloadError
+import io.legado.app.help.download.DownloadPathReservoir
 import io.legado.app.help.download.HlsDownloader
 import io.legado.app.help.download.HlsResult
 import io.legado.app.help.download.MIME_VIDEO_EXT
@@ -29,8 +30,8 @@ import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -129,22 +130,25 @@ class DownloadService : BaseService() {
             taskId: Long
         ) {
             runCatching {
-                val base = resolveBaseDir(ctx)
-                val dir = if (taskType == DownloadTaskType.HLS) File(base, "m3u8") else base
                 if (localPath != null) {
                     File(localPath).delete()
+                    // 通用：HLS 重封装先写 `<name>.part`（再原子提升为成品），转封装中途取消/删任务
+                    // 会留下它；DIRECT 另有 .part.seg / 存量 .partN。全部按同一目标名清理，避免孤儿。
+                    File("$localPath.part").delete()
+                    File("$localPath.part.seg").delete()
                     if (taskType == DownloadTaskType.DIRECT) {
-                        File("$localPath.part").delete()
-                        File("$localPath.part.seg").delete()
                         for (i in 0 until ChunkDownloader.DEFAULT_CHUNKS) {
                             File("$localPath.part$i").delete()
                         }
                     }
                 } else {
+                    // 仅此处需要目标目录：延后求值，避免目录解析异常把整个清理吞掉
+                    val base = resolveBaseDir(ctx)
+                    val dir = if (taskType == DownloadTaskType.HLS) File(base, "m3u8") else base
                     File(dir, fileName).delete()
+                    File(dir, "$fileName.part").delete()
+                    File(dir, "$fileName.part.seg").delete()
                     if (taskType == DownloadTaskType.DIRECT) {
-                        File(dir, "$fileName.part").delete()
-                        File(dir, "$fileName.part.seg").delete()
                         for (i in 0 until ChunkDownloader.DEFAULT_CHUNKS) {
                             File(dir, "$fileName.part$i").delete()
                         }
@@ -160,8 +164,24 @@ class DownloadService : BaseService() {
     private val groupKey = "${appCtx.packageName}.download"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(MAX_CONCURRENT)
-    private val runJobs = hashMapOf<Long, Job>()
-    private val downloadInfos = hashMapOf<Long, DownloadInfo>()
+    private val runJobs = DownloadJobRegistry()
+
+    /**
+     * 「删除任务」但下载协程尚未真正退出（取消是协作式的）的 id。
+     *
+     * 协程可能仍在写 `.part/.seg`（Chunk）或分片目录（HLS）：此刻立刻删文件会被它随后重建，
+     * 留下**永久孤儿**临时产物（任务记录已删，再没有入口清理）。故先登记，等完成回调收尾后再删。
+     */
+    private val pendingDeleteIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    /**
+     * 任务元信息表。并发口径：写入方既有 `@Synchronized` 的服务方法（start/resume/remove），
+     * 也有各任务协程（executeDirect/executeHls 回写 localFile）与 Job 完成回调（延迟删除）。
+     * 后两者不持有服务实例锁 ⇒ 必须是并发容器；原 `hashMapOf` 并发读写可能丢条目/损坏结构，
+     * 丢条目会让 `runTask` 首行 `?: return` 直接退出，任务停在 WAITING 永不推进。
+     */
+    private val downloadInfos = java.util.concurrent.ConcurrentHashMap<Long, DownloadInfo>()
+    /** 路径占位表：并发任务同名产物必须拿到不同路径（否则共用 .part 互相写坏成品） */
+    private val pathReservoir = DownloadPathReservoir()
 
     override fun onCreate() {
         super.onCreate()
@@ -238,7 +258,7 @@ class DownloadService : BaseService() {
     @Synchronized
     private fun resumeAllFromDb() {
         val autoResume = DownloadState.resumeFromDb()
-        val activeIds = runJobs.keys.toSet()
+        val activeIds = runJobs.activeIds()
         val toSchedule = LinkedHashSet<Long>()
         toSchedule.addAll(autoResume)
         DownloadState.queryAllTaskStatus().forEach { task ->
@@ -255,7 +275,9 @@ class DownloadService : BaseService() {
             // B11 注记：恢复路径 DownloadInfo 未持久化 maxRetry，重建后回落默认 MAX_AUTO_RETRY；
             // 实际语义为"重新获得完整自动重试预算"，对用户表现为恢复后重试次数重置，属可接受行为
             downloadInfos[id] = DownloadInfo(
-                entity.url, entity.fileName, taskType, parseHeaders(entity.headersJson)
+                entity.url, entity.fileName, taskType, parseHeaders(entity.headersJson),
+                // 恢复时带上已持久化路径：占位表据此精确复用，避免重扫出 "(n)" 孤儿
+                localFile = entity.localPath
             )
             DownloadState.updateTask(id, DownloadStatus.WAITING)
             schedule(id)
@@ -280,8 +302,7 @@ class DownloadService : BaseService() {
             toastOnUi(R.string.download_already_in_list)
             return
         }
-        val taskType = taskTypeStr?.let { runCatching { DownloadTaskType.valueOf(it) }.getOrNull() }
-            ?: if (url.contains(".m3u8", ignoreCase = true)) DownloadTaskType.HLS else DownloadTaskType.DIRECT
+        val taskType = resolveDownloadTaskType(url, taskTypeStr)
         val headers = parseHeaders(headersJson)
         val fileName = resolveFileName(rawFileName, url, taskType)
         // id 由 Room 主键生成：进程被杀后可恢复续传，且作为通知 id 稳定映射
@@ -303,24 +324,42 @@ class DownloadService : BaseService() {
     /** 入队调度：Semaphore 并发控制，超出上限则 waiting 排队 */
     @Synchronized
     private fun schedule(id: Long) {
-        if (runJobs[id]?.isActive == true) return
-        val job = scope.launch {
+        if (runJobs.isActive(id)) return
+        // 修复竞态：必须先把 Job 写入 runJobs 再启动。原实现直接 launch，IO 线程上的 runTask
+        // 可能先于赋值的 `runJobs[id] = job` 执行，读到 map 中还没有自己 ⇒ 原循环条件不成立直接退出，任务静默卡住。
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             semaphore.withPermit {
                 runTask(id)
             }
         }
-        runJobs[id] = job
+        runJobs.put(id, job)
         job.invokeOnCompletion {
-            synchronized(runJobs) { runJobs.remove(id) }
-            maybeStopSelf()
+            // 只摘自己：暂停后立刻恢复会生成新 Job，旧 Job 的完成回调不能把新 Job 移除
+            // （否则后续暂停/删除找不到 Job、再次恢复会重复 launch 并发写同一临时文件）
+            runJobs.removeIfCurrent(id, job)
+            if (pendingDeleteIds.remove(id)) {
+                // 删除任务但协程刚刚才真正退出：等它落完 .seg/分片后再清产物，避免删了又被写回
+                scope.launch {
+                    try {
+                        downloadInfos.remove(id)?.let { deleteLocalFiles(id, it) }
+                    } finally {
+                        maybeStopSelf()
+                    }
+                }
+            } else {
+                maybeStopSelf()
+            }
         }
+        job.start()
     }
 
     /** 单任务执行循环：网络策略等待 + 下载 + 退避重试 */
     private suspend fun runTask(id: Long) {
         val info = downloadInfos[id] ?: return
         var attempt = 0
-        while (runJobs[id]?.isActive == true) {
+        // 循环只依赖协程自身取消状态（各 await/IO 点会抛 CancellationException），
+        // 不再读 runJobs[id]（跨线程 HashMap 读写 + 启动竞态都会导致任务误退出）。
+        while (true) {
             // 存储权限门禁（FR-11 公有下载目录）：目标为公有目录但无对应版本写入权限 → 挂起并引导授权
             // 避免无权限直接写导致任务失败，授权后自动继续
             if (targetDirNeedsPermission() && !storageWriteGranted()) {
@@ -349,12 +388,8 @@ class DownloadService : BaseService() {
                 return
             }
             val error = attemptResult.error ?: DownloadError.NETWORK
-            // 永久性错误直接判失败，不重试
-            if (error == DownloadError.ENCRYPT || error == DownloadError.UNSUPPORTED) {
-                handleFail(id, info, error)
-                return
-            }
-            if (attempt >= info.maxRetry) {
+            // 永久性错误（ENCRYPT/UNSUPPORTED）或重试预算耗尽 → 失败；规则抽到 DownloadState.shouldRetry（JVM 可测）
+            if (!DownloadState.shouldRetry(error, attempt, info.maxRetry)) {
                 handleFail(id, info, error)
                 return
             }
@@ -386,7 +421,12 @@ class DownloadService : BaseService() {
             AppLog.put("磁盘空间不足，暂停下载 ${info.fileName}")
             return DownloadAttempt(success = false, error = DownloadError.IO)
         }
-        val localFile = uniqueFile(dir, info.fileName)
+        val localFile = pathReservoir.reserve(
+            taskId = id,
+            dir = dir,
+            fileName = info.fileName,
+            preferred = downloadInfos[id]?.localFile ?: info.localFile,
+        )
         // R-4：attempt 起始即落库最终路径（含 "(n)" 变体），删除清理全程可靠；
         // .part/.seg 为其派生名，rename 前该路径不存在属预期（C1 存在性校验兜底）
         downloadInfos[id] = info.copy(localFile = localFile.path)
@@ -422,11 +462,15 @@ class DownloadService : BaseService() {
         val name = file.name
         if (name.substringAfterLast('.', "").lowercase() == mimeExt) return file
         val base = name.substringBeforeLast('.', name)
-        val target = uniqueFile(file.parentFile ?: return file, "$base.$mimeExt")
+        val parent = file.parentFile ?: return file
+        val target = pathReservoir.reserveNew(id, parent, "$base.$mimeExt")
         if (!file.renameTo(target)) {
+            pathReservoir.release(target.path, id)
             AppLog.put("F1 扩展名纠正 rename 失败，保留原名 ${info.fileName}")
             return file
         }
+        // 旧名占位释放，避免后续任务被 "(n)" 空洞挤走
+        pathReservoir.release(file.path, id)
         downloadInfos[id] = info.copy(localFile = target.path, fileName = target.name)
         DownloadState.updateTask(id, localPath = target.path, fileName = target.name)
         AppLog.put("F1 下载产物扩展名按 Content-Type 纠正：${info.fileName} → ${target.name}")
@@ -440,7 +484,12 @@ class DownloadService : BaseService() {
     ): DownloadAttempt {
         val mp4Name = if (info.fileName.endsWith(".mp4", ignoreCase = true)) info.fileName
         else "${info.fileName}.mp4"
-        val mp4File = uniqueFile(resolveTargetDir(DownloadTaskType.HLS), mp4Name)
+        val mp4File = pathReservoir.reserve(
+            taskId = id,
+            dir = resolveTargetDir(DownloadTaskType.HLS),
+            fileName = mp4Name,
+            preferred = downloadInfos[id]?.localFile ?: info.localFile,
+        )
         downloadInfos[id] = info.copy(localFile = mp4File.path)
         // B5 磁盘空间预检：HLS 分片目录（cache）与目标目录双份空间需求
         if (!ensureDiskSpace(cacheDir, HLS_MIN_FREE_BYTES) ||
@@ -468,7 +517,8 @@ class DownloadService : BaseService() {
             // 分片合并为完整 ts 后立即落库"完成"（产物先指向 ts），再尝试 mp4 转码增强。
             // 即便转码触发 native 崩溃杀进程（Java 层捕获不住的场景），任务也已在完成列表且 ts 完整可播。
             onMerged = { tsFile ->
-                val targetTs = uniqueFile(
+                val targetTs = pathReservoir.reserveNew(
+                    id,
                     resolveTargetDir(DownloadTaskType.HLS),
                     mp4File.nameWithoutExtension + ".ts"
                 )
@@ -486,7 +536,10 @@ class DownloadService : BaseService() {
         return when (result) {
             is HlsResult.Mp4 -> {
                 // mp4 转码成功：清理 onMerged 时落位的 ts 副本，避免目标目录残留重复文件
-                mergedTsPath?.let { runCatching { File(it).delete() } }
+                mergedTsPath?.let {
+                    runCatching { File(it).delete() }
+                    pathReservoir.release(it, id)
+                }
                 DownloadAttempt(
                     true, mp4File.path,
                     mp4File.length()
@@ -495,10 +548,12 @@ class DownloadService : BaseService() {
             is HlsResult.TsFallback -> {
                 // F1/2.4：回退 ts 时清掉本任务目标名下的半成品 mp4（remux 中途失败残留，防孤儿累积）
                 runCatching { mp4File.delete() }
+                pathReservoir.release(mp4File.path, id)
                 // onMerged 已把 ts 落位目标目录并落库完成，这里直接复用；兜底自行复制
                 val targetTs = mergedTsPath ?: run {
                     val ts = File(tempDir, mp4File.nameWithoutExtension + ".ts")
-                    val dst = uniqueFile(
+                    val dst = pathReservoir.reserveNew(
+                        id,
                         resolveTargetDir(DownloadTaskType.HLS),
                         mp4File.nameWithoutExtension + ".ts"
                     )
@@ -512,6 +567,10 @@ class DownloadService : BaseService() {
             }
             is HlsResult.UnsupportedCrypto -> DownloadAttempt(
                 success = false, error = DownloadError.ENCRYPT
+            )
+            // 清单形态不支持（字节区间分片 / fMP4）：显式失败，不产出损坏文件
+            is HlsResult.UnsupportedPlaylist -> DownloadAttempt(
+                success = false, error = DownloadError.UNSUPPORTED
             )
             is HlsResult.Failed -> DownloadAttempt(
                 success = false, error = result.error ?: DownloadError.NETWORK
@@ -568,7 +627,7 @@ class DownloadService : BaseService() {
     /** 暂停单任务：取消协程（Chunk/Hls 保留临时文件供续传），置 PAUSED */
     @Synchronized
     private fun pauseDownload(id: Long) {
-        runJobs.remove(id)?.cancel()
+        runJobs.removeAndCancel(id)
         DownloadState.updateTask(id, DownloadStatus.PAUSED)
         maybeStopSelf()
     }
@@ -580,7 +639,8 @@ class DownloadService : BaseService() {
         val taskType = runCatching { DownloadTaskType.valueOf(entity.taskType) }
             .getOrDefault(DownloadTaskType.DIRECT)
         downloadInfos[id] = DownloadInfo(
-            entity.url, entity.fileName, taskType, parseHeaders(entity.headersJson)
+            entity.url, entity.fileName, taskType, parseHeaders(entity.headersJson),
+            localFile = entity.localPath
         )
         DownloadState.updateTask(id, DownloadStatus.WAITING)
         schedule(id)
@@ -588,10 +648,9 @@ class DownloadService : BaseService() {
 
     @Synchronized
     private fun removeDownload(downloadId: Long) {
-        runJobs.remove(downloadId)?.cancel()
         // A4 孤儿治理：Service 重建后内存 downloadInfos 已清空，此时删除任务必须从 DB 实体
         // 重建产物信息再清理文件，否则只删记录留下孤儿文件（铁证：重建后删除任务文件残留）
-        val info = downloadInfos.remove(downloadId) ?: appDb.downloadTaskDao.loadById(downloadId)?.let { entity ->
+        val info = downloadInfos[downloadId] ?: appDb.downloadTaskDao.loadById(downloadId)?.let { entity ->
             val taskType = runCatching { DownloadTaskType.valueOf(entity.taskType) }
                 .getOrDefault(DownloadTaskType.DIRECT)
             DownloadInfo(
@@ -599,9 +658,25 @@ class DownloadService : BaseService() {
                 localFile = entity.localPath
             )
         }
-        info?.let { deleteLocalFiles(downloadId, it) }
+        // 记录/通知先消失（用户侧立即生效），文件清理按协程是否真的退出分流
         DownloadState.removeTask(downloadId)
         notificationManager.cancel(downloadId.toInt())
+        val job = runJobs.removeAndCancel(downloadId)
+        if (job != null) {
+            // 运行中：立即删会被仍在写的协程重建（.part/.seg/分片目录）⇒ 交给完成回调延迟删
+            if (info != null) downloadInfos[downloadId] = info
+            pendingDeleteIds.add(downloadId)
+            if (job.isCompleted && pendingDeleteIds.remove(downloadId)) {
+                // 竞态兜底：完成回调尚未消费标记时由本线程补删（重复删除是幂等的）
+                downloadInfos.remove(downloadId)
+                info?.let { deleteLocalFiles(downloadId, it) }
+                maybeStopSelf()
+            }
+            return
+        }
+        // 无运行 Job：直接清理
+        downloadInfos.remove(downloadId)
+        info?.let { deleteLocalFiles(downloadId, it) }
         maybeStopSelf()
     }
 
@@ -610,6 +685,8 @@ class DownloadService : BaseService() {
         deleteTaskFiles(
             this, info.taskType, info.localFile, info.fileName, downloadId
         )
+        // 产物清理完成后再释放占位，避免任务仍在收尾时被其它任务抢到同名
+        pathReservoir.releaseTask(downloadId)
     }
 
     // region D5 划掉最近任务不中断下载
@@ -627,7 +704,7 @@ class DownloadService : BaseService() {
 
     @Synchronized
     private fun maybeStopSelf() {
-        val hasRunning = runJobs.values.any { it.isActive } ||
+        val hasRunning = runJobs.hasActive() ||
             DownloadState.queryAllTaskStatus().any {
                 it.status == DownloadStatus.RUNNING || it.status == DownloadStatus.WAITING
             }
@@ -708,21 +785,6 @@ class DownloadService : BaseService() {
     private fun resolveFileName(raw: String?, url: String, taskType: DownloadTaskType): String =
         resolveVideoFileName(raw, url, DOWNLOAD_VIDEO_EXTS)
 
-    private fun uniqueFile(dir: File, name: String): File {
-        dir.mkdirs()
-        var f = File(dir, name)
-        if (!f.exists()) return f
-        val base = name.substringBeforeLast('.', name)
-        val ext = name.substringAfterLast('.', "").takeIf { it.isNotBlank() && it != name }
-        var n = 1
-        while (f.exists()) {
-            val renamed = if (ext == null) "($n)" else "($n).$ext"
-            f = File(dir, "$base$renamed")
-            n++
-        }
-        return f
-    }
-
     override fun startForegroundNotification() {
         val notification = NotificationCompat.Builder(this, AppConst.channelIdDownload)
             .setSmallIcon(R.drawable.ic_download)
@@ -802,4 +864,19 @@ internal fun resolveVideoFileName(raw: String?, url: String, videoExts: Set<Stri
     if (last.isBlank() || last.startsWith("#") || last.startsWith("http")) last = "video"
     if (!last.contains('.')) last += ".mp4"
     return sanitizeDownloadName(last)
+}
+
+/**
+ * 下载任务类型解析纯函数（入队入口委托，JVM 可测）。
+ *
+ * 显式类型优先（非法值回落自动判定）；未指定时按 URL 是否含 `.m3u8` 判定 ——
+ * **必须忽略大小写且不要求结尾**：真实清单地址普遍带 `?token=…` 且可能大写扩展名，
+ * 用 `endsWith(".m3u8")` 会把它们误判成直链（下载到的是清单文本而非视频）。
+ */
+internal fun resolveDownloadTaskType(url: String, explicitType: String?): DownloadTaskType {
+    val explicit = explicitType?.let {
+        runCatching { DownloadTaskType.valueOf(it) }.getOrNull()
+    }
+    if (explicit != null) return explicit
+    return if (url.contains(".m3u8", ignoreCase = true)) DownloadTaskType.HLS else DownloadTaskType.DIRECT
 }

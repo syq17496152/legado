@@ -151,15 +151,48 @@ class CastSegmentPrefetcher(
         DlnaHttp.streamClient.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) return
             val body = response.body ?: return
-            val bytes = body.bytes()
+            // OOM v6.6：不再 body.bytes() 整片入堆；超过单片上限只读完丢弃（磁盘缓存由 streamClient 落）。
+            val declared = response.header("Content-Length")?.toLongOrNull() ?: -1L
+            if (!CastSegmentAdmission.shouldEnterL1(declared)) {
+                // 读完丢弃：保证磁盘缓存/连接复用完整，但不进堆。
+                body.byteStream().use { input ->
+                    val buf = ByteArray(8 * 1024)
+                    while (input.read(buf) > 0) {
+                        // discard
+                    }
+                }
+                return
+            }
+            val bytes = readLimited(body.byteStream(), DlnaConstants.MAX_SEGMENT_BYTES) ?: return
             if (bytes.isEmpty()) return
             // REQ-8：上游声明长度与实际读到的字节数不一致（或长度不可知）时，只落磁盘不落 L1
-            val declared = response.header("Content-Length")?.toLongOrNull() ?: -1L
             if (!CastRangeSpec.isComplete(bytes.size.toLong(), declared)) return
             val mime = response.header("Content-Type").orEmpty()
             if (cache.put(source.url, bytes, mime)) {
                 cache.addPrefetchedBytes(bytes.size.toLong())
             }
         }
+    }
+
+    /** 最多读 [cap] 字节；超出则读完剩余（保连接复用/磁盘缓存）并返回 null，不进 L1。 */
+    private fun readLimited(input: java.io.InputStream, cap: Long): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0L
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > cap) {
+                    while (stream.read(buffer) > 0) {
+                        // drain：确保上游/磁盘缓存完整读完
+                    }
+                    return null
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray()
     }
 }

@@ -6,6 +6,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.help.DefaultData
 import io.legado.app.help.source.SourceRecycleBinHelp
+import io.legado.app.service.kernel.RuleKernel
 
 class TxtTocRuleViewModel(app: Application) : BaseViewModel(app) {
 
@@ -19,7 +20,15 @@ class TxtTocRuleViewModel(app: Application) : BaseViewModel(app) {
         execute {
             // B7 回收站：删除前回收（开关关时 recycle 内部直接 return，不影响原行为）
             kotlin.runCatching { SourceRecycleBinHelp.recycleTxtTocRules(txtTocRule.toList()) }
-            appDb.txtTocRuleDao.delete(*txtTocRule)
+            RuleKernel.deleteTxtTocRules(txtTocRule.map { it.id })
+        }
+    }
+
+    /** 显式移入回收站：强制入库（忽略开关）后从原表删除。 */
+    fun moveToRecycleBin(vararg txtTocRule: TxtTocRule) {
+        execute {
+            kotlin.runCatching { SourceRecycleBinHelp.recycleTxtTocRules(txtTocRule.toList(), force = true) }
+            RuleKernel.deleteTxtTocRules(txtTocRule.map { it.id })
         }
     }
 

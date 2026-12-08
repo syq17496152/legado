@@ -10,11 +10,14 @@ import io.legado.app.data.entities.BookProgress
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Backup
+import io.legado.app.help.storage.ProgressSyncPolicy
 import io.legado.app.help.storage.Restore
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.lib.webdav.WebDavFile
+import io.legado.app.lib.webdav.WebDavTransportDecision
+import io.legado.app.lib.webdav.WebDavTransportPolicy
 import io.legado.app.model.remote.RemoteBookWebDav
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.FileUtils
@@ -49,6 +52,13 @@ object AppWebDav {
         private set
 
     var defaultBookWebDav: RemoteBookWebDav? = null
+
+    /**
+     * R-INK-02：最近一次认证失败原因（`cleartext_requires_opt_in` / `auth_failed` 等）。
+     * 只做诊断展示；**凭据不再被自动删除** —— 用户可能只是地址填错或临时断网。
+     */
+    var lastAuthFailure: String? = null
+        private set
 
     val isOk get() = authorization != null
 
@@ -95,10 +105,25 @@ object AppWebDav {
 
     @Throws(WebDavException::class)
     private suspend fun checkAuthorization(authorization: Authorization) {
+        // R-INK-02：传输安全前置判定（明文地址默认拒绝，用户在设置显式开启后才放行）
+        when (val decision = WebDavTransportPolicy.decide(rootWebDavUrl, AppConfig.webDavAllowCleartext)) {
+            is WebDavTransportDecision.Deny -> {
+                lastAuthFailure = decision.reason
+                throw WebDavException("WebDAV 地址不安全：${decision.reason}")
+            }
+
+            WebDavTransportDecision.AllowWithWarning ->
+                AppLog.put("WebDAV 使用明文传输（用户已显式允许）")
+
+            WebDavTransportDecision.Allow -> Unit
+        }
         if (!WebDav(rootWebDavUrl, authorization).check()) {
-            appCtx.removePref(PreferKey.webDavPassword)
+            // 不再 removePref(webDavPassword)：误填地址/临时断网不应丢凭据，仅记录原因供诊断
+            lastAuthFailure = "auth_failed"
             appCtx.toastOnUi(R.string.webdav_application_authorization_error)
             throw WebDavException(appCtx.getString(R.string.webdav_application_authorization_error))
+        } else {
+            lastAuthFailure = null
         }
     }
 
@@ -112,7 +137,7 @@ object AppWebDav {
             }.reversed()
             files.forEach { webDav ->
                 val name = webDav.displayName
-                if (name.startsWith("backup")) {
+                if (BackupListPolicy.isRestorable(name)) {
                     names.add(name)
                 }
             }
@@ -230,7 +255,7 @@ object AppWebDav {
             authorization?.let {
                 var lastBackupFile: WebDavFile? = null
                 WebDav(rootWebDavUrl, it).listFiles().reversed().forEach { webDavFile ->
-                    if (webDavFile.displayName.startsWith("backup")) {
+                    if (BackupListPolicy.isRestorable(webDavFile.displayName)) {
                         if (lastBackupFile == null
                             || webDavFile.lastModify > lastBackupFile.lastModify
                         ) {
@@ -335,7 +360,11 @@ object AppWebDav {
         }
     }
 
-    suspend fun uploadBookProgress(bookProgress: BookProgress, onSuccess: (() -> Unit)? = null) {
+    suspend fun uploadBookProgress(
+        bookProgress: BookProgress,
+        book: Book? = null,
+        onSuccess: (() -> Unit)? = null
+    ) {
         try {
             val authorization = authorization ?: return
             if (!AppConfig.syncBookProgress) return
@@ -343,6 +372,11 @@ object AppWebDav {
             val json = GSON.toJson(bookProgress)
             val url = getProgressUrl(bookProgress.name, bookProgress.author)
             WebDav(url, authorization).upload(json.toByteArray(), "application/json")
+            // T0-11：用带 Book 的重载时推进本地水位（否则 downloadAllBookProgress 每次冷启动全量重拉）
+            book?.let {
+                it.syncTime = System.currentTimeMillis()
+                appDb.bookDao.update(it)
+            }
             onSuccess?.invoke()
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
@@ -362,20 +396,35 @@ object AppWebDav {
      * 获取书籍进度
      */
     suspend fun getBookProgress(book: Book): BookProgress? {
+        return (getBookProgressResult(book) as? ProgressSyncPolicy.Fetch.Ok)?.progress
+    }
+
+    /**
+     * T0-09：三态拉取 —— 区分「云端确实没有」(NotFound)、「网络/认证/解析失败」(Failed) 与成功。
+     * 调用方据此决定是否允许上传，避免弱网时本地进度反向覆盖云端。
+     */
+    suspend fun getBookProgressResult(book: Book): ProgressSyncPolicy.Fetch {
+        val authorization = authorization
+            ?: return ProgressSyncPolicy.Fetch.Failed(IllegalStateException("未配置 WebDAV"))
         val url = getProgressUrl(book.name, book.author)
-        kotlin.runCatching {
-            val authorization = authorization ?: return null
-            WebDav(url, authorization).download().let { byteArray ->
-                val json = String(byteArray)
-                if (json.isJson()) {
-                    return GSON.fromJsonObject<BookProgress>(json).getOrNull()
-                }
+        return try {
+            val byteArray = WebDav(url, authorization).download()
+            val json = String(byteArray)
+            val progress = if (json.isJson()) {
+                GSON.fromJsonObject<BookProgress>(json).getOrNull()
+            } else {
+                null
             }
-        }.onFailure {
+            if (progress != null) {
+                ProgressSyncPolicy.Fetch.Ok(progress)
+            } else {
+                ProgressSyncPolicy.Fetch.Failed(IllegalStateException("进度 JSON 解析失败"))
+            }
+        } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            AppLog.put("获取书籍进度失败\n${it.localizedMessage}", it)
+            AppLog.put("获取书籍进度失败\n${e.localizedMessage}", e)
+            ProgressSyncPolicy.classify(null, e)
         }
-        return null
     }
 
     suspend fun downloadAllBookProgress() {
@@ -388,10 +437,12 @@ object AppWebDav {
         }
         withContext(IO) { appDb.bookDao.all }.forEach { book ->
             val progressFileName = getProgressFileName(book.name, book.author)
+            // T0-10：列表返回的是**解码名**，而上传键是编码名 ⇒ 双形态查找（空格/#/% 等书名不再恒不命中）
             val webDavFile = map[progressFileName]
+                ?: map[ProgressSyncPolicy.decodeKey(progressFileName)]
             webDavFile ?: return@forEach
-            if (webDavFile.lastModify <= book.syncTime) {
-                //本地同步时间大于上传时间不用同步
+            if (!ProgressSyncPolicy.shouldPull(webDavFile.lastModify, book.syncTime)) {
+                //本地同步时间不小于上传时间不用同步
                 return@forEach
             }
             getBookProgress(book)?.let { bookProgress ->

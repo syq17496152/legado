@@ -42,14 +42,11 @@ class SettingsSearchActivity : BaseActivity<ViewBinding>(),
     override val binding: ViewBinding by lazy { composeShell(this) }
 
     private var searchQuery by mutableStateOf("")
-    private val themeModeState = mutableStateOf("0")
     private val webServiceState = mutableStateOf(MyWebServiceUiState(checked = false, summary = ""))
     private val sections by lazy { buildSettingsSections(this) }
-    private val themeOptions by lazy { buildSettingsThemeOptions(this) }
     private val subSearchItems by lazy { buildSettingsSubSearchItems(this) }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        themeModeState.value = getPrefString(PreferKey.themeMode, "0") ?: "0"
         updateWebServiceState()
         binding.root.attachComposeContent {
             LegadoTheme {
@@ -68,13 +65,7 @@ class SettingsSearchActivity : BaseActivity<ViewBinding>(),
                         sections = sections,
                         subSearchItems = subSearchItems,
                         searchQuery = searchQuery,
-                        themeModeLabel = currentThemeModeLabel(this@SettingsSearchActivity, themeOptions, themeModeState.value),
                         webServiceState = webServiceState.value,
-                        onThemeModeClick = {
-                            showThemeModeActions(themeOptions, themeModeState.value) { value ->
-                                applyThemeMode(value) { themeModeState.value = it }
-                            }
-                        },
                         onWebServiceCheckedChange = { setWebServiceEnabled(it) { webServiceState.value = it } },
                         onWebServiceClick = { handleWebServiceClick { webServiceState.value = it } },
                         onRowClick = { key, searchTarget -> handleSettingsRowClick(key, searchTarget) }
@@ -109,10 +100,6 @@ class SettingsSearchActivity : BaseActivity<ViewBinding>(),
                     WebService.stop(this)
                 }
                 updateWebServiceState()
-            }
-
-            PreferKey.themeMode -> {
-                themeModeState.value = getPrefString(PreferKey.themeMode, "0") ?: "0"
             }
         }
     }

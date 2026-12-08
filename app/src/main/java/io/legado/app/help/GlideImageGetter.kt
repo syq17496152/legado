@@ -18,6 +18,8 @@ import com.bumptech.glide.load.resource.gif.GifDrawable
 import com.bumptech.glide.request.target.CustomTarget
 import com.bumptech.glide.request.transition.Transition
 import java.lang.ref.WeakReference
+import io.legado.app.help.MemoryPressure
+import io.legado.app.help.memory.PixelBudget
 import io.legado.app.utils.decodeTolerantBase64
 import io.legado.app.utils.lifecycle
 import java.io.ByteArrayInputStream
@@ -74,8 +76,34 @@ class GlideImageGetter(
                 return pictureDrawable
             }
             // 栅格 data URI 原实现走 SVG 解析 ⇒ 必然解不出、静默空白；此处按位图渲染（上游口径）
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                ?: return emptyDrawable
+            // OOM 审计 O9：先 bounds 再按“视图宽度 + 可用堆”采样，避免内嵌大图整图解码。
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            var targetW = bounds.outWidth
+            var targetH = bounds.outHeight
+            if (bounds.outWidth > 0 && bounds.outHeight > 0 && availableWidth > 0) {
+                val target = PixelBudget.clamp(
+                    srcWidth = bounds.outWidth,
+                    srcHeight = bounds.outHeight,
+                    viewportWidth = availableWidth,
+                    viewportHeight = availableWidth,
+                    available = MemoryPressure.availableMemory(),
+                    level = MemoryPressure.currentLevel
+                )
+                sample = target.inSampleSize
+                targetW = target.width
+                targetH = target.height
+            }
+            val bitmap = if (sample > 1) {
+                BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )
+            } else {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } ?: return emptyDrawable
+            if (targetW <= 0 || targetH <= 0) return emptyDrawable
             val drawable = BitmapDrawable(context.resources, bitmap)
             drawable.bounds = getDrawableRect(parsedSource, bitmap.width, bitmap.height)
             return drawable

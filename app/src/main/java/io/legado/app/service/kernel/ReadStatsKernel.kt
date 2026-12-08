@@ -81,8 +81,8 @@ object ReadStatsKernel {
     /** `read_heatmap_get`：热力图数据（日期 + 阅读时长；`days` 为回溯天数，<=0 表示全部）。 */
     suspend fun heatmap(days: Int = 0): Map<String, Any?> = withContext(IO) {
         val all = appDb.readRecordDailyDao.allDesc
-        val picked = if (days > 0) {
-            val from = LocalDate.now().minusDays(days.toLong() - 1)
+        val from = heatmapFromDate(LocalDate.now(), days)
+        val picked = if (from != null) {
             all.filter { runCatching { LocalDate.parse(it.date, DATE_KEY) }.getOrNull()?.let { d -> !d.isBefore(from) } == true }
         } else {
             all
@@ -121,4 +121,20 @@ object ReadStatsKernel {
 
     /** 便于测试与调用方统一 locale（周起始判定用 ISO 周，不受系统 locale 影响）。 */
     internal val ISO_LOCALE: Locale = Locale.ROOT
+}
+
+/** 热力图回溯上限（约 100 年）：超出按上限收敛，避免日期运算越界。 */
+internal const val MAX_HEATMAP_DAYS = 36_500
+
+/**
+ * 热力图回溯起点（纯函数）。
+ *
+ * 缺陷背景：`LocalDate.now().minusDays(days - 1)` 对 `days = Int.MAX_VALUE` 超出
+ * LocalDate 可表示范围，抛 DateTimeException ⇒ `/getReadHeatmap`（及 MCP `read_heatmap_get`）500。
+ * 现按上限 [MAX_HEATMAP_DAYS] 收敛；`days <= 0` 返回 null 表示不限（沿用既有语义）。
+ */
+internal fun heatmapFromDate(today: LocalDate, days: Int): LocalDate? {
+    if (days <= 0) return null
+    val span = days.coerceAtMost(MAX_HEATMAP_DAYS).toLong() - 1L
+    return today.minusDays(span)
 }

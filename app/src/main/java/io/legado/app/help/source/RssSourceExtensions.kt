@@ -96,18 +96,35 @@ suspend fun RssSource.sortUrls(): List<Pair<String, String>> {
                 }
             }
             // &&& 优先于 && 匹配，避免 "a&&&b" 被拆成 ["a", "&b"] 残留单个 & 前缀
-            str?.split("(&&&|&&|\n)+".toRegex())?.forEach { sort ->
-                val name = sort.substringBefore("::")
-                val url = sort.substringAfter("::", "")
-                if (url.isNotEmpty()) {
-                    add(Pair(name, url))
-                }
-            }
+            addAll(parseRssSortUrlEntries(str))
             if (isEmpty()) {
                 add(Pair("", sourceUrl))
             }
         }
     }
+}
+
+/**
+ * 文本形态分类（线路）规则解析：`名称::url`，行 / `&&` / `&&&` 分隔。
+ *
+ * 修复两个真实缺陷（此前零测试）：
+ * ① CRLF（Windows 编辑器/导入工具）：只按 `\n` 切分会把 `\r` 留在上一段 url 末尾
+ *    ⇒ 分类请求地址带控制字符（服务端 400 / 规则不命中）；
+ * ② 末尾换行、末尾 `&&`/`&&&`、纯空白行会 split 出空串，原实现依赖 `url.isEmpty()` 侥幸跳过，
+ *    但缩进行会把首尾空白混入 name/url ⇒ 线路名带空格、地址不可用。
+ *
+ * 仅保留 url 非空的条目（原语义）；无 `::` 的条目 url 为空 ⇒ 跳过。
+ */
+internal fun parseRssSortUrlEntries(raw: String?): List<Pair<String, String>> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return raw.replace("\r\n", "\n").replace('\r', '\n')
+        .split("(&&&|&&|\n)+".toRegex())
+        .filter { it.isNotBlank() }
+        .mapNotNull { entry ->
+            val name = entry.substringBefore("::").trim()
+            val url = entry.substringAfter("::", "").trim()
+            url.takeIf { it.isNotEmpty() }?.let { name to it }
+        }
 }
 
 suspend fun RssSource.removeSortCache() {

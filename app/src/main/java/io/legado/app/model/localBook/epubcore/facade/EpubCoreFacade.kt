@@ -88,10 +88,7 @@ class EpubCoreFacade private constructor(
         config: EpubCoreLayoutConfig,
         backgroundSlot: Int? = null
     ): List<EpubCorePage> {
-        val canonicalChapter = chapters.getOrNull(chapter.index)?.takeIf {
-            it.bookUrl == bookUrl && !it.url.startsWith("skip:")
-        } ?: chapter
-        return paginateCanonical(canonicalChapter, config, backgroundSlot)
+        return paginateCanonical(resolveCanonicalChapter(chapter), config, backgroundSlot)
     }
 
     fun peekPages(chapterIndex: Int, config: EpubCoreLayoutConfig): List<EpubCorePage>? {
@@ -100,10 +97,18 @@ class EpubCoreFacade private constructor(
     }
 
     fun peekPages(chapter: BookChapter, config: EpubCoreLayoutConfig): List<EpubCorePage>? {
-        val canonicalChapter = chapters.getOrNull(chapter.index)?.takeIf {
-            it.bookUrl == bookUrl && !it.url.startsWith("skip:")
-        } ?: chapter
-        return peekCanonicalPages(canonicalChapter, config)
+        return peekCanonicalPages(resolveCanonicalChapter(chapter), config)
+    }
+
+    /**
+     * 把调用方（DB）章节对齐到核心自建章节列表。
+     *
+     * DB 目录可能来自旧引擎，与核心列表的 index 不一定一一对应；按 index 盲取会渲染错章。
+     * 命中同资源章节时采用核心章节（自带 endFragmentId/续页信息），否则原样使用调用方章节，
+     * 由核心按请求 href/片段直接渲染。
+     */
+    private fun resolveCanonicalChapter(chapter: BookChapter): BookChapter {
+        return EpubChapterSourceAlignmentPolicy.resolve(chapter, chapters) ?: chapter
     }
 
     private fun peekCanonicalPages(
@@ -533,9 +538,23 @@ class EpubCoreFacade private constructor(
      */
     fun releaseForMemoryPressure(): Int {
         val released = closeBackgroundLayoutSessions()
+        // S10 既有契约：压力释放清图片/字体缓存（接线测试钉住）；页集缓存新增“缩到 8”避免只增不减。
+        cache.resize(8)
         imageResolver.clear()
         typefaceResolver?.clear()
         return released
+    }
+
+    /** OOM v6.6：页集缓存运行时伸缩（供 Provider/Governor 调用）。 */
+    @Synchronized
+    fun resizePageCache(newMaxPageSets: Int) {
+        cache.resize(newMaxPageSets)
+    }
+
+    /** OOM v6.6：图片缓存运行时伸缩。 */
+    @Synchronized
+    fun resizeImageCache(newMaxBytes: Int) {
+        imageResolver.resize(newMaxBytes)
     }
 
     private fun buildChapters(): List<BookChapter> {
@@ -585,7 +604,7 @@ class EpubCoreFacade private constructor(
                         isVolume = item.children.isNotEmpty(),
                         baseUrl = pkg.opfPath,
                         bookUrl = bookUrl,
-                        startFragmentId = item.fragment ?: EpubPath.fragment(href)
+                        startFragmentId = item.fragment ?: EpubPath.decodedFragment(href)
                     )
                 } else {
                     BookChapter(
@@ -658,7 +677,7 @@ class EpubCoreFacade private constructor(
                         isVolume = item.children.isNotEmpty(),
                         baseUrl = pkg.opfPath,
                         bookUrl = bookUrl,
-                        startFragmentId = item.fragment ?: EpubPath.fragment(item.href)
+                        startFragmentId = item.fragment ?: EpubPath.decodedFragment(item.href)
                     )
                     item.title.isNotBlank() -> BookChapter(
                         url = "skip:0:${item.title}",
@@ -703,7 +722,13 @@ class EpubCoreFacade private constructor(
                 bookUrl = bookUrl,
                 url = normalizedUrl,
                 startFragmentId = if (normalizedUrl.startsWith("skip:")) null else chapter.startFragmentId,
-                endFragmentId = next?.startFragmentId,
+                // 只有「下一章仍在同一资源」才可把它的起始片段当作本章结束边界；
+                // 跨文件时同名 id 会提前截断本章（残章），必须经策略判空
+                endFragmentId = EpubChapterFragmentRangePolicy.endFragmentId(
+                    chapterUrl = normalizedUrl,
+                    nextChapterUrl = next?.url,
+                    nextStartFragmentId = next?.startFragmentId
+                ),
                 variable = GSON.toJson(
                     chapter.variableMap.toMutableMap().apply {
                         val nextUrl = next?.url

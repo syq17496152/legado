@@ -92,6 +92,24 @@ object TtsKernel {
         mapOf("deleted" to id, "name" to exist.name)
     }
 
+    /** 按 id 取 HTTP TTS（导入页「是否已存在 / 是否比本地新」判定，UI 不得直连 DAO —— G-77）。 */
+    suspend fun httpTts(id: Long): HttpTTS? = withContext(IO) { appDb.httpTTSDao.get(id) }
+
+    /**
+     * 跳过二次回收的删除：用于「显式移入回收站」已强制入库后再删除（UI 不直连 DAO —— G-77）。
+     */
+    suspend fun deleteHttpTtsWithoutRecycle(id: Long) {
+        withContext(IO) {
+            appDb.httpTTSDao.get(id)?.let { appDb.httpTTSDao.delete(it) }
+        }
+    }
+
+    /** 批量写入 HTTP TTS（导入页「勾选即插入」，REPLACE 语义）。 */
+    suspend fun insertHttpTts(list: List<HttpTTS>) {
+        if (list.isEmpty()) return
+        withContext(IO) { appDb.httpTTSDao.insert(*list.toTypedArray()) }
+    }
+
     // ============================================================ 朗读参数
 
     /** `tts_config_get`：朗读参数（全局 + 当前引擎级参数）。 */

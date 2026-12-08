@@ -121,6 +121,9 @@ data class Book(
     // 刷新书架时更新书籍信息
     @ColumnInfo(defaultValue = "1")
     var canUpdate: Boolean = true,
+    // W4-5.2（R-NS-22）：整本缓存标记 —— true ⇒ 图片/音视频的磁盘预算淘汰对该书整体豁免
+    @ColumnInfo(defaultValue = "0")
+    var cachePinned: Boolean = false,
     // 手动排序
     @ColumnInfo(defaultValue = "0")
     var order: Int = 0,
@@ -150,8 +153,11 @@ data class Book(
     @delegate:Transient
     @delegate:Ignore
     @IgnoredOnParcel
-    override val variableMap: HashMap<String, String> by lazy {
-        GSON.fromJsonObject<HashMap<String, String>>(variable).getOrNull() ?: hashMapOf()
+    override val variableMap: MutableMap<String, String> by lazy {
+        // T1-27：并发安全（脚本/搜索线程可能同时写同一本书的变量）
+        java.util.concurrent.ConcurrentHashMap(
+            GSON.fromJsonObject<HashMap<String, String>>(variable).getOrNull() ?: hashMapOf()
+        )
     }
 
     @Ignore
@@ -207,6 +213,15 @@ data class Book(
 
     fun getReverseToc(): Boolean {
         return config.reverseToc
+    }
+
+    /** R-07：目录显示反向开关（纯展示，不影响任何 index / 存储顺序）。 */
+    fun setTocReverseDisplay(reverseDisplay: Boolean) {
+        config.tocReverseDisplay = reverseDisplay
+    }
+
+    fun getTocReverseDisplay(): Boolean {
+        return config.tocReverseDisplay
     }
 
     fun setUseReplaceRule(useReplaceRule: Boolean) {
@@ -410,7 +425,7 @@ data class Book(
             newBook.durChapterIndex = BookHelp
                 .getDurChapter(durChapterIndex, durChapterTitle, toc, totalChapterNum)
             newBook.durChapterTitle = toc[newBook.durChapterIndex].getDisplayTitle(
-                ContentProcessor.get(newBook.name, newBook.origin).getTitleReplaceRules(),
+                ContentProcessor.get(newBook).getTitleReplaceRules(),
                 getUseReplaceRule(),
                 replaceBook = toReplaceBook()
             )
@@ -474,6 +489,11 @@ data class Book(
     private fun String.limitTaggedBookText(tag: String): String {
         val startTag = "<$tag>"
         val endTag = "</$tag>"
+        // 只有「结构完整」（以结束标签收尾）才按标签内截断；
+        // 缺结束标签的脏数据若走标签路径，会在截断处**凭空补一个结束标签**，改变存储语义 ⇒ 退回普通截断。
+        if (!endsWith(endTag, ignoreCase = true)) {
+            return take(MaxBookTextFieldLength)
+        }
         val maxContentLength = (MaxBookTextFieldLength - startTag.length - endTag.length)
             .coerceAtLeast(0)
         val content = drop(startTag.length).substringBeforeLast(endTag)
@@ -508,7 +528,15 @@ data class Book(
 
     @Parcelize
     data class ReadConfig(
+        /** 目录**存储**语义标志（拉取目录时决定表的物理顺序，历史遗留；R-07 起 UI 不再改写它） */
         var reverseToc: Boolean = false,
+        /**
+         * R-07：目录**显示**反向开关（per-book）。
+         *
+         * 与 [reverseToc] 严格分离：显示方向只影响目录列表的渲染顺序，
+         * 不重排 `BookChapter` 的 index ⇒ 书签 / 进度 / 章节缓存始终按稳定的 index 定位。
+         */
+        var tocReverseDisplay: Boolean = false,
         var pageAnim: Int? = null,
         var reSegment: Boolean = false,
         var imageStyle: String? = null,

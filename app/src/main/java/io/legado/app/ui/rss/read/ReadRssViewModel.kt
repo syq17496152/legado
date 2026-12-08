@@ -51,17 +51,21 @@ class ReadRssViewModel(application: Application) : BaseViewModel(application) {
     var headerMap: Map<String, String> = emptyMap()
     var origin: String? = null
     var hasPreloadJs = false
+    // NB-10：正文加载代次（每次 loadContent 自增，用于丢弃迟到的旧文章正文）
+    private var contentToken = 0
 
     fun initData(intent: Intent, success: (() -> Unit)? = null) {
         execute {
             val origin = intent.getStringExtra("origin") ?: return@execute
             this@ReadRssViewModel.origin = origin
-            val title = intent.getStringExtra("title") ?: rssSource!!.sourceName
-            upTitleData.postValue(title)
-            val link = intent.getStringExtra("link")
+            // 必须先解析源再取标题回退：原实现 `rssSource!!` 在赋值之前执行，
+            // 历史记录 title 为空（RssJsExtensions 会写 null）时首屏直接 NPE，且异常被协程吞掉。
             rssSource = appDb.rssSourceDao.getByKey(origin)?.also {
                 hasPreloadJs = !it.preloadJs.isNullOrBlank()
             }
+            val title = rssReadTitle(intent.getStringExtra("title"), rssSource?.sourceName)
+            upTitleData.postValue(title)
+            val link = intent.getStringExtra("link")
             headerMap = runScriptWithContext {
                 rssSource?.getHeaderMap() ?: emptyMap()
             }
@@ -122,8 +126,15 @@ class ReadRssViewModel(application: Application) : BaseViewModel(application) {
 
     private fun loadContent(rssArticle: RssArticle, ruleContent: String) {
         val source = rssSource ?: return
+        // NB-10：后发优先 + 身份校验（快速切篇时旧正文不再覆盖当前文章，也不写库）
+        val token = ++contentToken
+        val expectedLink = rssArticle.link
         Rss.getContent(viewModelScope, rssArticle, ruleContent, source)
             .onSuccess(IO) { body ->
+                if (ReadRssContentGuard.isStale(token, contentToken, expectedLink, this@ReadRssViewModel.rssArticle?.link)) {
+                    AppLog.putEvent("rss", "stale_discard", AppLog.RESULT_SKIP, extras = mapOf("scene" to "read"))
+                    return@onSuccess
+                }
                 // REQ-11 / tasks 2.2：type=0（网页模式）下若正文应转视频播放器，则自动跳转内置播放器。
                 //
                 // 检测作用于 **ruleContent 解析后的输出**（`Rss.getContentAwait` 返回的就是规则结果），
@@ -363,3 +374,12 @@ class ReadRssViewModel(application: Application) : BaseViewModel(application) {
     }
 
 }
+
+/**
+ * 阅读页标题回退（纯函数）：Intent 显式 title 优先，空白/缺失时回退订阅源名，二者皆空返回空串。
+ *
+ * 缺陷背景：原实现 `intent title ?: rssSource!!.sourceName` 在 `rssSource` 赋值之前执行，
+ * 历史记录 title 为空时直接 NPE（协程内被吞，阅读页无标题无正文且无提示）。
+ */
+internal fun rssReadTitle(intentTitle: String?, sourceName: String?): String =
+    intentTitle?.takeIf { it.isNotBlank() } ?: sourceName.orEmpty()

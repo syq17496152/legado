@@ -23,6 +23,10 @@ interface DictRuleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(vararg dictRule: DictRule)
 
+    /** T0-17：幂等追加（保留用户对内置项的修改；已存在则跳过） */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertIfAbsent(vararg dictRule: DictRule): List<Long>
+
     @Update
     fun update(vararg dictRule: DictRule)
 

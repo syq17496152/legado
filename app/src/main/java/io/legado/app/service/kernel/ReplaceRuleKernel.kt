@@ -5,6 +5,7 @@ import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.utils.replace
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 /**
@@ -32,6 +33,69 @@ object ReplaceRuleKernel {
         withContext(IO) { appDb.replaceRuleDao.delete(rule) }
     }
 
+    /** 按 id 取替换规则（导入页「是否已存在」判定，UI 不得直连 DAO —— G-77）。 */
+    suspend fun findRule(id: Long): ReplaceRule? =
+        withContext(IO) { appDb.replaceRuleDao.findById(id) }
+
+    /**
+     * 批量写入替换规则（导入页「勾选即插入」）。
+     *
+     * 注意：此处**不**补 `order`（与导入页既有行为一致 —— 导入的规则顺序由 JSON 原样带出，
+     * 补 `maxOrder+1` 会改变导入后的排序，属行为变更）。
+     */
+    suspend fun insertRules(rules: List<ReplaceRule>) {
+        if (rules.isEmpty()) return
+        withContext(IO) { appDb.replaceRuleDao.insert(*rules.toTypedArray()) }
+    }
+
+    // ============================================================ 列表数据源（规则管理页，AE1-W2.3）
+
+    /** 全部规则流（默认列表）。 */
+    fun allRulesFlow(): Flow<List<ReplaceRule>> = appDb.replaceRuleDao.flowAll()
+
+    /** 已启用规则流（筛选「已启用」）。 */
+    fun enabledRulesFlow(): Flow<List<ReplaceRule>> = appDb.replaceRuleDao.flowEnabled()
+
+    /** 已禁用规则流（筛选「已禁用」）。 */
+    fun disabledRulesFlow(): Flow<List<ReplaceRule>> = appDb.replaceRuleDao.flowDisabled()
+
+    /** 未分组规则流（筛选「未分组」）。 */
+    fun noGroupRulesFlow(): Flow<List<ReplaceRule>> = appDb.replaceRuleDao.flowNoGroup()
+
+    /** 分组过滤流（筛选 `group:`，入参已是 LIKE 模式串）。 */
+    fun groupRulesFlow(key: String): Flow<List<ReplaceRule>> = appDb.replaceRuleDao.flowGroupSearch(key)
+
+    /** 关键字搜索流（名称/分组，入参已是 LIKE 模式串）。 */
+    fun searchRulesFlow(key: String): Flow<List<ReplaceRule>> = appDb.replaceRuleDao.flowSearch(key)
+
+    /** 分组名流（分组管理弹框；DAO 内部已做拆分/排序）。 */
+    fun groupsFlow(): Flow<List<String>> = appDb.replaceRuleDao.flowGroups()
+
+    /** 当前最小排序值（置顶时 `min - 1`）。 */
+    suspend fun minOrder(): Int = withContext(IO) { appDb.replaceRuleDao.minOrder }
+
+    /** 当前最大排序值（置底/新增时 `max + 1`）。 */
+    suspend fun maxOrder(): Int = withContext(IO) { appDb.replaceRuleDao.maxOrder }
+
+    /** 批量更新（排序、启停、分组改名等）。 */
+    suspend fun updateRules(rules: List<ReplaceRule>) {
+        if (rules.isEmpty()) return
+        withContext(IO) { appDb.replaceRuleDao.update(*rules.toTypedArray()) }
+    }
+
+    /** 批量删除（回收站逻辑仍由调用方先行处理）。 */
+    suspend fun deleteRules(rules: List<ReplaceRule>) {
+        if (rules.isEmpty()) return
+        withContext(IO) { appDb.replaceRuleDao.delete(*rules.toTypedArray()) }
+    }
+
+    /** 未分组规则（「添加分组」把全部未分组规则并入新组）。 */
+    suspend fun noGroupRules(): List<ReplaceRule> = withContext(IO) { appDb.replaceRuleDao.noGroup }
+
+    /** 按分组取规则（分组改名/删除时批量改写）。 */
+    suspend fun rulesByGroup(group: String): List<ReplaceRule> =
+        withContext(IO) { appDb.replaceRuleDao.getByGroup(group) }
+
     /**
      * 试算替换效果（原 `testRule` 的规则执行部分原样搬出）。
      *
@@ -49,6 +113,8 @@ object ReplaceRuleKernel {
             text.replace(rule.pattern, rule.replacement)
         }
     } catch (e: Exception) {
+        // AE-03 C2：协程取消不得被吞成"规则执行失败"（否则用户取消后会看到替换报错）
+        if (e is kotlinx.coroutines.CancellationException) throw e
         e.stackTraceStr
     }
 

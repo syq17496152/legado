@@ -43,6 +43,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="${app_name}"
+        android:largeHeap="true"
         android:networkSecurityConfig="@xml/network_security_config"
         android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
@@ -235,6 +236,11 @@
             android:configChanges="locale|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize|stateHidden" />
+        <!-- 单文件 JS 订阅源编辑（js-rss-source AD-08） -->
+        <activity
+            android:name=".ui.rss.source.edit.RssJsSourceEditActivity"
+            android:configChanges="locale|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
         <!-- 替换规则编辑 -->
         <activity
             android:name=".ui.replace.edit.ReplaceEditActivity"
@@ -313,6 +319,10 @@
         <activity
             android:name=".ui.config.ReaderTemplateManageActivity"
             android:launchMode="standard" />
+        <!-- W4-5.19（R-NG-01）：统一资源入口（只读清单 + 跳转既有管理页） -->
+        <activity
+            android:name=".ui.config.ResourceRegistryActivity"
+            android:launchMode="standard" />
         <activity
             android:name=".ui.config.EpubLoadingTemplateManageActivity"
             android:exported="false"
@@ -357,6 +367,10 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.book.read.config.ParagraphRuleManageActivity"
+            android:launchMode="standard" />
+        <!-- W4-5.16（D3）：统一翻页设置页（动画类型 / 速度时长 / 滚动无动画） -->
+        <activity
+            android:name=".ui.book.read.config.PageTurnSettingsActivity"
             android:launchMode="standard" />
         <activity
             android:name=".ui.book.read.config.ParagraphRuleEditActivity"
@@ -522,6 +536,13 @@
             android:configChanges="orientation|screenSize"
             android:hardwareAccelerated="true"
             android:theme="@style/AppTheme.Transparent" />
+        <!-- W2-3.8.1：网页登录子进程（独立 WebView profile；App 对该进程短路初始化） -->
+        <activity
+            android:name="io.legado.app.ui.login.SourceLoginProxyActivity"
+            android:configChanges="orientation|screenSize"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:process=":web_login" />
         <!-- 阅读记录 -->
         <activity
             android:name=".ui.about.ReadRecordActivity"
@@ -770,7 +791,11 @@
             android:foregroundServiceType="dataSync" />
         <service
             android:name=".service.WebService"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled local Web/MCP service host (HTTP/WS) that must stay online while enabled" />
+        </service>
         <service
             android:name=".service.WebTileService"
             android:exported="true"
@@ -823,10 +848,14 @@
             </intent-filter>
         </receiver>
 
-        <!-- F-P1-F AI 任务保活服务 -->
+        <!-- F-P1-F AI 任务保活服务（NB-01：常驻型 ⇒ specialUse，避免 Android 15 dataSync 限额） -->
         <service
             android:name=".service.AiTaskKeepAliveService"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled AI task keep-alive so long-running AI jobs can finish in background" />
+        </service>
 
         <service
             android:name=".service.relay.RelayService"
@@ -919,6 +948,21 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- W2-3.2.4：禁用 WorkManager 的 androidx.startup 自动初始化。
+             原因：本 App 有 :web_login / :quickjs_sandbox 两个**短路初始化**子进程，
+             自动初始化会让它们在子进程里各自建 WorkManager 数据库并起线程，破坏子进程约束。
+             改为由 App 实现 Configuration.Provider，仅在主进程首次 getInstance 时初始化。 -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
         </provider>
 
         <meta-data

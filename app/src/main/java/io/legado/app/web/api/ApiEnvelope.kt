@@ -4,18 +4,18 @@ import android.graphics.Bitmap
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoHTTPD.Response
 import io.legado.app.api.ReturnData
+import io.legado.app.api.error.ErrorContract
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.utils.GSON
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.web.McpAuditor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import okio.Pipe
 import okio.buffer
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.FileNotFoundException
-import java.util.concurrent.TimeoutException
 
 /**
  * 信封组装 + 异常→状态码映射 + 异步审计挂点（web-mcp-productization 一期 · 5.3）。
@@ -24,17 +24,6 @@ import java.util.concurrent.TimeoutException
  * `code` 为**新增字段**，与 HTTP 状态码一致（REQ-1-301）。
  */
 object ApiEnvelope {
-
-    /** 异常 → (HTTP 状态码, 信封 code) 映射表（REQ-1-301）。 */
-    private fun statusCodeOf(e: Throwable): Int = when (e) {
-        is IllegalArgumentException -> 400
-        // 未注册/不存在的静态资源：`AssetManager.open` 抛 FileNotFoundException（IOException 子类）。
-        // 改造前该分支落进 serve() 的顶层 catch ⇒ 恒 200 + 纯文本；现在给真实 404（REQ-1-301 明列 404）。
-        is FileNotFoundException -> 404
-        is NoSuchElementException -> 404
-        is TimeoutCancellationException, is TimeoutException -> 504
-        else -> 500
-    }
 
     /**
      * 执行 handler 并装信封。
@@ -57,6 +46,13 @@ object ApiEnvelope {
                 else -> error("handler 返回类型非法：${result::class.java.name}（只允许 ReturnData 或 Response）")
             }
         } catch (e: Throwable) {
+            // AE3-01（真实缺陷修复）：调用方取消 ≠ 服务器内部错误。
+            // 改造前普通 CancellationException 落进 else→500 ⇒ 审计记一次失败、前端提示「服务器内部错误」。
+            // 取消语义（ae-03 §2）：不吞、不转码、不记失败审计 ⇒ 直接结束本次请求（提前 return 跳过下方 McpAuditor）。
+            if (e is CancellationException && e !is TimeoutCancellationException) {
+                LogUtils.d(TAG) { "${ctx.method.name} - ${ctx.uri} - 请求已取消（非错误，不计失败审计）" }
+                return cancelled()
+            }
             LogUtils.d(TAG) {
                 "${ctx.method.name} - ${ctx.uri} - handler 异常\n$e\n${e.stackTraceStr}"
             }
@@ -104,15 +100,31 @@ object ApiEnvelope {
     /**
      * 异常 → 错误信封响应（**真实 HTTP 状态码**，REQ-1-301）。
      *
+     * AE-02：状态码与错误类别同源（[ErrorContract]），并附 `error` 对象（只加字段，不改老字段语义）。
+     *
      * `HttpServer.serve()` 的顶层 catch 复用本方法 —— 改造前该分支 `newFixedLengthResponse(e.message)`
      * **恒 200**，前端只能靠 `isSuccess` 猜对错（本期要清偿的质量债之一，任务 3.2）。
      */
-    fun errorResponseOf(e: Throwable): Response =
-        jsonResponse(
+    fun errorResponseOf(e: Throwable): Response {
+        // 防御：取消不是错误类别（正常路径已在 dispatch 提前返回；此处兜底 HttpServer 顶层 catch）。
+        if (e is CancellationException && e !is TimeoutCancellationException) return cancelled()
+        val error = ErrorContract.of(e, ErrorContract.SOURCE_WEB)
+        return jsonResponse(
             ReturnData()
-                .setErrorMsg(e.localizedMessage ?: e.message ?: "服务器内部错误")
-                .setCode(statusCodeOf(e))
+                .setErrorMsg(error.message)
+                .setCode(error.httpStatus)
+                .setError(error)
         )
+    }
+
+    /**
+     * 调用方取消（AE3-01）：**不产出 `error` 对象、不记失败审计**。
+     *
+     * 499 非标准状态码（沿用向后兼容语义「客户端已关闭请求」），仅作占位 ——
+     * 取消通常发生在调用方已断开时，响应不会到达任何界面。
+     */
+    fun cancelled(): Response =
+        jsonResponse(ReturnData().setCancelled().setCode(STATUS_CLIENT_CLOSED))
 
     /** 构造 401 / 403 拒绝响应（供 WebAuth 复用，保证与常规信封同构）。 */
     fun deny(code: Int, message: String): Response =
@@ -152,6 +164,9 @@ object ApiEnvelope {
         }
 
     private const val TAG = "ApiEnvelope"
+
+    /** 调用方取消的占位状态码（非标准 499，见 [cancelled]；不进 [io.legado.app.api.error.ApiErrorCode]）。 */
+    private const val STATUS_CLIENT_CLOSED = 499
 
     /** 列表响应超过该元素数 ⇒ 走分块流式（沿用改造前阈值 3000，保证行为一致）。 */
     private const val CHUNK_THRESHOLD = 3000

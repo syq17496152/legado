@@ -261,7 +261,8 @@ object RhinoScriptEngine : AbstractScriptEngine(), Invocable, Compilable {
     override fun getRuntimeScope(bindings: ScriptBindings): Scriptable {
         val cx = Context.enter()
         try {
-            bindings.prototype = cx.initStandardObjects()
+            // T1-05：标准对象建立后立刻求值 JSON，避免并发首次访问时的惰性注册竞态
+            bindings.prototype = cx.initStandardObjects().also { RhinoJsonPreinit.ensureJson(it) }
         } finally {
             Context.exit()
         }

@@ -29,6 +29,12 @@
             android:title="@string/tts_casting_prebuild_menu"
             app:showAsAction="never" />
 
+        <!-- S-16：以当前书的 origin 重新拉取该书源（规则被改坏/上游更新时无需退出阅读页） -->
+        <item
+            android:id="@+id/menu_reimport_source"
+            android:title="@string/reimport_book_source"
+            app:showAsAction="never" />
+
     </group>
 
     <group android:id="@+id/menu_group_text">
@@ -78,10 +84,61 @@
         android:title="@string/highlight_clear_chapter"
         app:showAsAction="never" />
 
+    <!-- AD-26：「正文处理」二级子菜单（9 项；ID 与旧平铺完全一致，upMenu 递归遍历子菜单） -->
     <item
-        android:id="@+id/menu_edit_content"
-        android:title="@string/edit_content"
-        app:showAsAction="never" />
+        android:id="@+id/menu_content_process"
+        android:title="@string/uiux_b_content_process"
+        app:showAsAction="never">
+        <menu>
+            <item
+                android:id="@+id/menu_edit_content"
+                android:title="@string/edit_content" />
+
+            <item
+                android:id="@+id/menu_enable_replace"
+                android:checkable="true"
+                android:checked="true"
+                android:title="@string/replace_rule_title" />
+
+            <item
+                android:id="@+id/menu_same_title_removed"
+                android:checkable="true"
+                android:title="@string/same_title_removed" />
+
+            <item
+                android:id="@+id/menu_re_segment"
+                android:checkable="true"
+                android:checked="false"
+                android:title="@string/re_segment" />
+
+            <item
+                android:id="@+id/menu_del_ruby_tag"
+                android:checkable="true"
+                android:checked="false"
+                android:title="@string/del_ruby_tag" />
+
+            <item
+                android:id="@+id/menu_del_h_tag"
+                android:checkable="true"
+                android:checked="false"
+                android:title="@string/del_h_tag" />
+
+            <item
+                android:id="@+id/menu_paragraph_rule_manage"
+                android:title="@string/paragraph_rule"
+                android:visible="false" />
+
+            <item
+                android:id="@+id/menu_paragraph_mode"
+                android:checkable="true"
+                android:checked="false"
+                android:title="@string/paragraph_mode" />
+
+            <item
+                android:id="@+id/menu_effective_replaces"
+                android:title="@string/effective_replaces" />
+        </menu>
+    </item>
 
     <item
         android:id="@+id/menu_page_anim"
@@ -116,26 +173,6 @@
         app:showAsAction="never" />
 
     <item
-        android:id="@+id/menu_enable_replace"
-        android:checkable="true"
-        android:checked="true"
-        android:title="@string/replace_rule_title"
-        app:showAsAction="never" />
-
-    <item
-        android:id="@+id/menu_same_title_removed"
-        android:checkable="true"
-        android:title="@string/same_title_removed"
-        app:showAsAction="never" />
-
-    <item
-        android:id="@+id/menu_re_segment"
-        android:checkable="true"
-        android:checked="false"
-        android:title="@string/re_segment"
-        app:showAsAction="never" />
-
-    <item
         android:id="@+id/menu_enable_review"
         android:checkable="true"
         android:checked="false"
@@ -143,21 +180,14 @@
         android:visible="false"
         app:showAsAction="never" />
 
+    <!-- CT-11：本章段评（仅「段评开关开 + 书源配了段评规则」时可见） -->
+    <item
+        android:id="@+id/menu_chapter_review"
+        android:title="@string/chapter_review_menu"
+        android:visible="false"
+        app:showAsAction="never" />
+
     <group android:id="@+id/menu_group_epub">
-
-        <item
-            android:id="@+id/menu_del_ruby_tag"
-            android:checkable="true"
-            android:checked="false"
-            android:title="@string/del_ruby_tag"
-            app:showAsAction="never" />
-
-        <item
-            android:id="@+id/menu_del_h_tag"
-            android:checkable="true"
-            android:checked="false"
-            android:title="@string/del_h_tag"
-            app:showAsAction="never" />
 
         <item
             android:id="@+id/menu_epub_schedule_mode"
@@ -174,17 +204,6 @@
     <item
         android:id="@+id/menu_update_toc"
         android:title="@string/update_toc"
-        app:showAsAction="never" />
-
-    <item
-        android:id="@+id/menu_paragraph_rule_manage"
-        android:title="@string/paragraph_rule"
-        android:visible="false"
-        app:showAsAction="never" />
-
-    <item
-        android:id="@+id/menu_effective_replaces"
-        android:title="@string/effective_replaces"
         app:showAsAction="never" />
 
     <item

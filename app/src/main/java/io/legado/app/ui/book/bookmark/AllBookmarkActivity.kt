@@ -89,6 +89,8 @@ class AllBookmarkActivity : VMBaseActivity<ViewBinding, AllBookmarkViewModel>() 
                 startActivityForBook(book) {
                     putExtra("index", bookmark.chapterIndex)
                     putExtra("chapterPos", bookmark.chapterPos)
+                    // W3-4.2：源坐标（老书签 -1 ⇒ 宿主走渲染坐标）
+                    putExtra("sourcePos", bookmark.sourcePos)
                 }
             }
         }

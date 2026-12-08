@@ -129,9 +129,10 @@ class ReplaceEditActivity :
     override val binding: ViewBinding by lazy { composeShell(this) }
     override val viewModel by viewModels<ReplaceEditViewModel>()
 
-    private val softKeyboardTool by lazy {
+    private val softKeyboardToolDelegate = lazy {
         KeyboardToolPop(this, lifecycleScope, binding.root, this)
     }
+    private val softKeyboardTool by softKeyboardToolDelegate
 
     private var menuExpanded by mutableStateOf(false)
 
@@ -619,7 +620,10 @@ class ReplaceEditActivity :
 
     override fun onDestroy() {
         super.onDestroy()
-        softKeyboardTool.dismiss()
+        // T1-33：摘除全局布局监听（原仅 dismiss，监听仍持有本 Popup/rootView）
+        if (softKeyboardToolDelegate.isInitialized()) {
+            softKeyboardTool.detach()
+        }
     }
 
     private fun initView() {

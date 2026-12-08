@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -96,6 +97,7 @@ import top.yukonga.miuix.kmp.basic.SwitchDefaults as MiuixSwitchDefaults
 import androidx.compose.material3.MaterialTheme
 import io.legado.app.ui.theme.bodySecondary
 import io.legado.app.ui.widget.components.contrastOn
+import io.legado.app.utils.ColorUtils
 
 private const val MIUIX_PANEL_ANIMATION_MS = 160
 private const val MIUIX_PANEL_DISMISS_MS = MIUIX_PANEL_ANIMATION_MS + 20L
@@ -660,7 +662,13 @@ private fun StepperEndpointText(
     ) {
         Text(
             text = text,
-            color = if (enabled) palette.accent else palette.secondaryText.copy(alpha = 0.36f),
+            // U63：步进端点必须与轨道（surfaceVariant）保持可读对比度；
+            // 原 palette.accent 在 #8A85A0 轨道上仅 1.48，改用黑白择优（≥4.5）。
+            color = if (enabled) {
+                Color(ColorUtils.contrastOnColor(palette.surfaceVariant.toArgb()))
+            } else {
+                palette.secondaryText.copy(alpha = 0.36f)
+            },
             fontSize = MaterialTheme.typography.bodyLarge.fontSize,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1

@@ -23,7 +23,7 @@ interface BookHighlightDao {
     @Query(
         """SELECT * FROM highlights
         where bookName = :bookName and bookAuthor = :bookAuthor
-        and (chapterName like '%'||:key||'%' or bookText like '%'||:key||'%' or note like '%'||:key||'%')
+        and (instr(lower(chapterName), lower(:key)) > 0 or instr(lower(bookText), lower(:key)) > 0 or instr(lower(note), lower(:key)) > 0)
         order by chapterIndex, chapterPos"""
     )
     fun flowSearch(bookName: String, bookAuthor: String, key: String): Flow<List<BookHighlight>>

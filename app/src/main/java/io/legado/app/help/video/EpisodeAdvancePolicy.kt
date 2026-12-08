@@ -82,13 +82,15 @@ object EpisodeAdvancePolicy {
         total: Int,
         singleUrl: Boolean,
         volumesSize: Int,
-        durVolumeIndex: Int
+        durVolumeIndex: Int,
+        autoAdvance: Boolean = true
     ): AdvanceSnapshot = AdvanceSnapshot(
         mode = if (singleUrl) PlaybackMode.SINGLE else PlaybackMode.SERIES,
         isBook = isBook,
         isArticleMode = isArticleMode,
         currentIndex = currentIndex,
         total = total,
+        autoAdvance = autoAdvance,
         routeAtEnd = isBook && volumesSize > 0,
         hasNextRoute = isBook && volumesSize > 0 && durVolumeIndex + 1 < volumesSize,
         isSingleUrl = singleUrl

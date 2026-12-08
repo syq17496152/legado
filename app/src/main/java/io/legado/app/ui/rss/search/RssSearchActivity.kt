@@ -102,6 +102,8 @@ class RssSearchActivity :
     private var menuExpanded by mutableStateOf(false)
     private var composeTypeChecked by mutableStateOf(AppConfig.rssSearchType)
     private var composeGroups by mutableStateOf(listOf<String>())
+    // AD-09 / 5.1：搜索范围维度随订阅页布局切换（1=类型，其它=分组）
+    private var searchLayoutMode by mutableStateOf(LAYOUT_TYPE)
     private var historyFlowJob: Job? = null
     private var isManualStopSearch = false
     // W2.1 内容区 Compose 化：列表/历史快照状态驱动（替代 RecyclerView Adapter）
@@ -138,8 +140,8 @@ class RssSearchActivity :
      *  · `compose_top_bar` → 顶部 `LegadoTheme { Column { … } }`（内容原样搬入，不再套壳 ComposeView）
      *  · `refresh_progress_bar`（2dp，仅搜索中显示）→ `AndroidView` 托管 `RefreshProgressBar`
      *    （**自绘动画条，无 Compose 等价物**），显隐与动画由 `progressLoading` 驱动
-     *  · `content_view`(DynamicFrameLayout) + `compose_results` → `Box(weight(1f))` + `RssSearchResultScreen`
-     *    —— 该 `DynamicFrameLayout` 在本页**从未调用其 ViewSwitcher API**（只是容器）⇒ 退化为普通容器，行为等价
+     *  · 原 `content_view`（纯容器）+ `compose_results` → `Box(weight(1f))` + `RssSearchResultScreen`
+     *    —— 该处在原 XML 中**只是普通容器**（从未使用内容状态切换能力）⇒ 行为等价
      *  · `ll_input_help`(gone + clickable 挡点击) + `compose_input_help` → `inputHelpVisible` 条件组合
      *    + 空白区 `clickable`（保留「挡住下层结果点击」的语义）
      *  · `fb_start_stop`（mini FAB / 16dp 边距 / accent 底 / ic_stop_black_24dp / invisible）
@@ -188,10 +190,32 @@ class RssSearchActivity :
                         )
                         // F200（M4）：类型筛选外显——「全部类型/网页/图片/视频」原藏在「更多」二级菜单，
                         // 切换需 3 步；「搜视频/图集」是订阅域高频意图 ⇒ 上浮为搜索框下一行 chips
-                        RssSearchTypeChipsRow(
-                            selectedType = composeTypeChecked,
-                            onSelect = { updateSearchType(it) }
-                        )
+                        // AD-09 / 5.1：分组布局下改为「全部来源 / 未分组 / 各分组」，与所见布局一致
+                        if (searchLayoutMode == LAYOUT_GROUP) {
+                            RssSearchGroupChipsRow(
+                                groups = composeGroups,
+                                isAll = viewModel.searchScope.isAll(),
+                                isNoGroup = viewModel.searchScope.isNoGroup,
+                                selectedGroups = viewModel.searchScope.selectedGroups,
+                                onSelectAll = {
+                                    viewModel.searchScope.updateAll()
+                                    reSearchIfNeeded()
+                                },
+                                onSelectNoGroup = {
+                                    viewModel.searchScope.updateNoGroup()
+                                    reSearchIfNeeded()
+                                },
+                                onSelectGroup = { group ->
+                                    viewModel.searchScope.updateGroup(group)
+                                    reSearchIfNeeded()
+                                }
+                            )
+                        } else {
+                            RssSearchTypeChipsRow(
+                                selectedType = composeTypeChecked,
+                                onSelect = { updateSearchType(it) }
+                            )
+                        }
                         // F199（M4）：多源搜索是本页耗时最长的操作，进行中给「已得 N 条」正反馈 + 停止出口。
                         // 复用共享 InlineTaskBar（F253：页内长任务条统一载体），Idle 时零高度不占位
                         InlineTaskBar(
@@ -288,31 +312,53 @@ class RssSearchActivity :
     private fun buildMenuActions(): List<MenuAction> {
         val searchScopeNames = viewModel.searchScope.displayNames
         return buildList {
-            // 分组筛选分组
-            add(MenuAction(Icons.Default.Folder, getString(R.string.groups_or_source), header = true) {})
-            if (!viewModel.searchScope.isAll()) {
-                searchScopeNames.forEach { name ->
+            if (searchLayoutMode == LAYOUT_GROUP) {
+                // AD-09 / 5.1：分组布局下分组已上浮为 chips，菜单保留「类型」作为另一维度的补充入口
+                add(MenuAction(Icons.Default.Settings, getString(R.string.uiux_b_search_type_header), header = true) {})
+                val typeOptions = listOf(
+                    -1 to getString(R.string.rss_search_type_all),
+                    0 to getString(R.string.rss_article_type_web),
+                    1 to getString(R.string.rss_article_type_image),
+                    2 to getString(R.string.rss_article_type_video)
+                )
+                typeOptions.forEach { (type, label) ->
                     add(MenuAction(
                         Icons.Default.Folder,
-                        name,
-                        checked = true,
-                        onClick = { handleGroupSelect(name, remove = true) }
+                        label,
+                        checked = viewModel.searchScope.selectedType == type,
+                        onClick = {
+                            viewModel.searchScope.updateType(type)
+                            reSearchIfNeeded()
+                        }
                     ))
                 }
-            }
-            add(MenuAction(
-                Icons.Default.AllInclusive,
-                getString(R.string.all_source),
-                checked = viewModel.searchScope.isAll(),
-                onClick = { handleMenuAction(R.id.menu_1) }
-            ))
-            composeGroups.forEach { group ->
-                if (!searchScopeNames.contains(group)) {
-                    add(MenuAction(
-                        Icons.Default.Folder,
-                        group,
-                        onClick = { handleGroupSelect(group, remove = false) }
-                    ))
+            } else {
+                // 分组筛选分组（类型布局下的补充入口）
+                add(MenuAction(Icons.Default.Folder, getString(R.string.groups_or_source), header = true) {})
+                if (!viewModel.searchScope.isAll()) {
+                    searchScopeNames.forEach { name ->
+                        add(MenuAction(
+                            Icons.Default.Folder,
+                            name,
+                            checked = true,
+                            onClick = { handleGroupSelect(name, remove = true) }
+                        ))
+                    }
+                }
+                add(MenuAction(
+                    Icons.Default.AllInclusive,
+                    getString(R.string.uiux_b_all_sources),
+                    checked = viewModel.searchScope.isAll(),
+                    onClick = { handleMenuAction(R.id.menu_1) }
+                ))
+                composeGroups.forEach { group ->
+                    if (!searchScopeNames.contains(group)) {
+                        add(MenuAction(
+                            Icons.Default.Folder,
+                            group,
+                            onClick = { handleGroupSelect(group, remove = false) }
+                        ))
+                    }
                 }
             }
             // 管理分组
@@ -428,6 +474,8 @@ class RssSearchActivity :
      * 处理传入数据
      */
     private fun receiptIntent(intent: Intent? = null) {
+        // AD-09 / 5.2：由订阅页按当前布局传入维度（缺省=类型，兼容既有全部调用方）
+        searchLayoutMode = intent?.getIntExtra(EXTRA_SEARCH_LAYOUT_MODE, LAYOUT_TYPE) ?: LAYOUT_TYPE
         val searchScope = intent?.getStringExtra("searchScope")
         searchScope?.let {
             viewModel.searchScope.update(searchScope, postValue = false, save = false)
@@ -568,10 +616,24 @@ class RssSearchActivity :
 
     companion object {
 
-        fun start(context: Context, key: String?, searchScope: String? = null) {
+        /** 布局维度：按类型（sourceGroupStyle==1），与订阅页一致 */
+        const val LAYOUT_TYPE = 0
+
+        /** 布局维度：按分组/文件夹（其它布局） */
+        const val LAYOUT_GROUP = 1
+
+        private const val EXTRA_SEARCH_LAYOUT_MODE = "searchLayoutMode"
+
+        fun start(
+            context: Context,
+            key: String?,
+            searchScope: String? = null,
+            layoutMode: Int = LAYOUT_TYPE
+        ) {
             context.startActivity<RssSearchActivity> {
                 putExtra("key", key)
                 putExtra("searchScope", searchScope)
+                putExtra(EXTRA_SEARCH_LAYOUT_MODE, layoutMode)
             }
         }
 
@@ -608,6 +670,50 @@ private fun RssSearchTypeChipsRow(
                 text = label,
                 selected = selectedType == type,
                 onClick = { onSelect(type) }
+            )
+        }
+    }
+}
+
+/**
+ * AD-09 / 5.1：分组/文件夹布局下的搜索范围 chips（全部来源 / 未分组 / 各分组）。
+ *
+ * 与类型 chips 互斥展示：由宿主按 `searchLayoutMode` 二选一，避免「所见布局」与「搜索范围」错位。
+ * 「未分组」走 [RssSearchScope.updateNoGroup] 的 token，绝不把本地化文案当分组名。
+ */
+@Composable
+private fun RssSearchGroupChipsRow(
+    groups: List<String>,
+    isAll: Boolean,
+    isNoGroup: Boolean,
+    selectedGroups: List<String>,
+    onSelectAll: () -> Unit,
+    onSelectNoGroup: () -> Unit,
+    onSelectGroup: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AppFilterChip(
+            text = stringResource(R.string.uiux_b_all_sources),
+            selected = isAll,
+            onClick = onSelectAll
+        )
+        AppFilterChip(
+            text = stringResource(R.string.no_group),
+            selected = isNoGroup,
+            onClick = onSelectNoGroup
+        )
+        groups.forEach { group ->
+            AppFilterChip(
+                text = group,
+                selected = selectedGroups.contains(group),
+                onClick = { onSelectGroup(group) }
             )
         }
     }

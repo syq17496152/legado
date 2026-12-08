@@ -38,13 +38,26 @@ class RssArticlesViewModel(application: Application) : BaseViewModel(application
 
     fun loadArticles(rssSource: RssSource) = loadArticles(rssSource, 1)
 
+    // NB-07：后发取消前发 + 代次守卫（离屏/切分类后迟到的旧结果不再写库/刷新 UI）
+    private var loadCoroutine: io.legado.app.help.coroutine.Coroutine<*>? = null
+    private var loadToken = 0
+
     fun loadArticles(rssSource: RssSource, targetPage: Int) {
+        loadCoroutine?.cancel()
+        val token = ++loadToken
         isLoading = true
         page = targetPage.coerceAtLeast(1)
         order = System.currentTimeMillis()
         nextPageUrl = null
         pageLiveData.postValue(page)
-        Rss.getArticles(viewModelScope, sortName, sortUrl, rssSource, page, searchKey).onSuccess(IO) {
+        loadCoroutine = Rss.getArticles(viewModelScope, sortName, sortUrl, rssSource, page, searchKey).onSuccess(IO) {
+            if (RssArticlesLoadGuard.isStale(token, loadToken)) {
+                AppLog.putEvent(
+                    "rss", "stale_discard", AppLog.RESULT_SKIP,
+                    extras = mapOf("scene" to "list", "token" to token, "current" to loadToken)
+                )
+                return@onSuccess
+            }
             nextPageUrl = it.second
             val articles = it.first
             articles.forEach { rssArticle ->
@@ -60,6 +73,8 @@ class RssArticlesViewModel(application: Application) : BaseViewModel(application
             loadFinallyLiveData.postValue(hasMore)
             isLoading = false
         }.onError {
+            // 迟到失败不得再改状态：新请求已接管本轮（否则旧请求失败会把页码/加载态写乱）
+            if (RssArticlesLoadGuard.isStale(token, loadToken)) return@onError
             // 失败必须复位在途标记：isLoading 是「有加载在飞」的闸，漏复位会让
             // scrollToBottom() 的首行守卫恒真 ⇒ 页脚重试与触底翻页**永久失效**（既有缺陷）
             isLoading = false
@@ -70,6 +85,9 @@ class RssArticlesViewModel(application: Application) : BaseViewModel(application
     }
 
     fun loadMore(rssSource: RssSource) {
+        // 与 loadArticles 对齐：后发取消前发，避免两次触底/刷新交错时旧失败回退页码
+        loadCoroutine?.cancel()
+        val token = ++loadToken
         isLoading = true
         page++
         val pageUrl = nextPageUrl
@@ -83,11 +101,21 @@ class RssArticlesViewModel(application: Application) : BaseViewModel(application
         // 缺陷②修复（2026-10-01 用户报障「右上角页码不跟着动」）：滑动翻页也必须同步页码 chip。
         // 此前仅 loadArticles（首页 / 手动选页）会 postValue ⇒ 滑动翻页时 chip 停在旧页。
         pageLiveData.postValue(page)
-        Rss.getArticles(viewModelScope, sortName, pageUrl, rssSource, page, searchKey).onSuccess(IO) {
+        val targetPage = page
+        loadCoroutine = Rss.getArticles(viewModelScope, sortName, pageUrl, rssSource, page, searchKey).onSuccess(IO) {
+            if (RssArticlesLoadGuard.isStalePage(token, loadToken, targetPage, page)) {
+                AppLog.putEvent(
+                    "rss", "stale_discard", AppLog.RESULT_SKIP,
+                    extras = mapOf("scene" to "list_more", "token" to token, "current" to loadToken)
+                )
+                return@onSuccess
+            }
             nextPageUrl = it.second
             loadMoreSuccess(it.first)
             isLoading = false
         }.onError {
+            // 迟到失败不得回退页码/报错：代次或目标页已变 ⇒ 本轮作废
+            if (RssArticlesLoadGuard.isStalePage(token, loadToken, targetPage, page)) return@onError
             // 缺陷②修复：失败回退页码（与 VideoPlay.loadMoreArticles 既有正确口径一致）⇒ 重试不跳页
             page--
             pageLiveData.postValue(page)

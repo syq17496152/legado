@@ -17,12 +17,15 @@ object EncoderUtils {
                 continue
             }
 
+            val hex = charCode.toString(16)
             val prefix = when {
                 charCode < 16 -> "%0"
                 charCode < 256 -> "%"
                 else -> "%u"
             }
-            tmp.append(prefix).append(charCode.toString(16))
+            // 2026-12-02：`%u` 分支必须补足 4 位。原实现直接拼 toString(16)，码点 0x100–0xFFF
+            // （希腊/西里尔/泰/阿拉伯等）会输出 `%ue01` 这类非法转义（书源查询参数随之失效）。
+            tmp.append(prefix).append(if (charCode >= 256) hex.padStart(4, '0') else hex)
         }
         return tmp.toString()
     }

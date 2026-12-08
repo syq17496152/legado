@@ -74,7 +74,7 @@ object TokenManager {
 
     /**
      * 明文可选字符集：去掉易混淆字符（`0/O`、`1/I/l`），便于用户人工抄录。
-     * 58 个字符 ≈ 5.86 bit/字符 ⇒ 32 位明文 ≈ 187 bit 熵，远超暴力破解可行范围。
+     * 57 个字符 ≈ 5.83 bit/字符 ⇒ 32 位明文 ≈ 187 bit 熵，远超暴力破解可行范围。
      */
     internal const val CHARSET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
 
@@ -151,6 +151,15 @@ object TokenManager {
     /** 过渡开关：`false`（默认）= 写操作强制令牌 / 读放行；`true` = 全端点强制（REQ-1-108）。 */
     val strict: Boolean
         get() = store.getBoolean(PreferKey.webAuthStrict, false)
+
+    /**
+     * 免鉴权直连开关（默认 `false`）。
+     *
+     * `true` 时鉴权层把请求视为 `ADMIN`（见 `WebAuth.verify`），且 MCP 危险工具跳过端侧确认。
+     * 每次请求实时读 Preferences ⇒ 设置页切换后即时生效，无需重启服务。
+     */
+    val authDisabled: Boolean
+        get() = store.getBoolean(PreferKey.webAuthDisabled, false)
 
     // ---------------------------------------------------------------- 内部
 

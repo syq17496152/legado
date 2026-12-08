@@ -82,6 +82,7 @@ class CastProxySession internal constructor(
 
     init {
         entries[baseKey] = baseSource
+        CastMemoryRegistry.register(cache)
     }
 
     /** 命中分级摘要（会话收尾打一行；分母 = 分片类请求数，不含清单/HEAD） */
@@ -99,6 +100,7 @@ class CastProxySession internal constructor(
      */
     fun dispose() {
         kotlin.runCatching { prefetcher.cancel() }
+        CastMemoryRegistry.unregister(cache)
         cache.clear()
     }
 

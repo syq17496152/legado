@@ -55,6 +55,14 @@ class ChangeCoverViewModel(application: Application) : BaseViewModel(application
     val searchStateData = MutableLiveData<Int>()
     var name: String = ""
     var author: String = ""
+
+    /** NF-03：当前源范围（[CoverSourceScope.ALL] = 全部；其余为分组名） */
+    var selectedScope: String = CoverSourceScope.ALL
+        private set
+
+    /** NF-03：可从当前启用源派生出的分组（空表 = 无分组可比） */
+    val scopeGroupsData = MutableLiveData<List<String>>(emptyList())
+
     val searchBooks: MutableList<SearchBook> = Collections.synchronizedList(arrayListOf())
     val dataFlow = callbackFlow {
 
@@ -69,8 +77,14 @@ class ChangeCoverViewModel(application: Application) : BaseViewModel(application
             trySend(defaultCover + searchBooks.sortedBy { it.originOrder })
         }
 
+        // NF-03：历史结果也要按当前范围过滤（"只在当前启用源范围内挑图"）
+        bookSourceParts.clear()
+        bookSourceParts.addAll(appDb.bookSourceDao.allEnabledPart)
+        scopeGroupsData.postValue(CoverSourceScope.groups(bookSourceParts))
         appDb.searchBookDao.getEnableHasCover(name, author).let {
-            searchBooks.addAll(it)
+            searchBooks.addAll(
+                CoverSourceScope.filterResults(it, bookSourceParts, selectedScope)
+            )
             trySend(defaultCover + searchBooks.toList())
         }
 
@@ -84,6 +98,16 @@ class ChangeCoverViewModel(application: Application) : BaseViewModel(application
             upAdapter = null
         }
     }.flowOn(IO)
+
+    /** NF-03：切换源范围并重新搜索（范围未变则忽略，避免重复打网）。 */
+    fun setScope(group: String) {
+        if (group == selectedScope) return
+        selectedScope = group
+        stopSearch()
+        searchBooks.clear()
+        upAdapter?.invoke()
+        startSearch()
+    }
 
     fun initData(arguments: Bundle?) {
         arguments?.let { bundle ->
@@ -113,7 +137,13 @@ class ChangeCoverViewModel(application: Application) : BaseViewModel(application
             searchBooks.clear()
             upAdapter?.invoke()
             bookSourceParts.clear()
-            bookSourceParts.addAll(appDb.bookSourceDao.allEnabledPart)
+            // NF-03：只搜当前范围内的源
+            bookSourceParts.addAll(
+                CoverSourceScope.filterByGroup(
+                    appDb.bookSourceDao.allEnabledPart,
+                    selectedScope
+                )
+            )
             initSearchPool()
             searchWithBookCover()
         }

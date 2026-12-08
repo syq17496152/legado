@@ -5,7 +5,12 @@ setlocal EnableDelayedExpansion
 
 :: ============================================================
 ::  Legado APK Build Script
-::  Usage: build-legado.bat [debug|release|clean] [version]
+::  Usage: build-legado.bat [debug|full|release|clean] [version]
+::
+::  Build Profiles (2026-12-03 用户裁定：本地验证默认快，发版才完整裁剪):
+::  1. fast  (debug 默认): 跳过 R8/shrinkResources/lintVital，约 3~5min → output/apk/test-fast/
+::  2. full  (build-legado.bat full / publish 发版): 完整 R8 裁剪 → output/apk/test/
+::  3. release (build-legado.bat release): 正式包，恒为 full
 ::
 ::  Package Types (2026-09-23 用户裁决：取消共存包，仅保留测试包/正式包):
 ::  1. Test Package (测试包):
@@ -28,7 +33,7 @@ setlocal EnableDelayedExpansion
 :: ---------- Config ----------
 set "JAVA_HOME=C:\Program Files\AdoptOpenJDK\jdk-17.0.0.20-hotspot"
 set "ANDROID_HOME=C:\Android\Sdk"
-set "PROJECT_DIR=F:\myself\github\WeAgentChat\temp\legado"
+for %%I in ("%~dp0.") do set "PROJECT_DIR=%%~fI"
 set "APK_OUTPUT_DIR=%PROJECT_DIR%\app\build\outputs\apk"
 set "GRADLE_USER_HOME=F:\gh"
 set "DEFAULT_APP_ID=io.legado.miss.app"
@@ -41,6 +46,16 @@ if /i "%~1"=="daemon-stop" goto DO_DAEMON_STOP
 set "BUILD_TYPE=debug"
 if /i "%~1"=="release" set "BUILD_TYPE=release"
 if /i "%~1"=="-r" set "BUILD_TYPE=release"
+
+:: 构建档位（2026-12-03）：debug 默认 fast（本地迭代），full=完整 R8（交付/发版）。
+:: 发版链路 publish_release.py 显式置 LEGADO_BUILD_PROFILE=full，保证包体积口径不变。
+set "BUILD_PROFILE=fast"
+if /i "%LEGADO_BUILD_PROFILE%"=="full" set "BUILD_PROFILE=full"
+if /i "%LEGADO_BUILD_PROFILE%"=="fast" set "BUILD_PROFILE=fast"
+if /i "%~1"=="full" set "BUILD_PROFILE=full"
+if "%LEGADO_FAST_BUILD%"=="1" set "BUILD_PROFILE=fast"
+if "%LEGADO_FAST_BUILD%"=="0" set "BUILD_PROFILE=full"
+if "%BUILD_TYPE%"=="release" set "BUILD_PROFILE=full"
 
 :: Parse explicit version (2nd arg, e.g. 3.26.082918) - 保证双包同版本发版
 set "APP_VERSION="
@@ -63,6 +78,7 @@ echo ============================================================
 echo   Legado APK Builder
 echo ============================================================
 echo   Build type : %BUILD_TYPE%
+echo   Profile    : %BUILD_PROFILE%
 echo   Package ID : %FINAL_APP_ID%
 echo ============================================================
 echo.
@@ -95,7 +111,7 @@ echo.
 :: 2026-09-03 local-build-speedup（P1 daemon 复用）：
 :: 已移除"每次构建前删除 Kotlin daemon 缓存 + gradlew --stop"逻辑——该逻辑导致
 :: Kotlin 增量编译快照每次丢失、compileAppDebugKotlin 准全量重编（增量打包 7m33s 实测根因）。
-:: 内存安全由三重保险替代：jvmargs Xmx 限幅 + idletimeout 600000 空闲自退（连带回收 Kotlin daemon）
+:: 内存安全由三重保险替代：jvmargs Xmx 限幅 + idletimeout 900000 空闲自退（连带回收 Kotlin daemon）
 :: + daemon-stop 手动清场入口。Kotlin daemon 缓存损坏时手动执行:
 ::   build-legado.bat daemon-stop
 ::   rd /s /q "%LOCALAPPDATA%\kotlin\daemon"
@@ -132,24 +148,54 @@ if "%BUILD_TYPE%"=="debug" (
     if "%LEGADO_TEST_DEBUGGABLE%"=="" (set "P_FLAGS=%P_FLAGS% -PtestDebuggable=false") else (set "P_FLAGS=%P_FLAGS% -PtestDebuggable=%LEGADO_TEST_DEBUGGABLE%")
 )
 
+:: ---------- 构建串行锁（D12 / PC-01）----------
+:: 同一时刻只允许一个构建任务；父入口（publish_release.py）通过
+:: LEGADO_BUILD_LOCK_TOKEN 传入时，本脚本 acquire 会以 refCount 方式重入，不会自锁。
+set "BUILD_LOCK_TOKEN_FILE=%TEMP%\legado_build_lock_token.txt"
+if exist "%BUILD_LOCK_TOKEN_FILE%" del /q "%BUILD_LOCK_TOKEN_FILE%" >nul 2>&1
+cd /d "%PROJECT_DIR%"
+ai_tests\venv\Scripts\python.exe scripts\build_lock.py acquire --scope build --owner build-legado.bat --token-file "%BUILD_LOCK_TOKEN_FILE%"
+if errorlevel 1 (
+    echo.
+    echo [FATAL] 构建锁获取失败：可能存在并发构建，请等待后重试。
+    echo         禁止 kill 他人进程或删除锁文件绕过。
+    exit /b 2
+)
+set "LEGADO_BUILD_LOCK_TOKEN="
+if exist "%BUILD_LOCK_TOKEN_FILE%" for /f "usebackq delims=" %%t in ("%BUILD_LOCK_TOKEN_FILE%") do set "LEGADO_BUILD_LOCK_TOKEN=%%t"
+
 :: Build with optional Gradle project properties + transient-lock auto-retry
 :: 2026-09-03 local-build-speedup（P1/P1b）：
 :: ① 移除 --no-daemon：复用 daemon 保住 Kotlin 增量编译快照（VFS/配置缓存同步生效）
-:: ② debug 分支注入堆参数（红队 H5：-D 覆盖会整体替换 properties 参数串，必须完整复制原串）；
-::    2026-09-23 修正：双包优化后 debug 变体同走 R8 + lintVital，原 3g 上限实测
-::    GC overhead OOM，改为与 properties/release 对齐的 4g
+:: ② 堆参数按档位注入（-D 覆盖会整体替换 properties 参数串，必须完整复制原串）：
+::    fast（跳过 R8/shrinkResources）→ 3g/3g；full / release（R8+lintVital 大包体）→ 6g/5g，
+::    后者 3g 实测 GC overhead OOM（2026-09-23）。
 :: 2026-09-15 cronet-dynamic-download 增强：transform 瞬态锁自动重试——
 ::   官方 so/jar 大文件频繁进出 transforms 缓存后，Defender/TGitCache 与 Gradle 的
 ::   rename 竞争导致 "Could not move temporary workspace" 瞬态失败（实测 10-30s 内快速失败）。
 ::   策略：失败且耗时 <120s 判定为瞬态锁 → 自动 gradlew --stop 清场重试（最多 3 次，
 ::   UP-TO-DATE 保住已完成任务，重试成本低）；真实编译/R8 错误耗时 >120s → 立即失败不浪费时间
+:: 堆基线（2026-12-07 实测）：app 模块全量重编时 Kotlin 堆 3g/4g/5g 均 OOM
+:: （GC overhead limit exceeded，崩点 SourceInterpreter/InsnList），8g 一次通过
+:: ⇒ fast=Gradle 4g/Kotlin 5g，full=Gradle 6g/Kotlin 8g；日常增量构建不受影响。
 set "HEAP_ARGS="
-if "%BUILD_TYPE%"=="debug" (
-set HEAP_ARGS=-Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=768m"
+if /i "%BUILD_PROFILE%"=="fast" (
+set HEAP_ARGS=-Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=1024m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1024m"
+) else (
+set HEAP_ARGS=-Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx6g -Xms256m -XX:MaxMetaspaceSize=1024m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx8g -XX:MaxMetaspaceSize=1536m"
 )
 
 set "BUILD_TASK=assembleAppDebug"
 if "%BUILD_TYPE%"=="release" set "BUILD_TASK=assembleAppRelease"
+
+:: 本地迭代快速模式（2026-12-03 起 debug 默认开启）：
+::   fast = -PdebugNoMinify=true，跳过测试包 R8/shrinkResources；minify 关闭后 lintVital 不再创建，
+::   单次构建约 12min → 3~5min，产物入 output/apk/test-fast/，仅供本地功能验证。
+::   ⚠️ 交付/发版必须 full：publish_release.py 显式置 LEGADO_BUILD_PROFILE=full（测试包仍跑 R8）。
+if "%BUILD_TYPE%"=="debug" if "%BUILD_PROFILE%"=="fast" (
+set "P_FLAGS=%P_FLAGS% -PdebugNoMinify=true"
+echo [FAST] Local iteration profile: skip debug R8/shrinkResources (deliver/publish stays full)
+)
 
 set /a ATTEMPT=0
 set /a MAX_ATTEMPTS=3
@@ -183,6 +229,7 @@ if errorlevel 1 (
     echo   Slow failure = real compile/R8 error, see error lines above.
     echo   Try: build-legado.bat clean
     echo.
+    call :RELEASE_BUILD_LOCK
     call :STOP_DAEMON
     pause
     exit /b 1
@@ -196,6 +243,20 @@ echo   Package: %FINAL_APP_ID%
 echo ============================================================
 echo.
 
+:: ENG-03 §4 可选：生成 baseline profile（默认关；仅 ENABLE_BASELINE_PROFILE=1 时跑）
+:: ⚠️ 需连接设备/模拟器；生成失败 warn-only，绝不改变交付退出码（交付优先）。
+:: 产出 baseline-prof.txt 后按降级路径手动复制到 app/src/main/（impl-eng-03 §3）。
+if "%ENABLE_BASELINE_PROFILE%"=="1" (
+    echo.
+    echo [BASELINE] Generating baseline profile ^(device required, warn-only^)...
+    call "%PROJECT_DIR%\gradlew.bat" -PenableBaselineProfile=true :baselineProfile:connectedBenchmarkAndroidTest %HEAP_ARGS%
+    if errorlevel 1 (
+        echo [WARN] baseline profile generation failed - delivery continues
+    ) else (
+        echo [BASELINE] done; copy baseline-prof.txt to app\src\main\ per impl-eng-03 section 3
+    )
+)
+
 set "APK_FOUND=0"
 :: 根据包类型 + ABI 渠道确定子目录名：release=release；debug 单 ABI 分包 test / test-x86_64 / test-arm32
 set "APK_SUBDIR=test"
@@ -203,6 +264,12 @@ if "%BUILD_TYPE%"=="release" set "APK_SUBDIR=release"
 if "%BUILD_TYPE%"=="debug" (
     if "%ABI_TARGET%"=="x86_64" set "APK_SUBDIR=test-x86_64"
     if "%ABI_TARGET%"=="arm32" set "APK_SUBDIR=test-arm32"
+    rem fast 档独立目录，避免发布 --skip-build / 交付冒烟误用 fast 包（2026-12-03）
+    if "%BUILD_PROFILE%"=="fast" (
+        set "APK_SUBDIR=test-fast"
+        if "%ABI_TARGET%"=="x86_64" set "APK_SUBDIR=test-fast-x86_64"
+        if "%ABI_TARGET%"=="arm32" set "APK_SUBDIR=test-fast-arm32"
+    )
 )
 set "DIST_DIR=%PROJECT_DIR%\output\apk\%APK_SUBDIR%"
 set "APK_BUILD_DIR=%APK_OUTPUT_DIR%\app\%BUILD_TYPE%"
@@ -291,10 +358,21 @@ if "!APK_FOUND!"=="1" (
 :: 2026-09-03 local-build-speedup：成功路径不再强制清场（原 call :STOP_DAEMON 已移除），
 :: daemon 复用是增量提速核心；内存由 idletimeout 空闲自退回收，daemon-stop 可手动清场
 echo [MEM-AFTER]
-powershell -NoProfile -Command "$os=Get-CimInstance Win32_OperatingSystem; $t=[math]::Round($os.TotalVisibleMemorySize/1MB,2); $f=[math]::Round($os.FreePhysicalMemory/1MB,2); $j=(Get-CimInstance Win32_Process -Filter \"Name='java.exe'\" | Measure-Object WorkingSetSize -Sum).Sum/1GB; Write-Host ('  system {0}pct used ({1:0.0}/{2:0.0}GB) | java RSS total {3:0.00}GB (daemon auto-exits after 10min idle; run daemon-stop to force cleanup)' -f [math]::Round(($t-$f)/$t*100,1),($t-$f),$t,[math]::Round($j,2))" 2>nul
+powershell -NoProfile -Command "$os=Get-CimInstance Win32_OperatingSystem; $t=[math]::Round($os.TotalVisibleMemorySize/1MB,2); $f=[math]::Round($os.FreePhysicalMemory/1MB,2); $j=(Get-CimInstance Win32_Process -Filter \"Name='java.exe'\" | Measure-Object WorkingSetSize -Sum).Sum/1GB; Write-Host ('  system {0}pct used ({1:0.0}/{2:0.0}GB) | java RSS total {3:0.00}GB (daemon auto-exits after 15min idle; run daemon-stop to force cleanup)' -f [math]::Round(($t-$f)/$t*100,1),($t-$f),$t,[math]::Round($j,2))" 2>nul
 
 echo.
+call :RELEASE_BUILD_LOCK
 pause
+exit /b 0
+
+:: ============================================================
+::  Release the build lock (D12 / PC-01)
+:: ============================================================
+:RELEASE_BUILD_LOCK
+if defined LEGADO_BUILD_LOCK_TOKEN (
+    ai_tests\venv\Scripts\python.exe scripts\build_lock.py release >nul 2>&1
+    set "LEGADO_BUILD_LOCK_TOKEN="
+)
 exit /b 0
 
 :: ============================================================

@@ -21,6 +21,32 @@ internal val DEVICE_LOCAL_IGNORE_PREF_KEYS = arrayOf(
 )
 
 /**
+ * NB-04：凭据类偏好键 —— **不得明文进备份包**（design AD-16 凭据排除名单）。
+ *
+ * 口径：
+ * - 云存储/AI/Web 令牌等可直接冒用的密钥一律排除（恢复后需重新配置，避免备份包扩散即可提权）；
+ * - `PreferKey.webDavPassword` **不在本名单**：它走 `BackupAES` 加密后写入（既有行为照旧）；
+ * - `PreferKey.s3Containers` **不在本名单**：该 JSON 同时承载端点/桶名/前缀等非机密配置，
+ *   整键排除会让恢复后全量重填；改由备份写入前脱敏（`S3ContainerManager.sanitizeForBackup`）；
+ * - 端点/桶名/区域等非机密配置不排除（否则恢复后要全量重填）。
+ */
+internal val CREDENTIAL_IGNORE_PREF_KEYS = arrayOf(
+    PreferKey.obsidianApiKey,
+    PreferKey.s3AccessKey,
+    PreferKey.s3SecretKey,
+    PreferKey.s3SessionToken,
+    PreferKey.aiTavilyApiKey,
+    PreferKey.aiApiKey,
+    PreferKey.webTokenReadonly,
+    PreferKey.webTokenManage,
+    PreferKey.webTokenAdmin,
+    PreferKey.webTokenGeneratedAt,
+    // 安全状态键（非凭据）：免鉴权直连开关不得随备份扩散 —— 恢复后必须回落「关闭」，
+    // 否则在新设备恢复一份旧备份就把端口静默变成无鉴权状态。
+    PreferKey.webAuthDisabled,
+)
+
+/**
  * 备份配置
  */
 @Suppress("ConstPropertyName")
@@ -78,6 +104,7 @@ object BackupConfig {
         PreferKey.readAloudWakeLock,
         PreferKey.audioPlayWakeLock,
         *DEVICE_LOCAL_IGNORE_PREF_KEYS,
+        *CREDENTIAL_IGNORE_PREF_KEYS,
         // 已删除的旧键（2026-09-27 底栏悬浮搜索按钮裁决）：旧备份里的该键不得写回
         "floatingBottomBarHideSearch",
         // 已删除的旧键（2026-10-15 死件普查：两键全仓零读取，连字面量通道亦无）

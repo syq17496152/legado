@@ -48,7 +48,10 @@ import io.legado.app.ui.widget.compose.rememberAppManagementPalette
  * 导入项的状态：新增 / 更新 / 已有 / 已过滤（导入校验未通过，import-source-quality-filter）。
  */
 enum class ImportState {
-    NEW, UPDATE, EXIST, FILTERED
+    NEW, UPDATE, EXIST, FILTERED,
+
+    /** B-8：本地版本更新（默认不勾选，避免批量导入静默覆盖本机修改） */
+    LOCAL_NEWER
 }
 
 /**
@@ -360,6 +363,12 @@ private fun ImportStateBadge(state: ImportState, settings: AppSettingPalette) {
             stringResource(R.string.import_status_filtered),
             settings.danger.copy(alpha = 0.16f),
             settings.danger
+        )
+
+        ImportState.LOCAL_NEWER -> Triple(
+            stringResource(R.string.import_status_local_newer),
+            settings.accent.copy(alpha = 0.16f),
+            settings.accent
         )
     }
     Surface(

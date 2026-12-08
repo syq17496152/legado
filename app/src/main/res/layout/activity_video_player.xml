@@ -60,7 +60,9 @@
 
             <!-- 2026-10-25：playerView 外包一层 FrameLayout 仅用于叠加「切集加载反馈」遮罩；
                  playerView 自身尺寸链路（wrap_content 由 GSY 测量）不变 -->
+            <!-- 2026-11-26 分屏：该 FrameLayout 改由拖拽手柄动态改高度（player_slot） -->
             <FrameLayout
+                android:id="@+id/player_slot"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content">
 
@@ -99,18 +101,33 @@
 
             </FrameLayout>
 
-            <!-- video-source-dual-track AD-04：信息区合并为单一滚动容器——图片(iv_cover)、详情(intro)、
-                 线路(volumes)、集数(chapters) 整体上下滚动；playerView 与底部操作栏 legacy_actions
-                 留在滚动区外，避免影响 setupPlayerView() 的 surface 尺寸计算 -->
-            <androidx.core.widget.NestedScrollView
-                android:id="@+id/legacy_scroll"
+            <!-- 2026-11-26 分屏拖拽手柄：28dp 触区（原 18dp 太窄、按压卡手）+ 居中 56×5dp 圆角短杠。
+                 短杠颜色与拖拽接线由 VideoPlayerActivity 程序化设置（K1：取主题 token，不硬编码色） -->
+            <FrameLayout
+                android:id="@+id/split_handle"
                 android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:fillViewport="true"
+                android:layout_height="28dp"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:focusable="true">
+
+                <View
+                    android:id="@+id/split_handle_bar"
+                    android:layout_width="56dp"
+                    android:layout_height="5dp"
+                    android:layout_gravity="center" />
+            </FrameLayout>
+
+            <!-- 2026-11-26 竞品式信息头：限高 + 内部滚动。长简介展开后头部自身滚动，
+                 下方 weight=1 的选集网格不会被挤没（限高值由 Activity 按可用高计算） -->
+            <io.legado.app.ui.widget.MaxHeightNestedScrollView
+                android:id="@+id/header_scroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:scrollbars="none">
 
                 <LinearLayout
+                    android:id="@+id/legacy_header"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
@@ -119,15 +136,16 @@
                 android:id="@+id/data"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
-                android:layout_marginTop="8dp"
-                android:layout_marginEnd="12dp"
+                android:layout_marginStart="16dp"
+                android:layout_marginTop="10dp"
+                android:layout_marginEnd="16dp"
                 android:orientation="horizontal">
 
+                <!-- 2026-11-26 竞品式信息头：封面 96×136（原 104×148，缩回详情页口径） -->
                 <io.legado.app.ui.widget.image.CoverImageView
                     android:id="@+id/iv_cover"
-                    android:layout_width="104dp"
-                    android:layout_height="148dp"
+                    android:layout_width="96dp"
+                    android:layout_height="136dp"
                     android:contentDescription="@string/img_cover"
                     android:scaleType="centerCrop"
                     android:src="@drawable/image_cover_default" />
@@ -194,6 +212,8 @@
                 android:id="@+id/chapters_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="16dp"
+                android:layout_marginEnd="16dp"
                 android:orientation="vertical">
 
                 <!-- W2-B3：区块标题平铺（去掉 iv_chapter 二级目录页入口，线路/选集直接页内呈现） -->
@@ -232,7 +252,8 @@
                     android:text="@string/video_section_episodes"
                     android:textColor="@color/primaryText"
                     android:textSize="@dimen/text_14sp"
-                    android:textStyle="bold" />
+                    android:textStyle="bold"
+                    android:visibility="gone" />
 
                 <androidx.recyclerview.widget.RecyclerView
                     android:id="@+id/chapters"
@@ -245,26 +266,86 @@
                     android:visibility="gone"
                     app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager" />
 
-                <!-- 2026-10-25 用户需求：传统布局选集分组直接展开，不再需要点击弹框入口。
-                     与选集弹框共用同一布局与 EpisodePanelBinder（分组行 + 5 列网格 + 倒序 + 缓存角标） -->
-                <include
-                    android:id="@+id/episodePanel"
-                    layout="@layout/switch_episode_video_dialog"
-                    android:visibility="gone" />
-
             </LinearLayout>
 
                 </LinearLayout>
-            </androidx.core.widget.NestedScrollView>
+            </io.legado.app.ui.widget.MaxHeightNestedScrollView>
+
+            <!-- 2026-11-26 选集入口行：固定（不随网格滚动）——左「选集」，右「第 x/y 集」 -->
+            <LinearLayout
+                android:id="@+id/legacy_episode_bar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="4dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/video_section_episodes"
+                    android:textColor="@color/primaryText"
+                    android:textSize="@dimen/text_14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tv_episode_progress"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:gravity="end"
+                    android:maxLines="1"
+                    android:textColor="@color/tv_text_summary"
+                    android:textSize="@dimen/text_12sp" />
+
+                <!-- 2026-11-26：倒序移出分组 chip 行（原位置挤在 chip 右侧、压住集数），固定在选集标题行 -->
+                <TextView
+                    android:id="@+id/tv_episode_order"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingStart="6dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="6dp"
+                    android:paddingBottom="4dp"
+                    android:text="@string/video_episode_order_desc"
+                    android:textColor="@color/primary"
+                    android:textSize="@dimen/text_12sp" />
+            </LinearLayout>
+
+            <!-- 2026-11-26 选集网格区：独占剩余高度、独立上下滚动（竞品式）。
+                 与选集弹框共用同一布局与 EpisodePanelBinder（分组行 + 网格 + 倒序 + 缓存角标） -->
+            <FrameLayout
+                android:id="@+id/legacy_episode_host"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp">
+
+                <include
+                    android:id="@+id/episodePanel"
+                    layout="@layout/switch_episode_video_dialog"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <!-- video-player-dual-layout W2-B2：传统布局功能按钮区（对齐沉浸式核心能力：下载/收藏/悬浮窗/设置）
                  2026-09-14 布局重排：操作按钮区移至最底部（在线路/集数区下方），线路/集数区上移到图片描述下方 -->
             <LinearLayout
                 android:id="@+id/legacy_actions"
                 android:layout_width="match_parent"
-                android:layout_height="60dp"
+                android:layout_height="52dp"
                 android:layout_marginStart="8dp"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="2dp"
                 android:layout_marginEnd="8dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
@@ -279,8 +360,8 @@
                     android:orientation="vertical">
 
                     <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:contentDescription="@string/action_download"
                         android:src="@drawable/ic_download"
                         app:tint="@color/primaryText" />
@@ -305,8 +386,8 @@
 
                     <ImageView
                         android:id="@+id/iv_action_star"
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:contentDescription="@string/favorite"
                         android:src="@drawable/ic_star_border"
                         app:tint="@color/primaryText" />
@@ -332,8 +413,8 @@
                     android:orientation="vertical">
 
                     <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:contentDescription="@string/play_prev_film"
                         android:src="@drawable/ic_skip_previous"
                         app:tint="@color/primaryText" />
@@ -358,8 +439,8 @@
                     android:orientation="vertical">
 
                     <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:contentDescription="@string/play_next_film"
                         android:src="@drawable/ic_skip_next"
                         app:tint="@color/primaryText" />
@@ -383,8 +464,8 @@
                     android:orientation="vertical">
 
                     <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:contentDescription="@string/float_window"
                         android:src="@drawable/ic_screen"
                         app:tint="@color/primaryText" />
@@ -408,8 +489,8 @@
                     android:orientation="vertical">
 
                     <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:contentDescription="@string/setting"
                         android:src="@drawable/ic_settings"
                         app:tint="@color/primaryText" />

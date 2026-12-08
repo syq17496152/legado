@@ -161,6 +161,20 @@ object MemoryPressure {
     private var recoverySince = 0L
     private var lastActionAt = 0L
 
+    /**
+     * W3-4.3（R-NS-02）：系统 `onTrimMemory` 事件的档位覆盖。
+     *
+     * 轮询只看「当前可用堆」，而系统 TRIM 事件是**外部权威信号**（例如后台进程被回收前的
+     * 告警）；两者取更严重者，才能在真实压力到来时让后台预取及时让路。
+     * 覆盖带 TTL：TRIM 只是一次性事件，超时后回落到轮询口径，避免档位永久卡死。
+     */
+    @Volatile
+    private var trimEventLevel = PressureLevel.NORMAL
+    @Volatile
+    private var trimEventAt = 0L
+
+    private const val TRIM_EVENT_TTL_MS = 30_000L
+
     /** 总开关缓存：SharedPreferences 读取不适合在渲染/图片加载路径上每次调用 */
     @Volatile
     private var cachedActionsEnabled = false
@@ -198,10 +212,47 @@ object MemoryPressure {
         maxOf((max * ratio).toLong(), floor)
 
     /**
+     * W3-4.3（R-NS-02）：记录系统 TRIM 事件（由 `App.onTrimMemory` 调用）。
+     *
+     * 只映射真正的「内存压力」等级；`UI_HIDDEN/BACKGROUND` 是生命周期信号，不参与档位。
+     * 同一窗口内取更严重者，避免后续较轻事件把 CRITICAL 覆盖掉。
+     */
+    fun onTrimEvent(level: Int, now: Long = now()) {
+        val mapped = when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> PressureLevel.CRITICAL
+
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> PressureLevel.LOW
+
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE -> PressureLevel.MODERATE
+
+            else -> return
+        }
+        val expired = now - trimEventAt > TRIM_EVENT_TTL_MS
+        if (expired || mapped.ordinal > trimEventLevel.ordinal) {
+            trimEventLevel = mapped
+        }
+        trimEventAt = now
+    }
+
+    /** 未过期的 TRIM 事件覆盖档位；过期一律 NORMAL（交给可用堆轮询判定）。 */
+    private fun trimEventLevelAt(now: Long): PressureLevel {
+        return if (now - trimEventAt <= TRIM_EVENT_TTL_MS) {
+            trimEventLevel
+        } else {
+            PressureLevel.NORMAL
+        }
+    }
+
+    /**
      * 刷新档位（带迟滞）：恶化立即生效；好转需连续 [RECOVER_SUSTAIN_MS] 才降档。
+     * W3-4.3：有效档位 = max(可用堆判定, 未过期的 TRIM 事件覆盖)。
      */
     fun refreshLevel(now: Long = now()): PressureLevel {
-        val raw = levelOf(availableMemory(), maxMemory)
+        val trimmed = trimEventLevelAt(now)
+        val heapLevel = levelOf(availableMemory(), maxMemory)
+        val raw = if (trimmed.ordinal > heapLevel.ordinal) trimmed else heapLevel
         val current = level
         when {
             raw.ordinal > current.ordinal -> {
@@ -263,6 +314,8 @@ object MemoryPressure {
         level = PressureLevel.NORMAL
         recoverySince = 0L
         lastActionAt = 0L
+        trimEventLevel = PressureLevel.NORMAL
+        trimEventAt = 0L
     }
 
     private fun dispatchTrim(level: Int, waitForCompletion: Boolean) {

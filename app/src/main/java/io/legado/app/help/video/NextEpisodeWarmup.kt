@@ -59,7 +59,6 @@ object NextEpisodeWarmup {
      */
     fun start(ctx: Context): Boolean {
         if (ctx.isLive || ctx.count <= 0 || ctx.targetUrl.isBlank()) return false
-        if (jobs.containsKey(ctx.key)) return true
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val resolved = ctx.resolve()
@@ -83,10 +82,15 @@ object NextEpisodeWarmup {
             } catch (e: Exception) {
                 AppLog.put("[Warmup] failed key=${ctx.key} error=${e.javaClass.simpleName}")
             } finally {
-                jobs.remove(ctx.key)
+                // 只移除自己：按 key 无条件 remove 会删掉后到的新任务（isRunning 假 false、可重复启动）
+                coroutineContext[Job]?.let { self -> jobs.remove(ctx.key, self) }
             }
         }
-        jobs[ctx.key] = job
+        // 原子占位：并发 start 同一 key 时只有一个任务真正运行，其余直接复用（不再各起一份预取）
+        if (jobs.putIfAbsent(ctx.key, job) != null) {
+            job.cancel()
+            return true
+        }
         job.start()
         AppLog.put(
             "[Warmup] start key=${ctx.key} count=${ctx.count} budgetBps=${ctx.limitBytesPerSec}"

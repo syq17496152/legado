@@ -98,6 +98,11 @@ class VideoSettingsPanel : BottomSheetDialogFragment() {
                             // video-player-dual-layout R7：面板内切换布局 → Activity 重建续播
                             callback?.onLayoutModeSelected(target)
                             dismiss()
+                        },
+                        onSrRebuild = {
+                            // video-super-resolution B-04：关闭超分 → 重建实例（丢弃 GL 效果链）
+                            callback?.onSrRebuildRequested()
+                            dismiss()
                         }
                     )
                 }
@@ -224,6 +229,12 @@ class VideoSettingsPanel : BottomSheetDialogFragment() {
          * video-player-dual-layout R7：布局模式即时切换（默认空实现，Activity 覆写执行重建续播）
          */
         fun onLayoutModeSelected(target: Int) {}
+
+        /**
+         * video-super-resolution B-04：关闭超分后请求重建播放实例以彻底移除 GL 效果链
+         * （默认空实现；播放页 Activity 覆写为 saveRead + recreate）。
+         */
+        fun onSrRebuildRequested() {}
     }
 
     companion object {

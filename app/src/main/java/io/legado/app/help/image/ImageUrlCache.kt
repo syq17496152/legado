@@ -2,6 +2,7 @@ package io.legado.app.help.image
 
 import io.legado.app.constant.AppLog
 import io.legado.app.utils.ACache
+import io.legado.app.utils.MD5Utils
 import org.json.JSONArray
 
 /**
@@ -16,7 +17,7 @@ import org.json.JSONArray
  * - 内存：LinkedHashMap（LRU 访问序），容量上限 200 条，TTL 24h
  * - 磁盘：ACache（自带 saveTime TTL + 容量约束），持久化复用
  *
- * key：article.link 的 hashCode（与 ImageCanvasAdapter 的 url.hashCode 去重用法一致）
+ * key：article.link 的 MD5（原用 32 位 hashCode，不同文章碰撞后会互相串图）
  */
 object ImageUrlCache {
 
@@ -36,7 +37,8 @@ object ImageUrlCache {
 
     private val diskCache by lazy { ACache.get(CACHE_NAME) }
 
-    private fun key(articleLink: String): String = KEY_PREFIX + articleLink.hashCode()
+    /** 缓存键（纯函数）：完整链接的 MD5，避免 hashCode 碰撞导致不同文章串图。 */
+    internal fun cacheKey(articleLink: String): String = KEY_PREFIX + MD5Utils.md5Encode16(articleLink)
 
     /**
      * 读取缓存
@@ -46,20 +48,24 @@ object ImageUrlCache {
      */
     fun get(articleLink: String?): List<String>? {
         if (articleLink.isNullOrBlank()) return null
-        val cacheKey = key(articleLink)
-        // 内存命中（校验 TTL）
-        memCache[cacheKey]?.let { entry ->
-            if (System.currentTimeMillis() - entry.timestamp < TTL_MS) {
-                return entry.urls
+        val cacheKey = cacheKey(articleLink)
+        // 内存命中（校验 TTL）。LinkedHashMap(accessOrder) 的 get 会改结构，必须同步。
+        synchronized(memCache) {
+            memCache[cacheKey]?.let { entry ->
+                if (System.currentTimeMillis() - entry.timestamp < TTL_MS) {
+                    return entry.urls
+                }
+                memCache.remove(cacheKey)
             }
-            memCache.remove(cacheKey)
         }
         // 磁盘命中（ACache 内部按 saveTime 自动清理过期）
         val json = diskCache.getAsString(cacheKey) ?: return null
         return kotlin.runCatching {
             val arr = JSONArray(json)
             val urls = (0 until arr.length()).map { arr.getString(it) }
-            memCache[cacheKey] = Entry(urls, System.currentTimeMillis())
+            synchronized(memCache) {
+                memCache[cacheKey] = Entry(urls, System.currentTimeMillis())
+            }
             urls
         }.getOrElse {
             AppLog.put("ImageUrlCache read failed: $cacheKey ${it.localizedMessage}")
@@ -75,8 +81,10 @@ object ImageUrlCache {
      */
     fun put(articleLink: String?, urls: List<String>) {
         if (articleLink.isNullOrBlank() || urls.isEmpty()) return
-        val cacheKey = key(articleLink)
-        memCache[cacheKey] = Entry(urls, System.currentTimeMillis())
+        val cacheKey = cacheKey(articleLink)
+        synchronized(memCache) {
+            memCache[cacheKey] = Entry(urls, System.currentTimeMillis())
+        }
         kotlin.runCatching {
             val arr = JSONArray()
             urls.forEach { arr.put(it) }
@@ -90,7 +98,7 @@ object ImageUrlCache {
      * 清空全部缓存（内存 + 磁盘）
      */
     fun clear() {
-        memCache.clear()
+        synchronized(memCache) { memCache.clear() }
         kotlin.runCatching { diskCache.clear() }
     }
 }

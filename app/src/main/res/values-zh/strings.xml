@@ -26,7 +26,6 @@
     <string name="empty_directory_input">目录路径不能为空</string>
 
     <string name="dynamic_click_retry">点击重试</string>
-    <string name="dynamic_loading">正在加载</string>
     <string name="draw">提醒</string>
     <string name="edit">编辑</string>
     <string name="delete">删除</string>
@@ -212,6 +211,7 @@
     <string name="open_url_risk_file">本地文件或应用内链接</string>
     <string name="open_url_failed_hint">未找到可打开该链接的应用</string>
     <string name="copy_link">复制链接</string>
+    <string name="open_url_blocked">链接已拦截（%1$s）</string>
     <string name="copy_link_done">链接已复制</string>
     <string name="can_not_share">分享失败</string>
     <string name="add_url">添加网址</string>
@@ -243,6 +243,19 @@
     <string name="flow_sys">跟随系统</string>
     <string name="add">添加</string>
     <string name="import_book_source">导入书源</string>
+    <string name="reimport_book_source">重新导入本书书源</string>
+    <string name="read_preset">阅读预设</string>
+    <string name="read_preset_applied">已应用：%1$s</string>
+    <string name="read_preset_save_current">保存当前为预设</string>
+    <string name="read_preset_name">预设名称</string>
+    <string name="read_preset_default_name">预设 %1$d</string>
+    <string name="read_preset_rename">重命名</string>
+    <string name="read_preset_overwrite">用当前样式覆盖</string>
+    <string name="read_preset_export">导出为资源包</string>
+    <string name="read_preset_imported">阅读预设已应用</string>
+    <string name="read_screen_corner">四角跟随屏幕圆角</string>
+    <string name="semantic_paragraph_merge">接回被折断的段落</string>
+    <string name="proofread_overlay">叠加 AI 校对</string>
     <string name="import_fetching_progress">获取中 %1$d/%2$d…</string>
     <string name="import_local">本地导入</string>
     <string name="import_on_line">网络导入</string>
@@ -387,6 +400,12 @@
     <string name="jf_convert_j">繁转简</string>
     <string name="default_font">默认字体</string>
     <string name="select_font">选择字体</string>
+    <string name="font_pack_import">导入字体包</string>
+    <string name="font_pack_importing">正在导入字体包…</string>
+    <string name="font_pack_import_result">导入完成：新增 %1$d，跳过 %2$d，失败 %3$d</string>
+    <string name="font_pack_import_failed">导入失败：%1$s</string>
+    <string name="font_unusable_tip">该字体无法加载：%1$s</string>
+    <string name="font_unusable_tag">不可用</string>
     <string name="text_size">字号</string>
     <string name="line_size">行距</string>
     <string name="paragraph_size">段距</string>
@@ -473,8 +492,45 @@
     <string name="recycle_bin_type_http_tts">朗读引擎</string>
     <string name="recycle_bin_type_dict_rule">字典规则</string>
     <string name="recycle_bin_type_highlight_rule">高亮规则</string>
+    <string name="recycle_bin_summary">查看、还原或彻底删除回收内容</string>
+    <string name="recycle_bin_settings">回收站设置</string>
+    <string name="recycle_bin_sort_new_first">排序：新→旧</string>
+    <string name="recycle_bin_sort_old_first">排序：旧→新</string>
+    <string name="recycle_bin_detail">详情</string>
+    <string name="recycle_bin_search_hint">搜索名称或键</string>
+    <string name="recycle_bin_empty_guide">你删除或移入的内容会永久保留。可在书源/规则列表的菜单中「移入回收站」。</string>
+    <string name="recycle_bin_empty_type_guide">该分类暂无内容。</string>
+    <string name="recycle_bin_go_source_manage">去书源管理</string>
+    <string name="recycle_bin_type_label">类型</string>
+    <string name="recycle_bin_group_label">分组</string>
+    <string name="recycle_bin_key_label">键</string>
+    <string name="recycle_bin_deleted_at_label">删除时间</string>
+    <string name="recycle_bin_restore_overwrite">覆盖</string>
+    <string name="recycle_bin_restore_skip">跳过</string>
+    <string name="recycle_bin_restore_keep_both">保留两者</string>
+    <string name="move_selected_to_recycle_bin">移入回收站</string>
+    <string name="recycle_bin_moved_count">已移入回收站 %1$d 项</string>
+    <string name="recycle_bin_undo">撤销</string>
+    <string name="recycle_bin_undo_done_count">已恢复 %1$d 项</string>
+    <string name="recycle_bin_undo_failed">没有可撤销的内容</string>
+    <string name="recycle_bin_count_badge">%1$d 项</string>
+    <string name="recycle_bin_edit">编辑</string>
+    <string name="recycle_bin_edit_from_bin_hint">来自回收站：保存后将还原到列表</string>
+    <string name="recycle_bin_edit_js_need_restore">这是 JS 源，需先还原才能编辑。是否继续？</string>
+    <string name="recycle_bin_edit_overwrite_hint">主表已存在同地址源，保存将覆盖现有版本</string>
+    <string name="recycle_bin_edit_missing">该条目已不存在或内容已损坏</string>
+    <string name="recycle_bin_move_book_referenced">%1$d 个书源被 %2$d 本书引用，移入后这些书可能无法更新或阅读。</string>
+    <string name="recycle_bin_move_rss_articles">选中的订阅源共 %1$d 篇文章将被永久删除，还原仅恢复源配置。</string>
+    <string name="recycle_bin_restore_conflict_more">部分条目已存在，请选择处理方式：</string>
+    <string name="recycle_bin_filter_all">全部</string>
+    <string name="recycle_bin_empty_type">清空该分类</string>
+    <string name="recycle_bin_empty_type_msg">彻底删除该分类下的全部内容？此操作不可恢复。</string>
+    <string name="recycle_bin_is_empty_type">该分类为空</string>
+    <string name="move_to_recycle_bin">移入回收站</string>
+    <string name="move_to_recycle_bin_msg">确定将该项移入回收站？</string>
+    <string name="move_to_recycle_bin_msg_multi">确定将选中项移入回收站？</string>
     <string name="source_recycle_bin_enabled">规则回收站</string>
-    <string name="source_recycle_bin_enabled_s">开启后，删除的书源和规则将进入回收站，保留 7 天</string>
+    <string name="source_recycle_bin_enabled_s">开启后，删除的书源和规则将永久保留在回收站（需手动彻底删除或清空）</string>
     <string name="source_group">源分组（sourceGroup）</string>
     <string name="diy_source_group">自定义源分组</string>
     <string name="diy_edit_source_group">输入自定义源分组名称</string>
@@ -488,6 +544,7 @@
     <string name="r_routes">多线路规则（ruleRoutes）</string>
     <string name="r_episodes">多集规则（ruleEpisodes）</string>
     <string name="r_find_url">发现地址规则（url）</string>
+    <string name="rule_page_param">翻页参数名（pageParam）</string>
     <string name="r_book_list">书籍列表规则（bookList）</string>
     <string name="r_book_name">书名规则（name）</string>
     <string name="r_book_url">详情页 URL 规则（bookUrl）</string>
@@ -538,6 +595,8 @@
     <string name="error_get_chapter_list">目录获取失败</string>
     <string name="error_get_web_content">访问网站失败：%s</string>
     <string name="error_load_toc">加载目录失败</string>
+    <string name="toc_need_login">目录需要登录</string>
+    <string name="toc_need_login_message">当前书源目录需要登录后才能获取，登录后将自动重试。</string>
     <string name="error_load_msg">加载失败\n%s</string>
     <string name="error_view_detail">点击查看详情</string>
     <string name="load_failed">加载失败</string>
@@ -658,6 +717,24 @@
     <string name="screen">筛选</string>
     <string name="screen_find">筛选发现源</string>
     <string name="precision_search">精准搜索</string>
+    <!-- CT-04：搜索结果二次筛选 -->
+    <string name="search_secondary_filter">结果筛选</string>
+    <string name="search_secondary_filter_enable">启用结果筛选</string>
+    <string name="search_filter_word_count">字数范围</string>
+    <string name="search_filter_category">分类关键词（逗号分隔）</string>
+    <string name="search_filter_category_hint">如：都市，玄幻</string>
+    <string name="search_filter_wc_under_30w">30 万字以下</string>
+    <string name="search_filter_wc_30_100w">30–100 万字</string>
+    <string name="search_filter_wc_100_300w">100–300 万字</string>
+    <string name="search_filter_wc_300_500w">300–500 万字</string>
+    <string name="search_filter_wc_over_500w">500 万字以上</string>
+    <!-- CT-11：本章段评 -->
+    <string name="chapter_review_menu">本章段评</string>
+    <string name="chapter_review_title">本章段评</string>
+    <string name="chapter_review_loading">加载中…</string>
+    <string name="chapter_review_empty">暂无段评</string>
+    <string name="chapter_review_no_rule">该书源未提供段评</string>
+    <string name="chapter_review_failed">段评加载失败</string>
     <string name="service_starting">正在启动服务</string>
     <string name="empty">空</string>
     <string name="file_chooser">文件选择</string>
@@ -888,6 +965,9 @@
     <string name="url_already">此 URL 已订阅</string>
     <string name="high_brush_title">高刷新率</string>
     <string name="high_brush_summary">使用屏幕最高刷新率</string>
+    <string name="auto_shelf_title">阅读满指定时长自动入架</string>
+    <string name="auto_shelf_summary">仅对未入架书籍生效，不改分组</string>
+    <string name="auto_shelf_minutes">自动入架所需阅读分钟数</string>
     <string name="export_all">导出所有</string>
     <string name="show_unread">显示未读标志</string>
     <!-- R16（B3）：书架未读颜色强调（默认关） -->
@@ -1003,6 +1083,9 @@
     <string name="chapter_pay">购买</string>
     <string name="double_page_horizontal">平板/横屏双页</string>
     <string name="open_in_browser">浏览器打开</string>
+    <!-- CT-06：播放诊断脱敏导出 -->
+    <string name="export_playback_diagnostics">导出诊断</string>
+    <string name="copied_to_clipboard">已复制到剪贴板</string>
     <!-- W2 / REQ-13：播放失败自动换线路后提示（%1$s = 线路名） -->
     <string name="video_route_self_heal_toast">播放失败，已自动切换到线路：%1$s</string>
     <!-- W4 / REQ-18：一键全标已读（范围语义 + 确认 + 回执） -->
@@ -1066,6 +1149,8 @@
     <string name="import_check_filtered_title">已过滤的源</string>
     <string name="import_check_filtered_summary">导入 %1$d 条，过滤 %2$d 条；重新导入同一集合可更新旧源</string>
     <string name="import_empty_source_ignored">已忽略 %1$d 个空书源</string>
+    <string name="import_js_confirm_title">执行书源脚本？</string>
+    <string name="import_js_confirm_message">这是单文件 JS 书源（%1$d 字符），导入前需要执行其中的脚本。是否继续？</string>
     <string name="import_check_restore_all">导入勾选的源</string>
     <string name="import_check_restore_all_confirm">确定导入全部 %1$d 条被过滤的源？这些源未通过质量校验</string>
     <string name="import_check_import_disabled">导入（导入后自动禁用）</string>
@@ -1093,6 +1178,7 @@
     <string name="quality_report_delete_confirm">将先导出 %1$d 条源的 JSON 备份到备份目录，然后从书源中删除。确定继续？</string>
     <string name="quality_report_progress">已体检 %1$d/%2$d，异常 %3$d</string>
     <string name="import_status_filtered">已过滤</string>
+    <string name="import_status_local_newer">本地较新</string>
     <string name="quality_report_pause">暂停</string>
     <string name="quality_report_resume">继续体检</string>
     <string name="quality_report_paused_hint">已暂停于 %1$d/%2$d，点「继续体检」从断点续跑</string>
@@ -1341,7 +1427,7 @@
     <string name="url_record_summary">查看与管理URL访问记录</string>
 
     <string name="my_metric_shelf">书架书籍</string>
-    <string name="my_metric_book_source">使用书源</string>
+    <string name="my_metric_book_source">书源</string>
     <string name="my_metric_rss_source">订阅源</string>
     <string name="my_metric_read_time">累计阅读</string>
     <string name="unit_hour">小时</string>
@@ -1627,7 +1713,7 @@
     <string name="source_layout_auto">自动列数</string>
     <string name="source_layout">视图</string>
     <string name="source_sort_label">排序</string>
-    <string name="about_description_sigma">\u3000\u3000阅读M继承自legado-E&amp;阅读 Archive，旨在原版基础上完善和增加功能。</string>
+    <!-- about_description_sigma 已按 AD-01/1.7 删除（关于页不再展示继承来源描述句） -->
     <string name="contributors_summary_sigma">老登GTQ，详情请在 GitHub 中查看</string>
     <!-- HeatmapCalendar（task 12.39） -->
     <string name="read_record_heatmap">阅读热力图</string>
@@ -2049,9 +2135,7 @@ bookUrl：%7$s
 	<string name="paragraph_rule_enabled_for_book">&#24403;&#21069;&#20070;&#31821;&#24050;&#21551;&#29992;</string>
 	<string name="paragraph_rule_disabled_for_book">&#24403;&#21069;&#20070;&#31821;&#26410;&#21551;&#29992;</string>
 	<string name="paragraph_rule">段落规则</string>
-	<string name="read_aloud_floating_ball">听书系统悬浮球</string>
-	<string name="read_aloud_floating_ball_summary">朗读时在本应用、桌面和其他应用上层显示播放控制；关闭后仍可使用系统通知控制</string>
-	<string name="read_aloud_floating_ball_permission_rationale">需要“显示在其他应用上层”权限来显示听书悬浮球；拒绝权限不会影响后台朗读和通知栏控制。</string>
+	<!-- read_aloud_floating_ball / _summary / _permission_rationale 已按 AD-25/9.9 删除（悬浮球未接线） -->
 	<string name="read_menu_button_manage">正文菜单按键</string>
 	<string name="read_menu_first_row">第一排</string>
 	<string name="read_menu_second_row">第二排</string>
@@ -2490,6 +2574,16 @@ bookUrl：%7$s
 <string name="cache_manage_upload_all">上传全部</string>
 <string name="cache_manage_delete_all">删除全部</string>
 <string name="cache_manage_batch_empty">没有可操作的缓存</string>
+<string name="cache_manage_multi_select">多选</string>
+<string name="cache_manage_multi_select_exit">取消多选</string>
+<string name="cache_manage_multi_selected_count">已选 %1$d 本书</string>
+<string name="cache_manage_delete_selected">清理选中</string>
+<string name="cache_manage_recompute_words">重算字数</string>
+<string name="cache_manage_recompute_words_message">将根据本地目录字数与已缓存正文重新统计在线书籍的字数，全程不联网。是否继续？</string>
+<string name="cache_manage_recompute_words_confirm">开始重算</string>
+<string name="cache_manage_recompute_words_done">已重算 %1$d 本书</string>
+<string name="cache_manage_recompute_words_none">字数无变化</string>
+<string name="cache_manage_recompute_words_failed">重算失败：%1$s</string>
 <string name="cache_manage_audio_cache_started">已加入缓存：%1$d 章</string>
 <string name="cache_manage_audio_url_empty">未获取到音频链接</string>
 <string name="cache_manage_resolving_chapter">正在解析 %1$d/%2$d</string>
@@ -2748,7 +2842,7 @@ bookUrl：%7$s
 <string name="paragraph_import_conflict_overwrite_description">保留原 ID、排序和书籍绑定</string>
 <string name="paragraph_import_result">新增：%1$d\n覆盖：%2$d\n跳过：%3$d\n重命名：%4$d</string>
     <string name="manage_bg_alpha">管理页背景透明度</string>
-    <string name="manage_bg_alpha_summary">0 为不透明（默认原状），100 为完全透明（透出背景底图）；对全部管理页与设置页生效</string>
+    <string name="manage_bg_alpha_summary">管理页：0 为透出背景底图（默认），100 为完全不透明；设置页与顶栏在 0 档保留实色可读性回退，中间值同样半透明</string>
     <!-- image/image-gallery 页面优化（M4） -->
     <string name="image_refresh_running">正在刷新图片…</string>
     <string name="image_refresh_done">已刷新</string>
@@ -2928,6 +3022,13 @@ bookUrl：%7$s
     <string name="web_token_revoked">已撤销 %1$s 令牌</string>
     <string name="web_auth_strict_title">严格模式（全端点强制鉴权）</string>
     <string name="web_auth_strict_summary">开启后所有端点（含只读接口）都必须携带令牌；老版网页端需先填入令牌才能继续访问。</string>
+    <string name="web_auth_off_title">免鉴权直连（关闭全部鉴权）</string>
+    <string name="web_auth_off_summary">开启后 MCP 与全部 Web 接口无需令牌即可连接，并按 ADMIN 最高权限执行；能访问本端口的人都能读写你的数据。</string>
+    <string name="web_auth_off_confirm_title">确认关闭全部鉴权？</string>
+    <string name="web_auth_off_confirm_message">关闭后 MCP、Web API 与 WebSocket 均可无令牌访问，并按最高权限（ADMIN）执行，包括备份导出/恢复、删除书源与书籍；危险 MCP 工具也不再要求手机端确认。请只在可信网络中开启。</string>
+    <string name="web_auth_off_confirm_positive">关闭全部鉴权</string>
+    <string name="web_auth_off_warning">免鉴权已开启：任何能访问本端口的人都拥有 ADMIN 权限。点击「一键断电」会自动复位。</string>
+    <string name="web_auth_off_strict_ignored">免鉴权开启时严格模式不生效。</string>
     <string name="web_first_launch_title">三步开始使用</string>
     <string name="web_first_launch_summary">先打开或复制访问地址，再为客户端生成一个只读令牌。</string>
     <string name="web_first_launch_copy">复制地址</string>
@@ -2985,4 +3086,113 @@ bookUrl：%7$s
     <string name="storage_add_dir">添加目录</string>
     <string name="storage_open_full_access">所有文件访问权限</string>
 
+    <!-- W2-3.8 独立进程网页登录 -->
+    <string name="web_login_title">网页登录</string>
+    <string name="web_login_window_hint">登录页在独立进程中运行；点“完成”会把 Cookie 交回应用，点“取消”则放弃本次登录。</string>
+    <string name="web_login_window_busy">已有登录窗口在运行，请先完成或关闭它。</string>
+    <string name="web_login_low_api">当前系统版本不支持独立登录窗口，已切换为内置登录。</string>
+    <string name="web_login_no_cookie">未获取到 Cookie，已切换为内置登录。</string>
+    <string name="web_login_child_abnormal">登录窗口异常退出，已切换为内置登录。</string>
+
+    <!-- 视频超分（实验） -->
+    <string name="video_sr_title">视频超分（实验）</string>
+    <string name="video_sr_note">增强低分辨率 SDR 视频；HDR/DRM 自动跳过。</string>
+    <string name="video_sr_enable">开启超分</string>
+    <string name="video_sr_mode">优先模式</string>
+    <string name="video_sr_mode_quality">画质优先（≥24fps）</string>
+    <string name="video_sr_mode_smooth">流畅优先（≥30fps）</string>
+    <string name="video_sr_target">目标分辨率</string>
+    <string name="video_sr_target_auto">自动</string>
+    <string name="video_sr_status_on">Anime4K · 目标 %1$d×%2$d</string>
+    <string name="video_sr_reason_hdr">不支持 HDR 视频</string>
+    <string name="video_sr_reason_dolby_vision">不支持杜比视界</string>
+    <string name="video_sr_reason_ten_bit">不支持 10bit 视频</string>
+    <string name="video_sr_reason_drm">已跳过 DRM 保护视频</string>
+    <string name="video_sr_reason_live">已跳过直播视频</string>
+    <string name="video_sr_reason_gles">GPU 不支持 GLES 3.0</string>
+    <string name="video_sr_reason_render_type">当前渲染表面不支持</string>
+    <string name="video_sr_reason_size">视频尺寸无效</string>
+    <string name="video_sr_reason_inject_failed">开启失败，已回退原画</string>
+    <string name="video_sr_reason_thermal">设备过热，已暂停</string>
+    <string name="video_sr_reason_low_memory">内存不足，已暂停</string>
+    <string name="video_sr_reason_decode_failed">解码失败，已暂停</string>
+    <string name="video_sr_new">新</string>
+    <string name="video_sr_engine">引擎</string>
+    <string name="video_sr_engine_auto">自动</string>
+    <string name="video_sr_engine_anime4k">Anime4K</string>
+    <string name="video_sr_engine_ncnn">NCNN（P2）</string>
+    <string name="video_sr_engine_ncnn_unavailable">NCNN 暂不可用</string>
+    <string name="video_sr_reset">恢复默认</string>
+    <string name="video_sr_risk_title">开启超分？</string>
+    <string name="video_sr_risk_body">本设备可能出现掉帧或发热，可随时关闭。</string>
+    <string name="video_sr_risk_continue">继续</string>
+    <string name="video_sr_risk_cancel">取消</string>
+    <string name="video_sr_restored_original">已恢复原画</string>
+    <string name="video_sr_reason_suspended">已暂停（画面不可见）</string>
+
+    <!-- 装扮中心（decoration-center-20261204） -->
+    <string name="decoration_center">装扮中心</string>
+    <string name="decoration_center_summary">主题、顶栏、导航、封面与阅读外观，一处搞定</string>
+    <string name="decoration_current_from">当前装扮来自：%s</string>
+    <string name="decoration_current_label">当前装扮</string>
+    <string name="decoration_custom_hint">可在下方分区中微调</string>
+    <string name="decoration_current_dress">当前装扮</string>
+    <string name="decoration_layout_reset_hint">切换会重置顶栏</string>
+    <string name="decoration_source_builtin">内置</string>
+    <string name="decoration_source_local">本地</string>
+    <string name="decoration_source_remote">云端</string>
+    <string name="decoration_source_both">本地+云端</string>
+    <string name="decoration_source_user">用户导入</string>
+    <string name="decoration_theme_day">日间</string>
+    <string name="decoration_theme_night">夜间</string>
+    <string name="decoration_resource_stat_theme">主题包</string>
+    <string name="decoration_resource_stat_template">阅读模板</string>
+    <string name="decoration_resource_stat_builtin_imported">内置 %1$d · 导入 %2$d</string>
+    <string name="decoration_resource_search_hint">搜索名称 / 来源 / 版本</string>
+    <string name="decoration_resource_empty_title">暂无资源包</string>
+    <string name="decoration_resource_empty_desc">导入主题包或阅读模板后，会在这里按类型分组展示</string>
+    <string name="decoration_resource_filter_empty">没有匹配的资源</string>
+    <string name="decoration_resource_clear_filter">清除筛选</string>
+    <string name="decoration_resource_manage">管理</string>
+    <string name="decoration_resource_manage_theme">主题管理</string>
+    <string name="decoration_resource_manage_template">模板管理</string>
+    <string name="decoration_resource_items">%1$d 项</string>
+    <string name="resource_center_title">资源中心</string>
+    <string name="decoration_section_kits">一键换装</string>
+    <string name="decoration_section_layout">主界面布局</string>
+    <string name="decoration_layout_reset_confirm">切换布局会把顶栏与导航栏重置为默认，是否继续？</string>
+    <string name="decoration_layout_floating">悬浮</string>
+    <string name="decoration_layout_regular">常规</string>
+    <string name="decoration_layout_sidebar">侧栏</string>
+    <string name="decoration_section_categories">分区设置</string>
+    <string name="decoration_category_theme">主题配色</string>
+    <string name="decoration_category_topbar">顶栏</string>
+    <string name="decoration_category_navbar">导航栏与底栏</string>
+    <string name="decoration_category_cover">封面</string>
+    <string name="decoration_category_bubble">气泡</string>
+    <string name="decoration_category_reader">阅读主题</string>
+    <string name="decoration_category_loading">首屏模板</string>
+    <string name="decoration_category_appearance">外观细节</string>
+    <string name="decoration_section_resources">资源与更多</string>
+    <string name="decoration_appearance_title">外观细节</string>
+    <string name="decoration_appearance_section_ui">界面</string>
+    <string name="decoration_appearance_section_cover">封面</string>
+    <string name="decoration_appearance_section_welcome">欢迎页</string>
+    <string name="decoration_appearance_shadow">导航栏阴影</string>
+    <string name="decoration_mode_follow_system">跟随系统</string>
+    <string name="decoration_mode_light">日间</string>
+    <string name="decoration_mode_dark">夜间</string>
+    <string name="decoration_mode_eink">E-Ink</string>
+    <string name="decoration_empty_kits">暂无套装，点击右上角导入</string>
+    <string name="decoration_summary_unknown">—</string>
+    <string name="decoration_summary_icon_immersive_alpha">图标 / 沉浸 / 透明度</string>
+    <string name="decoration_kit_manage">管理套装</string>
+    <string name="decoration_layout_applied">已应用</string>
+    <string name="decoration_reader_template">阅读模板</string>
+    <string name="decoration_summary_theme_colors">主色、强调色、背景色与底栏</string>
+    <string name="decoration_loading_template">首屏模板</string>
+    <string name="decoration_resource_center">资源中心</string>
+    <string name="decoration_resource_center_summary">统一查看主题包与阅读模板包的版本、来源与指纹</string>
+    <string name="decoration_share_note_template">摘录分享模板</string>
+    <string name="decoration_share_note_template_summary">管理正文长按分享图片使用的 HTML 模板</string>
 </resources>

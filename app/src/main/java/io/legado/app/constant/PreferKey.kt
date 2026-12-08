@@ -51,6 +51,10 @@ object PreferKey {
     const val precisionSearch = "precisionSearch"
     // F75：搜书页结果卡紧凑密度（**本页私有**，不写全局 bookshelfListItemStyle，避免影响书架）
     const val searchResultCompact = "searchResultCompact"
+    // CT-04：搜索结果二次筛选状态 JSON（enabled/字数五档/分类词）；空 = 关闭
+    const val searchSecondaryFilterJson = "searchSecondaryFilterJson"
+    // CT-14：正文插图加载策略（超时 + 单图重试 + 失败保占位）；默认关 = 历史行为
+    const val imageLoadPolicyEnabled = "imageLoadPolicyEnabled"
     const val readAloudByPage = "readAloudByPage"
     // P1/B1-③：段中触发朗读时对齐到句首（默认关，保持既有行为）
     const val readAloudAlignSentenceStart = "readAloudAlignSentenceStart"
@@ -148,13 +152,29 @@ object PreferKey {
     const val textFullJustify = "textFullJustify"
     const val textBottomJustify = "textBottomJustify"
     const val adaptSpecialStyle = "adaptSpecialStyle"
+
+    // CT-12：OLED 纯黑（视频/阅读深色底映射为纯黑，默认关）
+    const val oledPureBlack = "oledPureBlack"
+    // NF-04：正文页码/翻页提示清洗（默认开，可在阅读「其他」设置关闭）
+    const val cleanPageNoise = "cleanPageNoise"
+    // NF-08：语义段落修复（默认开，关闭后与改造前逐字节一致）
+    const val semanticParagraphMerge = "semanticParagraphMerge"
+    // W4-5.6（R-NS-05）：阅读时叠加 AI 校对 diff（默认关，开启才查询校对正式层）
+    const val proofreadOverlay = "proofreadOverlay"
+    // W4-5.7（R-NS-06）：AI 预算（分；0=不限）+ 单价（分/百万 token）
+    const val aiBudgetDailyCents = "aiBudgetDailyCents"
+    const val aiBudgetBookCents = "aiBudgetBookCents"
+    const val aiPriceInputCentsPerMTok = "aiPriceInputCentsPerMTok"
+    const val aiPriceOutputCentsPerMTok = "aiPriceOutputCentsPerMTok"
     const val autoReadSpeed = "autoReadSpeed"
     const val autoReadMode = "autoReadMode"
-    const val readAloudFloatingBallSide = "readAloudFloatingBallSide"
-    const val readAloudFloatingBallYPercent = "readAloudFloatingBallYPercent"
     const val libraryS3Containers = "libraryS3Containers"
     const val libraryS3ContainerSelections = "libraryS3ContainerSelections"
     const val contentSelectActions = "contentSelectActions"
+    /** T1-53：选区菜单动作的**显示顺序**（`|` 连接的 actionId 序列，保序；与 contentSelectActions 的显隐解耦） */
+    const val contentSelectActionOrder = "contentSelectActionOrder"
+    /** NF-06：阅读页窗口四角跟随屏幕圆角（默认开） */
+    const val readScreenCorner = "readScreenCorner"
     const val contentSelectMenuConfig = "contentSelectMenuConfig"
     const val contentSelectDefaultOpen = "contentSelectDefaultOpen"
     const val contentSelectSearchEngines = "contentSelectSearchEngines"
@@ -181,6 +201,30 @@ object PreferKey {
     const val imageRetainNum = "imageRetainNum"
     const val preDownloadNum = "preDownloadNum"
     const val mangaPreDownloadNum = "mangaPreDownloadNum"
+
+    /** R-SRV-02：自动缓存仅 WiFi（默认 false，保持升级前行为；用户可显式开启） */
+    const val autoCacheWifiOnly = "autoCacheWifiOnly"
+
+    /** R-SRV-02：自动缓存仅充电时（默认 false） */
+    const val autoCacheChargingOnly = "autoCacheChargingOnly"
+
+    /** R-SRV-02：低电量阈值（未充电且电量≤该值时暂停文本/漫画预下载；默认 20） */
+    const val autoCacheBatteryFloor = "autoCacheBatteryFloor"
+
+    /** R-INK-02：WebDAV 是否允许明文传输（默认 false；开启需用户二次确认） */
+    const val webDavAllowCleartext = "webDavAllowCleartext"
+
+    /** M-01：漫画缺图/缺章时尝试从其它书源补齐（默认开启） */
+    const val mangaMultiSourceFill = "mangaMultiSourceFill"
+
+    /** T1-36：漫画长图分条加载（默认开启；关闭=整图解码，行为与改造前一致） */
+    const val mangaLongImageSplit = "mangaLongImageSplit"
+
+    /** R-01：段落阅读模式（段落流渲染；默认关闭，与分页 Canvas 双模式并存） */
+    const val paragraphMode = "paragraphMode"
+
+    /** T0-04：登录头严格作用域（默认关；开启后跨注册域请求剥离凭据类头） */
+    const val loginHeaderScopeStrict = "loginHeaderScopeStrict"
     const val mangaAutoPageSpeed = "mangaAutoPageSpeed"
     const val mangaFooterConfig = "mangaFooterConfig"
     const val disableClickScroll = "disableClickScroll"
@@ -219,6 +263,9 @@ object PreferKey {
     const val tocUiUseReplace = "tocUiUseReplace"
     const val tocCountWords = "tocCountWords"
     const val enableReadRecord = "enableReadRecord"
+    // R-18：按真实阅读时长自动入架（仅对未入架书籍生效）
+    const val autoShelf = "autoShelf"
+    const val autoShelfMinutes = "autoShelfMinutes"
     const val localBookImportSort = "localBookImportSort"
     const val customWelcome = "customWelcome"
     const val welcomeShowTime = "welcomeShowTime"
@@ -291,6 +338,14 @@ object PreferKey {
      * 阈值经真机校准后再把默认值改为 true；用户手动关闭等价当前版本行为。
      */
     const val crashHardeningActionsEnabled = "crashHardeningActionsEnabled"
+
+    // OOM 审计 v6.6：弹性内存治理开关（默认开，置 false 逐项回滚到改造前行为）
+    const val memoryGovernorEnabled = "memoryGovernorEnabled"
+    const val pixelBudgetEnabled = "pixelBudgetEnabled"
+    const val imageDynamicCacheEnabled = "imageDynamicCacheEnabled"
+    const val httpSpillEnabled = "httpSpillEnabled"
+    const val epubResourceTrimEnabled = "epubResourceTrimEnabled"
+    const val coverDecodeBudgetEnabled = "coverDecodeBudgetEnabled"
 
     /**
      * R18（B4）书源查询短时缓存开关（默认开）。
@@ -388,6 +443,10 @@ object PreferKey {
     @Deprecated("C-01 修复：改用 bookSourceSort（书源）或 rssSort（订阅源），此 key 仅保留迁移兼容读取")
     const val sourceSort = "sourceSort"                   // 旧共享排序 key（迁移兼容）
     const val sourceMargin = "sourceMargin"               // 卡片间距 0-60
+    const val folderMosaicSize = "folderMosaicSize"       // 文件夹拼图档位 2/3/4（经典订阅/发现/书架共用）
+    const val exploreFolderView = "exploreFolderView"     // 经典发现「文件夹视图」开关（默认关）
+    const val exploreFolderOrder = "exploreFolderOrder"   // 发现文件夹自身顺序（groupKey 逗号串）
+    const val rssFolderOrder = "rssFolderOrder"           // 订阅文件夹自身顺序（groupKey 逗号串）
     const val sourceConfigMigrated = "sourceConfigMigrated"  // 迁移标志（布尔）
     // 订阅源排序（C-01 启用，原为死代码 C-05）：0=手动/1=名称/2=启用/3=类型/4=分组/5=URL/6=更新时间（与 bookSourceSort 语义统一）
     const val rssSort = "rssSort"
@@ -422,6 +481,8 @@ object PreferKey {
     // 圆角/透明度/底色扩展（日夜拆分）
     const val uiCornerScale = "uiCornerScale"
     const val uiCornerScaleN = "uiCornerScaleNight"
+    /** CT-F-02 / 8F.6：外观风格档位（classic/archive），仅影响页面级间距 */
+    const val uiStyle = "uiStyle"
     const val uiCornerEffectMode = "uiCornerEffectMode"
     const val uiCornerEffectLevel = "uiCornerEffectLevel"
     const val uiLayoutAlpha = "uiLayoutAlpha"
@@ -596,7 +657,6 @@ object PreferKey {
     const val bookshelfGroupTags = "bookshelfGroupTags"
     const val bookshelfReturnToTopAfterRead = "bookshelfReturnToTopAfterRead"
     const val loadCoverHighQuality = "loadCoverHighQuality"
-    const val showReadAloudFloatingBall = "showReadAloudFloatingBall"
     const val readAloudFloatingFontSize = "readAloudFloatingFontSize"
     const val readAloudFloatingBackgroundAlpha = "readAloudFloatingBackgroundAlpha"
     const val readAloudFloatingHeightPercent = "readAloudFloatingHeightPercent"
@@ -625,6 +685,8 @@ object PreferKey {
     // 管理页背景透明度（ui-theme-governance-polish P6）：单 key 不分日夜（管理页日夜同源背景，
     // 显式决策非静默偏离 dialogAlpha 的分 key 范式），get/set 双向 coerceIn(0,100)
     const val manageBgAlpha = "manageBgAlpha"
+    // AD-06 / 3.3：全新安装首启默认值幂等标记（写入首装默认键后置 true，防重复执行）
+    const val uiFreshDefaultsApplied = "uiFreshDefaultsApplied"
     // 证书策略（2026-09-21 用户裁决）：全项目 WebView/网络层一律静默放行，开关已删除
     // （原 sslCertPassThrough 键废弃：关闭态会引入拦截+确认弹窗，与「禁止拦截默认拒绝」冲突）
     // F180：沉浸式播放器首次手势引导卡是否已展示（一次性；展示并点「知道了」后置 true）
@@ -637,6 +699,15 @@ object PreferKey {
     // 自定义首屏加载模板库（JSON 数组文本）。内置三套是常量、**不进本键**（不可被用户改写）。
     const val epubLoadingTemplates = "epubLoadingTemplates"
 
+    // SD-02：无 kid 时的流式解密开关。默认 false——优先走「下载解密到本地明文」（对设备零依赖）；
+    // 打开后才用 CencStreamingDataSource（边读边解，拖立即降级）。
+    const val cencStreamingDecrypt = "cencStreamingDecrypt"
+
+    // P1（2026-11-25 真机）：有 kid 时是否优先 DRM/ClearKey。默认 false——
+    // 真机虽声明支持 ClearKey，但 DefaultDrmSessionMgr 会话构建失败导致 1004 播放失败；
+    // 默认改走「下载 + 本地解密」，仅在用户显式需要 DRM 时打开。
+    const val cencDrmPreferred = "cencDrmPreferred"
+
     // ===== web-mcp-productization 一期：Web 鉴权（三级令牌 + 过渡开关 + 首启引导）=====
     // 令牌在 Preferences 中只存 SHA-256 摘要（十六进制），永不落明文（REQ-1-102）
     const val webTokenReadonly = "webTokenReadonly"
@@ -646,6 +717,8 @@ object PreferKey {
     const val webTokenGeneratedAt = "webTokenGeneratedAt"
     // 过渡开关：false（默认）= 写操作强制令牌 / 读放行；true = 全端点强制（REQ-1-108）
     const val webAuthStrict = "webAuthStrict"
+    // 免鉴权直连开关：true = MCP/REST/WS 全部按 ADMIN 直连且跳过危险工具端侧确认（默认 false）
+    const val webAuthDisabled = "webAuthDisabled"
     // S2 首启引导卡一次性标志（REQ-1-605）
     const val webServiceFirstLaunchDone = "webServiceFirstLaunchDone"
     // ===== ai-source-debug-loop：调试卷支路开关（默认 true；关闭后即使三条件满足也回落三级令牌校验）=====

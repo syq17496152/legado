@@ -10,18 +10,23 @@ import android.text.TextPaint
 import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.compose.runtime.mutableStateOf
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.RecyclerView
+import android.graphics.Color
+import androidx.core.content.ContextCompat
 import com.shuyu.gsyvideoplayer.listener.GSYSampleCallBack
 import com.shuyu.gsyvideoplayer.video.base.GSYVideoView
 import io.legado.app.R
@@ -30,10 +35,11 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.RssEpisode
 import io.legado.app.help.book.isVideo
-import io.legado.app.help.gsyVideo.ChoiceSpeedDialog
 import io.legado.app.help.gsyVideo.VideoPlayer
 import io.legado.app.help.source.isVideoSource
 import io.legado.app.help.video.LocalMediaResolver
+import io.legado.app.help.video.BufferProgressSyncPolicy
+import io.legado.app.help.video.VideoLockPolicy
 import io.legado.app.help.video.VideoPlaylistHolder
 import io.legado.app.help.video.VideoTrace
 import io.legado.app.model.Download
@@ -177,6 +183,26 @@ internal fun positionSegments(position: PlaybackPosition): List<PositionSegment>
  */
 internal fun secondaryEntriesVisible(isFullscreen: Boolean): Boolean = !isFullscreen
 
+/** P-02（8F.4.5）：横屏全屏双击三分区 */
+internal enum class DoubleTapZone { Left, Center, Right }
+
+/**
+ * 双击横向分区（纯函数便于单测）：左 1/3 / 中 1/3 / 右 1/3。
+ * 宽度非法（<=0）时回落 Center（保持「播放/暂停」，不产生误 seek）。
+ */
+internal fun doubleTapZone(x: Float, widthPx: Int): DoubleTapZone {
+    if (widthPx <= 0) return DoubleTapZone.Center
+    val third = widthPx / 3f
+    return when {
+        x < third -> DoubleTapZone.Left
+        x > third * 2f -> DoubleTapZone.Right
+        else -> DoubleTapZone.Center
+    }
+}
+
+/** 双击快进/快退步长（±10s，对齐竞品横屏短剧） */
+private const val DOUBLE_TAP_SEEK_MS = 10_000L
+
 /**
  * 灰条写值决策（AD-39，纯函数便于单测）。
  *
@@ -184,6 +210,31 @@ internal fun secondaryEntriesVisible(isFullscreen: Boolean): Boolean = !isFullsc
  */
 internal fun readySecondaryProgress(percentage: Int): Int? =
     percentage.takeIf { it in 0..100 }
+
+/**
+ * P2（2026-11-25 真机崩溃）：迟到的 `onPrepared` 是否还能安全处理。
+ *
+ * 布局切换会先释放播放器再 remove Fragment，而 GSY 的 prepare 回调是异步 post 回主线程的；
+ * 到达时 View 可能已销毁，回调里直接取 `viewLifecycleOwner` 会抛
+ * `IllegalStateException: ... getView() is null`（真机栈顶 `activatePlayer$1.onPrepared`）。
+ * 四个条件必须同时成立：仍附着、仍有 View、播放器未释放、回调令牌未被释放段自增置旧。
+ */
+internal fun canHandlePrepared(
+    isAdded: Boolean,
+    hasView: Boolean,
+    isReleased: Boolean,
+    tokenMatches: Boolean,
+): Boolean = isAdded && hasView && !isReleased && tokenMatches
+
+/**
+ * 锁按钮图标（图标表达**当前状态**，2026-11-27 修正此前反显）：
+ * - 未锁定 → 开锁图标
+ * - 已锁定 → 闭合锁图标
+ *
+ * 抽成纯函数便于单测锁死方向（G-42 要求行为断言）。
+ */
+internal fun lockIconRes(locked: Boolean): Int =
+    if (locked) R.drawable.ic_lock_outline else R.drawable.ic_lock_open
 
 class VideoFragment : Fragment() {
 
@@ -221,6 +272,16 @@ class VideoFragment : Fragment() {
     /** 防止重复激活（onPageSelected + onFragmentViewReady 可能触发两次） */
     private var isActivated = false
 
+    /**
+     * P2：在途 prepare 回调令牌。释放段自增，迟到的 onPrepared 据此失效。
+     *
+     * GSY 没有可靠的「注销全部回调」入口，只能由宿主侧给每次注册发号并校验。
+     */
+    private var preparedToken = 0
+
+    /** P2：播放器是否已释放（与 isActivated 解耦：未激活也可能被 remove 释放）。 */
+    private var playerReleased = false
+
     /** 当前播放状态（用户需求：初始为 NORMAL 控件显示，左右滑动时隐藏） */
     private var currentState = PlayState.NORMAL
 
@@ -251,8 +312,6 @@ class VideoFragment : Fragment() {
     private var btnDownload: ImageButton? = null
     /** video-cache-and-multiep R10 / V6：听视频模式入口（全屏下方耳机） */
     private var btnListen: ImageButton? = null
-    /** video-cache-and-multiep R9 / V5：沉浸式倍速入口（底部上浮单排面板） */
-    private var btnSpeed: ImageButton? = null
     /** 弹幕开关（沉浸式悬浮层入口，与传统模式 GSY 控制条 toggle_danmaku 同状态源） */
     private var btnDanmaku: ImageButton? = null
     // B1+ 修复：全屏模式下的悬浮返回按钮（F1 的 titleBarNew.gone() 隐藏了 TitleBar 返回按钮）
@@ -291,11 +350,25 @@ class VideoFragment : Fragment() {
     // ==================== F1: 缓冲进度条更新 ====================
     /** GSY 底部进度条引用（用于更新 secondaryProgress 显示缓冲进度） */
     private var bottomProgressbar: ProgressBar? = null
+    /** 控制栏主进度条（R.id.progress）：与底部条同源同写，修复两条缓冲显示不一致（P-12 R1） */
+    private var controlProgressBar: ProgressBar? = null
     /** 缓冲进度更新 Handler（每 500ms 轮询 bufferedPercentage 更新 secondaryProgress） */
     private val bufferUpdateHandler = Handler(Looper.getMainLooper())
     private var bufferUpdateRunnable: Runnable? = null
     /** IF-16 诊断：底部条灰条回退日志限流（防止刷屏） */
     private var bufferJumpLogCount = 0
+    /** 已写入的缓冲百分比（单调基线；不读 View，避免两条进度条互相覆盖） */
+    private var secondaryWritten = 0
+    /** 显式重置标记：seek 完成 / 切集 / onPrepared 置位，下一轮 tick 以候选值重建基线 */
+    @Volatile
+    private var secondaryBaselineReset = true
+    /** 上一轮观察到的切集令牌：变化即视为换集，触发基线重置（P-12 R2/R3） */
+    private var lastSwitchTokenForBuffer = -1L
+
+    // ==================== P-01 屏幕锁定（8F.4.4） ====================
+    /** 锁定态：播放区手势全拦截，仅解锁按钮可点；切集/退出自动解锁 */
+    private var isVideoLocked = false
+    private var btnLockToggle: ImageButton? = null
 
     // ==================== F2: 控件自动隐藏（3秒无操作后隐藏） ====================
     /** 自动隐藏 Handler：控件显示 3 秒后自动切换到 PURE 态 */
@@ -327,9 +400,10 @@ class VideoFragment : Fragment() {
         _playerView = view.findViewById(R.id.playerView)
         // video-player-image-enhance A1.3: 注册播放器视图（设置面板实时刷新通道）+ 立即应用已保存的滤镜
         ImageEnhanceController.registerPlayerView(_playerView)
-        // F1: 获取 GSY 底部进度条引用（用于更新 secondaryProgress 显示缓冲进度）
+        // F1: 获取 GSY 两条进度条引用（底部条 + 控制栏条），两者写同一缓冲值（P-12）
         // 诊断日志：确认 playerView 和 bottomProgressbar 初始化状态（排查进度条消失问题）
         bottomProgressbar = _playerView?.findViewById(R.id.bottom_progressbar)
+        controlProgressBar = _playerView?.findViewById(R.id.progress)
         AppLog.put("VideoFragment onViewCreated: episode=$episodeIndex, playerView=${_playerView != null}, bottomProgressbar=${bottomProgressbar != null}")
 
         // video-sniff-403-and-rss-classic-fix Phase 2 (3.3)：WebView 降级播放器初始化已删除（布局同步清理）
@@ -342,6 +416,17 @@ class VideoFragment : Fragment() {
 
         // R3: 通知 Activity 视图已就绪
         (activity as? VideoPlayerActivity)?.onFragmentViewReady(this, episodeIndex)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // video-super-resolution：可见(=resumed 且非听视频)时激活；听视频画面不可见不烧 GPU
+        io.legado.app.help.exoplayer.sr.SrSessionRegistry.active()?.setActive(!VideoPlay.listenMode)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        io.legado.app.help.exoplayer.sr.SrSessionRegistry.active()?.setActive(false)
     }
 
     override fun onDestroyView() {
@@ -360,6 +445,11 @@ class VideoFragment : Fragment() {
         releasePlayer()
         _playerView = null
         bottomProgressbar = null  // F1: 清理引用
+        controlProgressBar = null
+        // P-01：退出播放自动解锁并释放按钮引用（下次进入从解锁态开始）
+        isVideoLocked = false
+        (activity as? VideoPlayerActivity)?.onPlayerLockChanged(false)
+        btnLockToggle = null
         controlsLayer = null
         leftBottomContainer = null
         tvVideoTitle = null
@@ -374,7 +464,6 @@ class VideoFragment : Fragment() {
         btnFullscreen = null
         btnDownload = null
         btnListen = null
-        btnSpeed = null
         btnBackOverlay = null
         gestureDetector = null
         scaleGestureDetector = null
@@ -386,17 +475,37 @@ class VideoFragment : Fragment() {
 
     fun activatePlayer() {
         AppLog.put("VideoFragment.activatePlayer called: isActivated=$isActivated, _playerView=${_playerView != null}, singleUrl=${VideoPlay.singleUrl}")
+        // P-01：切集/重新激活自动解锁（新一集不应继承上一集的锁定态）
+        if (VideoLockPolicy.shouldAutoUnlock(isVideoLocked, episodeChanged = true, leavingPlayer = false)) {
+            setVideoLocked(false)
+        }
         if (isActivated) return
         val pv = _playerView ?: return
+        AppLog.put("CT_POOL ev=activate episode=$episodeIndex")
         // video-booksource-align-rss AD-01：占位页机制删除（书源单页化后 position 恒 0，
         // 跨影片切换走 Activity 手势层 switchToBookFromList + VIDEO_BOOK_UNIT_SWITCHED 显式激活链）
         isActivated = true
+        // P2：重新激活即视为「未释放」，并捕获本轮回调令牌
+        playerReleased = false
+        val token = preparedToken
 
         // 4.1 横屏视频检测：注册 onPrepared 回调获取视频尺寸
         pv.setVideoAllCallBack(object : GSYSampleCallBack() {
             override fun onPrepared(url: String?, vararg objects: Any?) {
                 super.onPrepared(url, *objects)
+                // P2：布局切换后迟到的回调必须直接丢弃（否则 viewLifecycleOwner 抛异常）
+                if (!canHandlePrepared(isAdded, view != null, playerReleased, token == preparedToken)) {
+                    AppLog.put(
+                        "VideoFragment.onPrepared skipped: added=$isAdded, hasView=${view != null}, " +
+                            "released=$playerReleased, token=$token/$preparedToken"
+                    )
+                    return
+                }
                 pv.post {
+                    // P2：post 到下一帧时状态可能又变了（释放/移除），进块再校验一次
+                    if (!canHandlePrepared(isAdded, view != null, playerReleased, token == preparedToken)) {
+                        return@post
+                    }
                     val videoWidth = pv.currentVideoWidth
                     val videoHeight = pv.currentVideoHeight
                     if (videoWidth > 0 && videoHeight > 0) {
@@ -415,12 +524,17 @@ class VideoFragment : Fragment() {
                     // 延迟一拍再检查：起播位置已在片尾（距末尾 <2s）⇒ 回到 0 重新播放，
                     // 否则用户一进播放页就是 ENDED 黑屏且封面层吞掉上滑手势。
                     pv.postDelayed({
+                        // P2：延迟 400ms 后同样可能已释放/移除，先校验再操作播放器
+                        if (!canHandlePrepared(isAdded, view != null, playerReleased, token == preparedToken)) {
+                            return@postDelayed
+                        }
                         val endDur = maxOf(pv.duration.toLong(), VideoPlay.videoManager.duration)
                         val curPos = VideoPlay.videoManager.currentPosition.toLong()
                         if (shouldSnapToStart(curPos, endDur)) {
                             VideoTrace.event("resume_snap", "pos" to curPos, "dur" to endDur)
                             pv.seekTo(0)
                             pv.startAfterPrepared()
+                            secondaryBaselineReset = true  // 片尾回 0：灰条基线重置
                         }
                     }, 400)
                     // 弹幕视图已在 setUp → initDanmaku 内初始化完成，此时同步开关入口
@@ -462,6 +576,7 @@ class VideoFragment : Fragment() {
                             )
                             if (resumePos > 0) {
                                 pv.seekTo(resumePos.toLong())
+                                secondaryBaselineReset = true  // 续播 seek：灰条基线重置
                                 val minutes = resumePos / 60000
                                 val seconds = (resumePos % 60000) / 1000
                                 appCtx.toastOnUi(
@@ -488,8 +603,9 @@ class VideoFragment : Fragment() {
             }
         })
 
-        // Bug修复：确保 GSY 的底部进度条可见
-        pv.findViewById<View>(R.id.bottom_progressbar)?.visibility = View.VISIBLE
+        // Bug修复：确保 GSY 的底部进度条可见（受「显示缓冲进度」开关约束，P-12 12.5）
+        pv.findViewById<View>(R.id.bottom_progressbar)?.visibility =
+            if (VideoPlay.videoShowBufferProgress) View.VISIBLE else View.GONE
 
         // P0-1: 判断是从悬浮窗恢复还是新播放
         if (VideoPlay.isResumeFromFloat) {
@@ -531,6 +647,11 @@ class VideoFragment : Fragment() {
     }
 
     fun releasePlayer() {
+        // C-02：实例观测（8F.4.0b.2）——记录沉浸页销毁时的下机点
+        AppLog.put("CT_POOL ev=deactivate episode=$episodeIndex")
+        // P2：先让在途回调失效，再释放播放器（顺序不可颠倒：释放会触发 GSY 内部回调）
+        playerReleased = true
+        preparedToken++
         _playerView?.currentPlayer?.release()
     }
 
@@ -613,58 +734,92 @@ class VideoFragment : Fragment() {
     // ==================== F1: 缓冲进度更新 ====================
 
     /**
-     * 启动缓冲进度更新（每 500ms 轮询 bufferedPercentage 更新 secondaryProgress）
+     * 启动缓冲进度更新（每 500ms 轮询 readyPercentage 更新 secondaryProgress）
      *
      * GSY 框架只更新 progress（播放进度），不更新 secondaryProgress（缓冲进度），
-     * 需手动调用 ExoPlayerManager.getBufferedPercentage() 更新 secondaryProgress。
+     * 需手动更新。P-12 修复后：
+     * - 底部条与控制栏条（`R.id.progress`）写**同一个**值，消除两处不一致；
+     * - 走 [BufferProgressSyncPolicy] 单调策略，非重置点不回退（消除灰条回跳）；
+     * - seek 完成 / 切集 / onPrepared 三处置重置标记，允许基线回落。
      *
      * 健壮性处理（修复预缓存进度条消失问题）：
-     * - bottomProgressbar 可能在 onViewCreated 时为 null（GSY 控制器布局延迟加载）
-     * - 每次 run 时尝试从 _playerView 重新获取引用
-     * - 添加诊断日志确认 bufferedPercentage 返回值
+     * - 两条进度条可能在 onViewCreated 时为 null（GSY 控制器布局延迟加载），每轮重新获取
+     * - playerView 为 null 或底部条始终缺失 → 停止轮询
      */
     private fun startBufferUpdate() {
         stopBufferUpdate()
-        // 健壮性：onPrepared 时 GSY 控制器布局可能才加载，重新获取引用
-        if (bottomProgressbar == null) {
-            bottomProgressbar = _playerView?.findViewById(R.id.bottom_progressbar)
-            AppLog.put("startBufferUpdate: re-acquire bottomProgressbar=${bottomProgressbar != null}")
-        }
+        acquireBufferBars()
+        // onPrepared = 新集起播：基线重置，避免沿用上一集数值
+        secondaryBaselineReset = true
         bufferUpdateRunnable = object : Runnable {
             override fun run() {
-                // 健壮性：每次 run 时确认 bp 引用（防止 onViewCreated 时为 null）
-                var bp = bottomProgressbar
-                if (bp == null) {
-                    bp = _playerView?.findViewById(R.id.bottom_progressbar)
-                    if (bp != null) {
-                        bottomProgressbar = bp
-                        AppLog.put("bufferUpdate: re-acquire bottomProgressbar in run")
-                    } else {
-                        // playerView 为 null 或控制器布局未加载，停止轮询
-                        AppLog.put("bufferUpdate: bottomProgressbar still null, stop polling")
-                        return
-                    }
+                if (!acquireBufferBars()) {
+                    AppLog.put("bufferUpdate: progress bars unavailable, stop polling")
+                    return
                 }
-                // AD-39：灰条展示「就绪进度」= max(内存桶, 磁盘预取游标)，让用户看到整集落盘进展
-                // （原 bufferedPercentage 只反映内存桶，约数十秒，看起来像「缓冲一会就停」）
-                val bar = bp ?: return
-                val prev = bar.secondaryProgress
-                readySecondaryProgress(VideoPlay.videoManager.readyPercentage())?.let { v ->
-                    if (v != prev) {
-                        // IF-16：正常应只进不退；出现倒退即记录一次（限流 20 条，供真机定位）
-                        if (v < prev && bufferJumpLogCount < 20) {
-                            bufferJumpLogCount++
-                            AppLog.put(
-                                "BufferJump: back prev=$prev new=$v max=${bar.max} prog=${bar.progress}"
-                            )
-                        }
-                        bar.secondaryProgress = v
-                    }
-                }
+                tickBufferProgress()
                 bufferUpdateHandler.postDelayed(this, 500)
             }
         }
         bufferUpdateHandler.postDelayed(bufferUpdateRunnable!!, 500)
+    }
+
+    /**
+     * 获取/刷新两条进度条引用。
+     * @return 底部条是否可用（控制栏条缺失不阻塞，仅在写入时跳过）
+     */
+    private fun acquireBufferBars(): Boolean {
+        val pv = _playerView ?: return false
+        if (bottomProgressbar == null) {
+            bottomProgressbar = pv.findViewById(R.id.bottom_progressbar)
+        }
+        if (controlProgressBar == null) {
+            controlProgressBar = pv.findViewById(R.id.progress)
+        }
+        return bottomProgressbar != null
+    }
+
+    /**
+     * 单轮缓冲刷新（P-12 12.2/12.3/12.5）：
+     * - 显示开关关闭 → 隐藏底部条并清零两条灰条（主进度保留，仍可拖动）；
+     * - 切集令牌变化 → 基线重置（新集从 0 起算，不残留上一集）；
+     * - 正常路径 → 单调不回退，两条同写。
+     */
+    private fun tickBufferProgress() {
+        val bottom = bottomProgressbar ?: return
+        if (!VideoPlay.videoShowBufferProgress) {
+            if (bottom.visibility != View.GONE) bottom.visibility = View.GONE
+            if (secondaryWritten != 0) {
+                secondaryWritten = 0
+                applySecondaryProgress(0)
+            }
+            return
+        }
+        if (bottom.visibility != View.VISIBLE) bottom.visibility = View.VISIBLE
+        val token = VideoPlay.currentSwitchToken
+        if (BufferProgressSyncPolicy.shouldResetBaseline(lastSwitchTokenForBuffer, token)) {
+            lastSwitchTokenForBuffer = token
+            secondaryBaselineReset = true
+        }
+        // AD-39：灰条展示「就绪进度」= max(内存桶, 磁盘预取游标)；-1/越界值直接跳过
+        val candidate = readySecondaryProgress(VideoPlay.videoManager.readyPercentage()) ?: return
+        val reset = secondaryBaselineReset
+        secondaryBaselineReset = false
+        val prev = secondaryWritten
+        val next = BufferProgressSyncPolicy.nextSecondary(prev, candidate, reset)
+        if (!BufferProgressSyncPolicy.shouldWrite(prev, next)) return
+        if (next < prev && bufferJumpLogCount < 20) {
+            bufferJumpLogCount++
+            AppLog.put("CT_PROGRESS ev=jump dir=back reset=$reset prev=$prev new=$next")
+        }
+        secondaryWritten = next
+        applySecondaryProgress(next)
+    }
+
+    /** 两条进度条写同一缓冲值；控制栏条缺失时跳过（不影响底部条） */
+    private fun applySecondaryProgress(value: Int) {
+        bottomProgressbar?.takeIf { it.secondaryProgress != value }?.secondaryProgress = value
+        controlProgressBar?.takeIf { it.secondaryProgress != value }?.secondaryProgress = value
     }
 
     /**
@@ -745,6 +900,9 @@ class VideoFragment : Fragment() {
         val pv = _playerView ?: return
         pv.alpha = if (enable) 0f else 1f
         btnListen?.alpha = if (enable) 0.55f else 1f
+        // video-super-resolution R12：听视频画面不可见 ⇒ 挂起超分，恢复可见再开
+        io.legado.app.help.exoplayer.sr.SrSessionRegistry.active()
+            ?.setActive(isResumed && !enable)
         if (enable && pv.currentState == GSYVideoView.CURRENT_STATE_PAUSE) {
             pv.onVideoResume()
         }
@@ -760,7 +918,6 @@ class VideoFragment : Fragment() {
         } else {
             View.GONE
         }
-        btnSpeed?.visibility = visibility
         btnStar?.visibility = visibility
         btnDownload?.visibility = visibility
     }
@@ -978,6 +1135,10 @@ class VideoFragment : Fragment() {
                 updateFullscreenButtonIcon(true)
             }
         }
+        // P-01：锁定态仅保留解锁按钮；非锁定跟随当前状态（PURE 隐藏）
+        btnLockToggle?.let { btn ->
+            if (isVideoLocked || state != PlayState.PURE) btn.visible() else btn.gone()
+        }
     }
 
     /**
@@ -1075,24 +1236,6 @@ class VideoFragment : Fragment() {
         btnListen?.setOnClickListener { toggleListenMode() }
         // 每次进入播放器默认「看视频」（会话级内存态，不沿用上次听模式）
         applyListenModeUi(VideoPlay.listenMode)
-        btnSpeed = view.findViewById(R.id.btn_speed)
-        // R9 / V5：沉浸式倍速（底部上浮单排 5 档，当前档高亮）
-        btnSpeed?.setOnClickListener {
-            val pv = _playerView ?: return@setOnClickListener
-            val dialog = ChoiceSpeedDialog(requireContext())
-            dialog.initList(
-                ChoiceSpeedDialog.SPEED_VALUES,
-                object : ChoiceSpeedDialog.OnListItemClickListener {
-                    override fun onItemClick(value: Float) {
-                        pv.setVideoSpeed(value)
-                    }
-
-                    override fun finishDialog() = Unit
-                },
-                currentSpeed = pv.playSpeed
-            )
-            dialog.show()
-        }
         // 弹幕开关：显隐由 updateDanmakuButtonState 按「本集是否有弹幕数据」决定（默认 gone）
         btnDanmaku = view.findViewById(R.id.btn_danmaku)
         btnDanmaku?.setOnClickListener {
@@ -1186,6 +1329,103 @@ class VideoFragment : Fragment() {
         // F2: onPrepared 后启动 3 秒自动隐藏；左右滑动/单击可切换显隐
         currentState = PlayState.NORMAL
         applyState(PlayState.NORMAL)
+        initLockButton()
+    }
+
+    // ==================== P-01 屏幕锁定（8F.4.4） ====================
+
+    /** 双击播放/暂停（竖屏与横屏中区共用） */
+    private fun togglePlayPause(pv: VideoPlayer) {
+        when (pv.currentState) {
+            GSYVideoView.CURRENT_STATE_PLAYING -> pv.onVideoPause()
+            GSYVideoView.CURRENT_STATE_PAUSE -> pv.startAfterPrepared()
+        }
+    }
+
+    /** 双击左右分区快进/快退（P-02）：目标位置夹取到 [0, duration]，并重置灰条基线 */
+    private fun seekByMs(pv: VideoPlayer, deltaMs: Long) {
+        val duration = maxOf(pv.duration.toLong(), VideoPlay.videoManager.duration)
+        if (duration <= 0) return
+        val target = (VideoPlay.videoManager.currentPosition + deltaMs).coerceIn(0, duration)
+        pv.currentPlayer.seekTo(target)
+        secondaryBaselineReset = true
+        val arrow = if (deltaMs >= 0) "→" else "←"
+        pv.showOverlayTip("$arrow ${formatSeekTime(target / 1000)}")
+    }
+
+    /**
+     * 创建锁定/解锁按钮（程序化加入控件层，不改 `fragment_video.xml` 结构）。
+     *
+     * 未锁定时随控件一起显隐；锁定后成为屏幕上唯一可点控件（防误触）。
+     */
+    private fun initLockButton() {
+        val layer = controlsLayer ?: return
+        if (btnLockToggle != null) return
+        // 与右侧功能按钮保持同一视觉口径：48dp 热区 / 12dp 内边距 / 半透明圆角底 / 纯白图标 / 不透明
+        val size = (48 * resources.displayMetrics.density).toInt()
+        val margin = (12 * resources.displayMetrics.density).toInt()
+        val padding = (12 * resources.displayMetrics.density).toInt()
+        btnLockToggle = ImageButton(requireContext()).apply {
+            // 未锁定态用「开锁」图标（图标表达当前状态：开着 = 可误触，提示可点锁定）
+            setImageResource(lockIconRes(locked = false))
+            background = ContextCompat.getDrawable(requireContext(), R.drawable.bg_overlay_button)
+            // 右侧图标统一 tint #FFFFFF；此前未设 tint 且 alpha=0.7，导致色值明显偏灰
+            setColorFilter(Color.WHITE)
+            setPadding(padding, padding, padding, padding)
+            contentDescription = getString(R.string.video_lock_screen)
+            alpha = 1f
+            elevation = 8 * resources.displayMetrics.density
+            // 初始即可见（控件层此时已是 NORMAL 态）；后续由 applyState 统一管理显隐
+            visibility = View.VISIBLE
+            setOnClickListener {
+                // P4：先记入口日志（真机「点击无反应」需要可归因：是否到达、切换前处于何态）
+                VideoTrace.event("lock_click", "from" to currentState.name)
+                setVideoLocked(!isVideoLocked)
+            }
+        }
+        val lp = ConstraintLayout.LayoutParams(size, size).apply {
+            // controlsLayer 是 ConstraintLayout：必须用约束参数，FrameLayout 的 gravity 会被忽略（按钮落到 0,0）
+            startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+            topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+            bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+            marginStart = margin
+        }
+        layer.addView(btnLockToggle, lp)
+        // P4：置于控件层最上层，避免被后添加的同级视图遮挡触摸
+        btnLockToggle?.bringToFront()
+    }
+
+    /**
+     * 切换锁定态：锁定后隐藏其它控件、仅留解锁按钮；解锁后恢复常态控件。
+     */
+    private fun setVideoLocked(locked: Boolean) {
+        if (isVideoLocked == locked) return
+        isVideoLocked = locked
+        VideoTrace.event("video_lock", "locked" to locked)
+        val btn = btnLockToggle ?: return
+        // 图标跟「当前状态」走：已锁定 = 闭合锁，未锁定 = 开锁（2026-11-27 修正此前反显）
+        btn.setImageResource(lockIconRes(locked))
+        btn.setColorFilter(Color.WHITE)
+        btn.contentDescription = getString(
+            if (locked) R.string.video_unlock_screen else R.string.video_lock_screen
+        )
+        // P-01 补强（2026-11-27）：锁定后不仅要吞播放区手势，还要让 Activity 关掉竖滑翻页，
+        // 否则 ViewPager 仍会先拦截上下滑并切集/换片，锁定形同虚设
+        (activity as? VideoPlayerActivity)?.onPlayerLockChanged(locked)
+        if (locked) {
+            // P4：锁定期间取消自动隐藏计时，且让解锁按钮始终处于最上层可点
+            cancelAutoHide()
+            hideControlsAnimated()
+            // 锁定态必须同时关掉 GSY 自带底栏（进度/倍速/静音）与中央按钮，否则防误触形同虚设
+            // （2026-11-25 MEmu 实证：仅隐藏自定义控件层时底栏仍在，可点可拖）
+            _playerView?.setGsyControlVisibility(false)
+            btn.bringToFront()
+            btn.visible()
+        } else {
+            showControlsAnimated()
+            // 解锁后按当前播放态恢复 GSY 控件（PURE 态保持隐藏，避免解锁即闪出底栏）
+            _playerView?.setGsyControlVisibility(currentState != PlayState.PURE)
+        }
     }
 
     // ==================== 下载（video-download-manager） ====================
@@ -1376,11 +1616,18 @@ class VideoFragment : Fragment() {
             }
 
             // video-gesture-overhaul R4: 双击暂停/播放（根因同 R1，GSY 内部 onDoubleTap 失效）
+            // P-02（8F.4.5）：横屏全屏按三分区——左 -10s / 中 播放暂停 / 右 +10s；
+            // 竖屏保持原「双击暂停/播放」（防误切，见 player-ui-gap §1 竞品同款）。
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 val pv = _playerView ?: return false
-                when (pv.currentState) {
-                    GSYVideoView.CURRENT_STATE_PLAYING -> pv.onVideoPause()
-                    GSYVideoView.CURRENT_STATE_PAUSE -> pv.startAfterPrepared()
+                if (currentState == PlayState.FULLSCREEN) {
+                    when (doubleTapZone(e.x, resources.displayMetrics.widthPixels)) {
+                        DoubleTapZone.Left -> seekByMs(pv, -DOUBLE_TAP_SEEK_MS)
+                        DoubleTapZone.Right -> seekByMs(pv, DOUBLE_TAP_SEEK_MS)
+                        DoubleTapZone.Center -> togglePlayPause(pv)
+                    }
+                } else {
+                    togglePlayPause(pv)
                 }
                 return true
             }
@@ -1462,6 +1709,10 @@ class VideoFragment : Fragment() {
     private fun installGestureTouchListener() {
         val touchTarget: View? = _playerView?.findViewById(R.id.surface_container) ?: _playerView
         touchTarget?.setOnTouchListener { _, event ->
+            // P-01：锁定态下播放区所有手势一律吞掉（解锁按钮在独立控件层，不受影响）
+            if (isVideoLocked) {
+                return@setOnTouchListener true
+            }
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 touchEventCount++
                 if (touchEventCount <= 3 || touchEventCount % 20 == 0) {
@@ -1720,6 +1971,8 @@ class VideoFragment : Fragment() {
             val sameEpisode = slideSeekStartUrl == VideoPlay.videoUrl
             if (pv != null && seekTarget >= 0 && sameEpisode) {
                 pv.currentPlayer.seekTo(seekTarget)
+                // seek 完成后允许灰条回落到目标位置基线（P-12 12.3）
+                secondaryBaselineReset = true
             }
             isSeeking = false
             pv?.showOverlayTip()  // 隐藏预览提示

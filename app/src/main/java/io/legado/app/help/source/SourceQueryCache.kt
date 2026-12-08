@@ -30,6 +30,7 @@ internal class TtlEpochCache<V : Any>(
         private set
 
     fun getOrLoad(key: String, loader: () -> V?): V? {
+        val epochAtMiss: Long
         synchronized(this) {
             val now = clock()
             store[key]?.let { entry ->
@@ -38,10 +39,20 @@ internal class TtlEpochCache<V : Any>(
                 }
             }
             loadCount++
+            epochAtMiss = epoch
         }
         // ⚠ 回库在锁外执行：loader 会查数据库，持锁查询会与写源路径互相阻塞
         val loaded = loader() ?: return null
-        put(key, loaded)
+        synchronized(this) {
+            // 竞态修复（2026-12-04）：loader 执行期间可能发生写源 + invalidate（epoch 已自增）。
+            // 若仍按「写入时刻的 epoch」落库，会把**失效前读到的旧值**盖成新 epoch 的有效条目，
+            // 在 TTL 内继续对外提供旧规则（违背「写完立即读到最新」）。此时直接丢弃本次加载结果。
+            if (epoch != epochAtMiss) return loaded
+            if (store.size >= maxSize && !store.containsKey(key)) {
+                store.entries.firstOrNull()?.let { store.remove(it.key) }
+            }
+            store[key] = Entry(loaded, epoch, clock())
+        }
         return loaded
     }
 

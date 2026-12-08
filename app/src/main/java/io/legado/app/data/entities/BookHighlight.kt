@@ -39,9 +39,29 @@ data class BookHighlight(
     // 与 migration_113_114 的 `DEFAULT ''` 成对声明: Room 运行时 schema 校验会比对 defaultValue
     @ColumnInfo(defaultValue = "")
     var chapterUrl: String = "",
+    /**
+     * R-04：章内**文本锚**（划线原文快照，创建时写入、不随 [bookText] 后续编辑变化）。
+     *
+     * 用途：换源 / 目录重排后 `chapterUrl` 全部失效，退到章节级同名匹配时章内偏移
+     * `chapterPos` 仍可能因排版差异错位；此时按本快照在章节正文中重新定位
+     * （决策见 `model/HighlightTextAnchor`）。老数据该列为空 ⇒ 回退用 [bookText] 作锚。
+     */
+    @ColumnInfo(defaultValue = "")
+    var anchorText: String = "",
     var bookText: String = "",
     var style: String = "",
-    var note: String = ""
+    var note: String = "",
+    /**
+     * W3-4.2（R-NS-01）：划线两端在「源坐标」（替换规则生效前、不含段首缩进）中的偏移。
+     *
+     * [chapterPos]/[chapterPosEnd] 仍是渲染坐标（老数据兼容）；`sourcePos < 0` 表示未知，
+     * 绘制时必须回退渲染坐标。新划线同时写两套；替换规则开关后按源坐标换算，
+     * 避免划线随规则切换漂到别的句子。列默认值 `-1` 与 `migration_117_118` 成对。
+     */
+    @ColumnInfo(defaultValue = "-1")
+    var sourcePos: Int = -1,
+    @ColumnInfo(defaultValue = "-1")
+    var sourcePosEnd: Int = -1
 ) : Parcelable {
 
     @IgnoredOnParcel

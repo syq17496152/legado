@@ -490,15 +490,21 @@ object ImageUrlExtractor {
 
     /**
      * 策略3.7: og:image Meta 标签嗅探
-     * 提取 <meta property="og:image" content="...">
+     *
+     * 属性顺序无关（`property` 在 `content` 前后都要识别）：真实站点两种写法各占相当比例，
+     * 旧实现用「property 必须在 content 之前」的单条正则，反序写法会被整条漏掉 ⇒ 图片列表为空。
+     * `name="og:image"` 是历史/兼容写法，一并接受。
      */
     private fun parseOgImage(body: String, baseUrl: String): List<String> {
-        val metaRegex = Regex(
-            """<meta[^>]+property\s*=\s*["']og:image(?:url)?["'][^>]+content\s*=\s*["']([^"']+)["']""",
+        val metaTagRegex = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val ogAttrRegex = Regex(
+            """(?:property|name)\s*=\s*["']og:image(?::url)?["']""",
             RegexOption.IGNORE_CASE
         )
-        return metaRegex.findAll(body)
-            .map { it.groupValues[1].trim() }
+        val contentRegex = Regex("""content\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        return metaTagRegex.findAll(body)
+            .filter { ogAttrRegex.containsMatchIn(it.value) }
+            .mapNotNull { tag -> contentRegex.find(tag.value)?.groupValues?.get(1)?.trim() }
             .map { NetworkUtils.getAbsoluteURL(baseUrl, it) }
             .filter { it.startsWith("http://") || it.startsWith("https://") }
             .distinct()
@@ -528,8 +534,13 @@ object ImageUrlExtractor {
                     }
             }
             .map { it.trim() }
-            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            // 与 3.5/3.6 同口径：允许站内相对路径（以 / 开头）后再按 baseUrl 解析；
+            // 旧实现在解析前就过滤掉非 http(s)，JS/JSON 里的相对图片路径会被整批丢弃。
+            .filter {
+                it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/")
+            }
             .map { NetworkUtils.getAbsoluteURL(baseUrl, it) }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
             .distinct()
             .toList()
     }
@@ -549,8 +560,12 @@ object ImageUrlExtractor {
                 urlRegex.findAll(varMatch.groupValues[1])
                     .map { it.groupValues[1].trim() }
             }
-            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            // 与 3.5/3.6 同口径：图集常用站内相对路径（/uploads/x.jpg），解析前不得丢弃
+            .filter {
+                it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/")
+            }
             .map { NetworkUtils.getAbsoluteURL(baseUrl, it) }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
             .distinct()
             .toList()
     }
@@ -720,6 +735,13 @@ object ImageUrlExtractor {
     /** 日志脱敏：仅保留书 URL 末尾片段，不输出完整 bookUrl */
     private fun sanitizeBookUrl(bookUrl: String?): String =
         bookUrl?.takeLast(40) ?: "null"
+
+    /**
+     * 测试接缝：只跑 L1 静态解析（9 策略降级链，不含网络/缓存/WebView），供 JVM 单测覆盖。
+     * `ruleImage=null` 时策略 2 不参与，`rssSource` 仅作为 AnalyzeRule 上下文占位。
+     */
+    internal fun parseStaticForTest(body: String, baseUrl: String): List<String> =
+        enhancedParseImageUrls(body, baseUrl, null, RssSource())
 
     // ==================== 常量定义 ====================
 

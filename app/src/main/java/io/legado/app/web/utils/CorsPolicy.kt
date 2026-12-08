@@ -27,7 +27,10 @@ object CorsPolicy {
     const val ALLOW_METHODS = "GET, POST, OPTIONS"
 
     /** 预检声明的允许请求头（**必须含 authorization**，否则带令牌的跨域请求预检失败）。 */
-    const val ALLOW_HEADERS = "content-type, authorization"
+    const val ALLOW_HEADERS = "content-type, authorization, token, x-requested-with"
+
+    /** T1-51：预检结果缓存时长（秒）；避免每个实际请求前都重复预检。 */
+    const val MAX_AGE = "600"
 
     /**
      * 计算应回显的 `Access-Control-Allow-Origin` 值。

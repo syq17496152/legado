@@ -69,7 +69,32 @@ import splitties.init.appCtx
 import splitties.systemservices.notificationManager
 import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.min
+
+/** T1-46：单章正文获取失败时的占位文本（与成功章一起写出，避免整批中断）。 */
+private const val CHAPTER_FAILED_PLACEHOLDER = "\n\n（本章内容获取失败）"
+
+/**
+ * T1-46：本次导出的章节统计（服务内串行导出 ⇒ 文件级单例足够）。
+ * 供 TXT / 标准 EPUB / 自定义范围 EPUB 三条路径统一汇报「成功 N 章 / 失败 M 章」。
+ */
+private object ExportChapterStats {
+    @Volatile
+    var total = 0
+
+    @Volatile
+    var failed = 0
+
+    fun reset() {
+        total = 0
+        failed = 0
+    }
+
+    @Synchronized
+    fun countChapter(failedChapter: Boolean) {
+        total++
+        if (failedChapter) failed++
+    }
+}
 
 /**
  * 导出书籍服务
@@ -99,7 +124,14 @@ class ExportBookService : BaseService() {
     )
 
     private val groupKey = "${appCtx.packageName}.exportBook"
-    private val waitExportBooks = linkedMapOf<String, ExportConfig>()
+    /**
+     * 待导出队列。并发口径：`onStartCommand`（主线程）入队，而 `export()` 协程（IO）在循环里
+     * 迭代取首项并 remove ⇒ 原 `linkedMapOf` 会在「导出进行中又追加任务」时抛
+     * ConcurrentModificationException（协程崩溃、该次导出丢失）。改为同步包装的 LinkedHashMap
+     * 保留入队顺序，且**所有迭代**必须持有同一把锁（`synchronized(waitExportBooks)`）。
+     */
+    private val waitExportBooks: MutableMap<String, ExportConfig> =
+        java.util.Collections.synchronizedMap(LinkedHashMap())
     private var exportJob: Job? = null
 
     /** R8：本次导出是否内嵌当前阅读样式（由 ExportConfig 逐书下发） */
@@ -143,7 +175,9 @@ class ExportBookService : BaseService() {
         super.onDestroy()
         exportProgress.clear()
         exportMsg.clear()
-        waitExportBooks.keys.forEach {
+        // 迭代必须在锁内取快照：入队发生在主线程/协程，直接遍历同步 Map 仍可能 CME
+        val pending = synchronized(waitExportBooks) { waitExportBooks.keys.toList() }
+        pending.forEach {
             postEvent(EventBus.EXPORT_BOOK, it)
         }
     }
@@ -186,7 +220,8 @@ class ExportBookService : BaseService() {
         }
         exportJob = lifecycleScope.launch(IO) {
             while (isActive) {
-                val (bookUrl, exportConfig) = waitExportBooks.entries.firstOrNull() ?: let {
+                val next = synchronized(waitExportBooks) { waitExportBooks.entries.firstOrNull() }
+                val (bookUrl, exportConfig) = next ?: let {
                     notificationContentText = "导出完成"
                     upExportNotification(true)
                     stopSelf()
@@ -204,6 +239,8 @@ class ExportBookService : BaseService() {
                         waitExportBooks.size
                     )
                     upExportNotification()
+                    // T1-46：每本导出前清零统计（Q：串行导出，故文件级单例足够）
+                    ExportChapterStats.reset()
                     if (exportConfig.type == "epub") {
                         // R8：本次导出是否内嵌当前阅读样式（逐书配置，串行导出期间有效）
                         includeReaderStyle = exportConfig.epubIncludeReaderStyle
@@ -218,7 +255,17 @@ class ExportBookService : BaseService() {
                     } else {
                         exportTxt(exportConfig.path, book)
                     }
-                    exportMsg[book.bookUrl] = getString(R.string.export_success)
+                    // T1-46：单章失败不再中断整批 —— 成功章照常写出，这里统一汇报并仅在全失败时标整本失败
+                    exportMsg[book.bookUrl] = when (val outcome =
+                        ExportOutcome.resolve(ExportChapterStats.total, ExportChapterStats.failed)) {
+                        ExportOutcome.Result.Success -> getString(R.string.export_success)
+                        is ExportOutcome.Result.AllFailed ->
+                            throw NoStackTraceException(
+                                "全部章节导出失败（${outcome.failed}/${outcome.total}）"
+                            )
+                        is ExportOutcome.Result.Partial ->
+                            "导出完成：成功 ${outcome.ok} 章，失败 ${outcome.failed} 章"
+                    }
                 } catch (e: Throwable) {
                     ensureActive()
                     exportMsg[bookUrl] = e.localizedMessage ?: "ERROR"
@@ -293,7 +340,7 @@ class ExportBookService : BaseService() {
         append: (text: String, srcList: ArrayList<SrcData>?) -> Unit
     ) = coroutineScope {
         val useReplace = AppConfig.exportUseReplace && book.getUseReplaceRule()
-        val contentProcessor = ContentProcessor.get(book.name, book.origin)
+        val contentProcessor = ContentProcessor.get(book)
         val qy = "${book.name}\n${
             getString(R.string.author_show, book.getRealAuthor())
         }\n${
@@ -317,44 +364,63 @@ class ExportBookService : BaseService() {
         }.collectIndexed { index, result ->
             postEvent(EventBus.EXPORT_BOOK, book.bookUrl)
             exportProgress[book.bookUrl] = index
-            append.invoke(result.first, result.second)
+            // T1-46：统计失败章，供导出结果汇报
+            ExportChapterStats.countChapter(result.failed)
+            append.invoke(result.text, result.resources)
         }
 
     }
+
+    /** T1-46：单章导出结果（failed = 正文获取失败，已用占位文本代替）。 */
+    private data class ExportChapterResult(
+        val text: String,
+        val resources: ArrayList<SrcData>?,
+        val failed: Boolean
+    )
 
     private fun getExportData(
         book: Book,
         chapter: BookChapter,
         contentProcessor: ContentProcessor,
         useReplace: Boolean
-    ): Pair<String, ArrayList<SrcData>?> {
-        val content = BookHelp.getContent(book, chapter)
-        val content1 = contentProcessor
-            .getContent(
-                book,
-                // 不导出vip标识
-                chapter.apply { isVip = false },
-                content ?: if (chapter.isVolume) "" else "null",
-                includeTitle = !AppConfig.exportNoChapterName,
-                useReplace = useReplace,
-                chineseConvert = false,
-                reSegment = false
-            ).toString()
-        if (AppConfig.exportPictureFile) {
-            //txt导出图片文件
-            val srcList = arrayListOf<SrcData>()
-            content?.split("\n")?.forEachIndexed { index, text ->
-                val matcher = AppPattern.imgPattern.matcher(text)
-                while (matcher.find()) {
-                    matcher.group(1)?.let {
-                        val src = NetworkUtils.getAbsoluteURL(chapter.url, it)
-                        srcList.add(SrcData(chapter.title, index, src))
+    ): ExportChapterResult {
+        // T1-46：单章失败只影响该章（原实现抛异常会取消整个 mapAsync flow，后续章节全部不写出）
+        return kotlin.runCatching {
+            val content = BookHelp.getContent(book, chapter)
+            if (content == null && !chapter.isVolume) {
+                throw NoStackTraceException("正文为空")
+            }
+            val content1 = contentProcessor
+                .getContent(
+                    book,
+                    // 不导出vip标识
+                    chapter.apply { isVip = false },
+                    content ?: "",
+                    includeTitle = !AppConfig.exportNoChapterName,
+                    useReplace = useReplace,
+                    chineseConvert = false,
+                    reSegment = false
+                ).toString()
+            val srcList = if (AppConfig.exportPictureFile) {
+                //txt导出图片文件
+                val list = arrayListOf<SrcData>()
+                content?.split("\n")?.forEachIndexed { index, text ->
+                    val matcher = AppPattern.imgPattern.matcher(text)
+                    while (matcher.find()) {
+                        matcher.group(1)?.let {
+                            val src = NetworkUtils.getAbsoluteURL(chapter.url, it)
+                            list.add(SrcData(chapter.title, index, src))
+                        }
                     }
                 }
+                list
+            } else {
+                null
             }
-            return Pair("\n\n$content1", srcList)
-        } else {
-            return Pair("\n\n$content1", null)
+            ExportChapterResult("\n\n$content1", srcList, false)
+        }.getOrElse { e ->
+            AppLog.put("导出章节失败：${book.name}/${chapter.title}\n${e.localizedMessage}", e)
+            ExportChapterResult(CHAPTER_FAILED_PLACEHOLDER, null, true)
         }
     }
 
@@ -546,7 +612,7 @@ class ExportBookService : BaseService() {
     ) = coroutineScope {
         //正文
         val useReplace = AppConfig.exportUseReplace && book.getUseReplaceRule()
-        val contentProcessor = ContentProcessor.get(book.name, book.origin)
+        val contentProcessor = ContentProcessor.get(book)
         val replaceBook = book.toReplaceBook()
         val threads = if (AppConfig.parallelExportBook) {
             AppConst.MAX_THREAD
@@ -562,46 +628,66 @@ class ExportBookService : BaseService() {
                 emit(chapter)
             }
         }.mapAsyncIndexed(threads) { index, chapter ->
-            val content = BookHelp.getContent(book, chapter)
-            if (content == null && !chapter.isVolume) {
-                emptyContentCount.incrementAndGet()
-            }
-            val (contentFix, resources) = fixPic(
-                book,
-                epubChapterContent(content),
-                chapter
-            )
-            // 不导出vip标识
-            chapter.isVip = false
-            val content1 = contentProcessor
-                .getContent(
+            // T1-46：单章失败只丢该章（占位文本），不再让 mapAsync 取消整个 flow
+            kotlin.runCatching {
+                val content = BookHelp.getContent(book, chapter)
+                if (content == null && !chapter.isVolume) {
+                    emptyContentCount.incrementAndGet()
+                    throw NoStackTraceException("正文为空")
+                }
+                val (contentFix, resources) = fixPic(
                     book,
-                    chapter,
-                    contentFix,
-                    includeTitle = false,
-                    useReplace = useReplace,
-                    chineseConvert = false,
-                    reSegment = false
-                ).toString()
-            val title = chapter.run {
+                    epubChapterContent(content),
+                    chapter
+                )
                 // 不导出vip标识
-                isVip = false
-                getDisplayTitle(
-                    contentProcessor.getTitleReplaceRules(),
-                    useReplace = useReplace,
-                    replaceBook = replaceBook
+                chapter.isVip = false
+                val content1 = contentProcessor
+                    .getContent(
+                        book,
+                        chapter,
+                        contentFix,
+                        includeTitle = false,
+                        useReplace = useReplace,
+                        chineseConvert = false,
+                        reSegment = false
+                    ).toString()
+                val title = chapter.run {
+                    // 不导出vip标识
+                    isVip = false
+                    getDisplayTitle(
+                        contentProcessor.getTitleReplaceRules(),
+                        useReplace = useReplace,
+                        replaceBook = replaceBook
+                    )
+                }
+                val chapterResource = ResourceUtil.createChapterResource(
+                    title.replace("\uD83D\uDD12", ""),
+                    content1,
+                    contentModel,
+                    "Text/chapter_${index}.html"
+                )
+                ExportChapter(title, chapterResource, resources, chapter)
+            }.getOrElse { e ->
+                AppLog.put("导出 EPUB 章节失败：${book.name}/${chapter.title}\n${e.localizedMessage}", e)
+                val title = chapter.title.ifBlank { "第${index + 1}章" }
+                ExportChapter(
+                    title,
+                    ResourceUtil.createChapterResource(
+                        title,
+                        CHAPTER_FAILED_PLACEHOLDER,
+                        contentModel,
+                        "Text/chapter_${index}.html"
+                    ),
+                    arrayListOf(),
+                    chapter,
+                    failed = true
                 )
             }
-            val chapterResource = ResourceUtil.createChapterResource(
-                title.replace("\uD83D\uDD12", ""),
-                content1,
-                contentModel,
-                "Text/chapter_${index}.html"
-            )
-            ExportChapter(title, chapterResource, resources, chapter)
         }.collectIndexed { index, exportChapter ->
             postEvent(EventBus.EXPORT_BOOK, book.bookUrl)
             exportProgress[book.bookUrl] = index
+            ExportChapterStats.countChapter(exportChapter.failed)
             val (title, chapterResource, resources, chapter) = exportChapter
             epubBook.resources.addAll(resources)
             if (chapter.isVolume) {
@@ -623,7 +709,9 @@ class ExportBookService : BaseService() {
         val title: String,
         val chapterResource: Resource,
         val resources: ArrayList<Resource>,
-        val chapter: BookChapter
+        val chapter: BookChapter,
+        /** T1-46：该章正文获取/加工失败（已用占位文本代替）。 */
+        val failed: Boolean = false
     )
 
     private fun fixPic(
@@ -679,7 +767,7 @@ class ExportBookService : BaseService() {
      */
     inner class CustomExporter(scopeStr: String, private val size: Int) {
 
-        private var scope = parseScope(scopeStr)
+        private var scope = parseExportScope(scopeStr)
 
         /**
          * 导出Epub
@@ -696,6 +784,9 @@ class ExportBookService : BaseService() {
             val currentTimeMillis = System.currentTimeMillis()
             val count = appDb.bookChapterDao.getChapterCount(book.bookUrl)
             scope = scope.filter { it < count }.toHashSet()
+            // 范围全非法或书籍当前无章节 ⇒ epubCountForExport(0, size)=0，
+            // createEpubs 的 1..0 循环不执行、epubList 为空，原实现静默结束并上报成功。
+            requireExportScopeNonEmpty(scope)
 
             val fileDoc = FileDoc.fromDir(path)
 
@@ -745,7 +836,7 @@ class ExportBookService : BaseService() {
         ) {
             //正文
             val useReplace = AppConfig.exportUseReplace && book.getUseReplaceRule()
-            val contentProcessor = ContentProcessor.get(book.name, book.origin)
+            val contentProcessor = ContentProcessor.get(book)
             val replaceBook = book.toReplaceBook()
             var chapterList: MutableList<BookChapter> = ArrayList()
             appDb.bookChapterDao.getChapterList(book.bookUrl).forEachIndexed { index, chapter ->
@@ -760,49 +851,72 @@ class ExportBookService : BaseService() {
             if (chapterList.isEmpty()) {
                 throw RuntimeException("书籍<${book.name}>(${epubBookIndex + 1})未找到章节信息")
             }
-            chapterList = chapterList.subList(
-                epubBookIndex * size,
-                min(scope.size, (epubBookIndex + 1) * size)
-            )
+            // 以**实际已收集章节数**为切片上界：用户范围含非法项、或导出期间目录被刷新导致
+            // 章节数变少时，直接按 scope.size 切片会让后续 subList 越界崩溃。
+            val range = exportSlice(chapterList.size, epubBookIndex, size)
+            if (range.isEmpty()) {
+                throw RuntimeException("书籍<${book.name}>(${epubBookIndex + 1})导出范围超出实际章节数")
+            }
+            chapterList = chapterList.subList(range.first, range.last + 1)
             chapterList.forEachIndexed { index, chapter ->
                 currentCoroutineContext().ensureActive()
                 updateProgress(chapterList, index)
-                BookHelp.getContent(book, chapter).let { content ->
-                    val (contentFix, resources) = fixPic(
-                        book,
-                        content ?: if (chapter.isVolume) "" else "null",
-                        chapter
-                    )
-                    epubBook.resources.addAll(resources)
-                    val content1 = contentProcessor
-                        .getContent(
+                // T1-46：单章失败只写占位段，继续导出其余章
+                val result = kotlin.runCatching {
+                    BookHelp.getContent(book, chapter).let { content ->
+                        val (contentFix, resources) = fixPic(
                             book,
-                            chapter,
-                            contentFix,
-                            includeTitle = false,
-                            useReplace = useReplace,
-                            chineseConvert = false,
-                            reSegment = false
-                        ).toString()
-                    val title = chapter.run {
-                        // 不导出vip标识
-                        isVip = false
-                        getDisplayTitle(
-                            contentProcessor.getTitleReplaceRules(),
-                            useReplace = useReplace,
-                            replaceBook = replaceBook
+                            content ?: if (chapter.isVolume) "" else "null",
+                            chapter
+                        )
+                        epubBook.resources.addAll(resources)
+                        val content1 = contentProcessor
+                            .getContent(
+                                book,
+                                chapter,
+                                contentFix,
+                                includeTitle = false,
+                                useReplace = useReplace,
+                                chineseConvert = false,
+                                reSegment = false
+                            ).toString()
+                        val title = chapter.run {
+                            // 不导出vip标识
+                            isVip = false
+                            getDisplayTitle(
+                                contentProcessor.getTitleReplaceRules(),
+                                useReplace = useReplace,
+                                replaceBook = replaceBook
+                            )
+                        }
+                        epubBook.addSection(
+                            title,
+                            ResourceUtil.createChapterResource(
+                                title.replace("\uD83D\uDD12", ""),
+                                content1,
+                                contentModel,
+                                "Text/chapter_${index}.html"
+                            )
                         )
                     }
+                }
+                if (result.isFailure) {
+                    val e = result.exceptionOrNull()
+                    AppLog.put(
+                        "导出 EPUB 章节失败：${book.name}/${chapter.title}\n${e?.localizedMessage}", e
+                    )
+                    val title = chapter.title.ifBlank { "第${index + 1}章" }
                     epubBook.addSection(
                         title,
                         ResourceUtil.createChapterResource(
-                            title.replace("\uD83D\uDD12", ""),
-                            content1,
+                            title,
+                            CHAPTER_FAILED_PLACEHOLDER,
                             contentModel,
                             "Text/chapter_${index}.html"
                         )
                     )
                 }
+                ExportChapterStats.countChapter(result.isFailure)
             }
         }
 
@@ -819,7 +933,7 @@ class ExportBookService : BaseService() {
             book: Book,
             fileDoc: FileDoc
         ): Pair<String, List<Pair<String, EpubBook>>> {
-            val paresNumOfEpub = paresNumOfEpub(scope.size, size)
+            val paresNumOfEpub = epubCountForExport(scope.size, size)
             val result: MutableList<Pair<String, EpubBook>> = ArrayList(paresNumOfEpub)
             var contentModel = ""
             for (i in 1..paresNumOfEpub) {
@@ -866,51 +980,80 @@ class ExportBookService : BaseService() {
                 AppWebDav.exportWebDav(bookDoc.uri, filename)
             }
         }
+    }
+}
 
-        /**
-         * 解析 分割epub后的数量
-         *
-         * @param total 章节总数
-         * @param size 每个epub文件包含多少章节
-         */
-        private fun paresNumOfEpub(total: Int, size: Int): Int {
-            val i = total % size
-            var result = total / size
-            if (i > 0) {
-                result++
-            }
-            return result
+/**
+ * 解析自定义导出范围（`1,3-5` 这类 **1 基**表达式），返回 0 基下标集合。
+ *
+ * 健壮性要求（原实现直接 `toInt()`）：用户输入含空段（`1,,3`）、非数字（`abc`）、
+ * 全角字符或章节号 0/负数时抛 NumberFormatException / 混入 -1 下标 ⇒ 整个导出任务崩溃。
+ * 现改为「非法段忽略」，且**只接受 ≥1** 的章节号（0 与负数不可能指向真实章节，
+ * 混入后会让「收集到的章节数 < scope.size」，后续按 scope.size 切片时 subList 越界）。
+ */
+internal fun parseExportScope(scope: String): Set<Int> {
+    val result = linkedSetOf<Int>()
+    for (raw in scope.split(",")) {
+        val token = raw.trim()
+        if (token.isEmpty()) continue
+        val v = token.split("-")
+        if (v.size != 2) {
+            token.toIntOrNull()?.let { if (it >= 1) result.add(it - 1) }
+            continue
         }
-
-        /**
-         * 解析范围字符串
-         *
-         * @param scope 范围字符串
-         * @return 范围
-         *
-         * @since 2023/5/22
-         * @author Discut
-         */
-        private fun parseScope(scope: String): Set<Int> {
-            val split = scope.split(",")
-
-            val result = linkedSetOf<Int>()
-            for (s in split) {
-                val v = s.split("-")
-                if (v.size != 2) {
-                    result.add(s.toInt() - 1)
-                    continue
-                }
-                val left = v[0].toInt()
-                val right = v[1].toInt()
-                if (left > right) {
-                    AppLog.put("Error expression : $s; left > right")
-                    continue
-                }
-                for (i in left..right)
-                    result.add(i - 1)
-            }
-            return result
+        val left = v[0].trim().toIntOrNull()
+        val right = v[1].trim().toIntOrNull()
+        if (left == null || right == null) {
+            AppLog.put("Error expression : $raw; 非数字范围")
+            continue
         }
+        if (left > right) {
+            AppLog.put("Error expression : $raw; left > right")
+            continue
+        }
+        for (i in left..right) if (i >= 1) result.add(i - 1)
+    }
+    return result
+}
+
+/**
+ * 分割导出时单个 EPUB 的章节切片（半开区间 `[first, last+1)`；无章节时返回 [IntRange.EMPTY]）。
+ *
+ * 上界取**实际已收集章节数**而不是用户范围条数：范围含非法项或导出期间目录被刷新时，
+ * 用 `scope.size` 做上界会让 `subList` 越界（崩溃而非可读报错）。
+ */
+internal fun exportSlice(chapterCount: Int, epubIndex: Int, size: Int): IntRange {
+    if (chapterCount <= 0 || size <= 0 || epubIndex < 0) return IntRange.EMPTY
+    val start = (epubIndex.toLong() * size).coerceAtMost(chapterCount.toLong()).toInt()
+    val end = ((epubIndex + 1).toLong() * size).coerceAtMost(chapterCount.toLong()).toInt()
+    return if (start >= end) IntRange.EMPTY else start until end
+}
+
+/**
+ * 分割导出应生成的文件数。
+ *
+ * `size` 来自用户输入（`CacheActivity` 用 `toIntOrNull() ?: 1`，可得到 0 或负数）：
+ * 原实现 `total % size` 在 size=0 时**除零崩溃**，size<0 时得出负数 ⇒ 创建循环一个文件都不执行，
+ * 表现为「导出成功但没有任何文件」。现把非法分割数收敛为单文件。
+ */
+internal fun epubCountForExport(total: Int, size: Int): Int {
+    if (total <= 0) return 0
+    // 非法分割数（0/负数）按「一个文件装全部章节」处理，既避免除零也不静默产出 0 个文件
+    if (size <= 0) return 1
+    // Long 运算防止 total + size - 1 在 size 接近 Int.MAX_VALUE 时溢出成负数
+    return ((total.toLong() + size - 1) / size).toInt()
+}
+
+/**
+ * 自定义导出范围必须有可导出章节（纯函数，便于 JVM 单测）。
+ *
+ * 用户输入全为非法项（`abc` / `0` / `3-1`）或书籍当前无章节时，过滤后 scope 为空 ⇒
+ * [epubCountForExport] 返回 0 ⇒ `createEpubs` 的 `1..0` 循环不执行、epubList 为空，
+ * 导出流程静默结束并上报成功，用户拿不到任何文件且没有任何提示。
+ * 在此提前给出可读错误，让调用方按「导出失败」反馈。
+ */
+internal fun requireExportScopeNonEmpty(scope: Set<Int>) {
+    if (scope.isEmpty()) {
+        throw NoStackTraceException("导出范围为空（书籍无章节或范围全部无效），未生成文件")
     }
 }

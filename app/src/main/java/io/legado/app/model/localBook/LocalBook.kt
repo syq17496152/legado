@@ -26,9 +26,11 @@ import io.legado.app.help.book.getArchiveUri
 import io.legado.app.help.book.getLocalUri
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.isArchive
+import io.legado.app.help.book.isCbz
 import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isMarkdown
 import io.legado.app.help.book.isMobi
+import io.legado.app.help.importer.ImportConverter
 import io.legado.app.help.book.isPdf
 import io.legado.app.help.book.isUmd
 import io.legado.app.help.book.removeLocalUriCache
@@ -38,6 +40,7 @@ import io.legado.app.help.storage.StorageAccess
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.model.analyzeRule.AnalyzeUrl
+import io.legado.app.model.localBook.epubcore.facade.EpubCoreProvider
 import io.legado.app.utils.ArchiveUtils
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.FileUtils
@@ -121,9 +124,29 @@ object LocalBook {
 
     @Throws(TocEmptyException::class)
     fun getChapterList(book: Book): ArrayList<BookChapter> {
+        // N-01：CBZ 漫画整本一章
+        if (book.isCbz) {
+            val chapter = cbzChapter(book)
+            book.totalChapterNum = 1
+            book.latestChapterTitle = chapter.title
+            book.durChapterTitle = chapter.title
+            book.latestChapterTime = System.currentTimeMillis()
+            return arrayListOf(chapter)
+        }
         val chapters = when {
             book.isEpub -> {
-                EpubFile.getChapterList(book)
+                // 目录必须与分页引擎同源：核心引擎模式下 DB 目录若来自旧引擎（epublib），
+                // 两套解析对封面/nav/卷标题/重复 href 处理不同，索引会与核心自建章节错位（错章/越界）。
+                // 核心解析失败时回退旧引擎，保证仍能打开书籍。
+                val coreChapters = if (AppConfig.useExperimentalEpubCore) {
+                    kotlin.runCatching { EpubCoreProvider.getChapterList(book) }
+                        .onFailure { AppLog.put("EPUB core 目录解析失败，回退旧引擎", it) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                coreChapters ?: EpubFile.getChapterList(book)
             }
 
             book.isMarkdown -> {
@@ -177,6 +200,12 @@ object LocalBook {
     }
 
     fun getContent(book: Book, chapter: BookChapter): String? {
+        // N-01：CBZ 漫画正文为 `<img>` 列表；优先读缓存，缺失（缓存被清）时按图片目录重建
+        if (book.isCbz) {
+            val cached = File(BookHelp.getCacheDir(book), chapter.getFileName())
+            if (cached.exists()) return cached.readText().ifEmpty { null }
+            return rebuildCbzContent(book, chapter)
+        }
         var content = try {
             when {
                 book.isEpub -> {
@@ -250,12 +279,18 @@ object LocalBook {
      * 导入本地文件
      */
     fun importFile(uri: Uri): Book {
+        // R-MOZ-03：html/htm/md 等非原生格式先转成最小 EPUB，再走既有链路（其余格式原样返回）
+        val effectiveUri = ImportConverter.maybeConvert(uri)
         val bookUrl: String
         //updateTime变量不要修改,否则会导致读取不到缓存
-        val (fileName, _, _, updateTime, _) = FileDoc.fromUri(uri, false).apply {
+        val (fileName, _, _, updateTime, _) = FileDoc.fromUri(effectiveUri, false).apply {
             if (size == 0L) throw EmptyFileException("Unexpected empty File")
 
             bookUrl = toString()
+        }
+        // N-01：CBZ 本地漫画走隔离导入分支，不进入 TXT/EPUB 既有分发
+        if (fileName.endsWith(".cbz", true)) {
+            return importCbzBook(effectiveUri, bookUrl, fileName, updateTime)
         }
         var book = runBlocking(IO) { appDb.bookDao.getBook(bookUrl) }
         if (book == null) {
@@ -290,6 +325,81 @@ object LocalBook {
             book.isPdf -> PdfFile.upBookInfo(book)
             book.isMobi -> MobiFile.upBookInfo(book)
         }
+    }
+
+    /** N-01：导入 `.cbz` 本地漫画为图片书（整本一章），复用 [CbzArchive] 安全解压。 */
+    private fun importCbzBook(uri: Uri, bookUrl: String, fileName: String, updateTime: Long): Book {
+        val nameAuthor = analyzeNameAuthor(fileName)
+        var book = runBlocking(IO) { appDb.bookDao.getBook(bookUrl) }
+        if (book == null) {
+            book = Book(
+                type = BookType.image or BookType.local,
+                bookUrl = bookUrl,
+                name = nameAuthor.first,
+                author = nameAuthor.second,
+                originName = fileName,
+                latestChapterTime = updateTime,
+                order = runBlocking(IO) { appDb.bookDao.minOrder - 1 },
+            )
+            runBlocking(IO) { appDb.bookDao.insert(book) }
+        } else {
+            // 更新：清旧目录与章，重新解压
+            runBlocking(IO) { appDb.bookChapterDao.delByBook(bookUrl) }
+            book.type = BookType.image or BookType.local
+            book.originName = fileName
+            book.latestChapterTime = updateTime
+        }
+        val pages = extractCbzPages(uri, book)
+        val chapter = cbzChapter(book)
+        val contentFile = File(BookHelp.getCacheDir(book), chapter.getFileName())
+        contentFile.parentFile?.mkdirs()
+        contentFile.writeText(CbzArchive.buildImageContent(pages))
+        book.totalChapterNum = 1
+        book.latestChapterTitle = chapter.title
+        book.durChapterTitle = chapter.title
+        book.durChapterIndex = 0
+        runBlocking(IO) {
+            appDb.bookDao.update(book)
+            appDb.bookChapterDao.insert(chapter)
+        }
+        return book
+    }
+
+    /** 把 URI 内容物化到临时文件后交由 [CbzArchive] 解压（兼容 SAF content://）。 */
+    private fun extractCbzPages(uri: Uri, book: Book): List<File> {
+        val tmp = File.createTempFile("cbz_", ".cbz", appCtx.cacheDir)
+        try {
+            appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            } ?: throw NoStackTraceException("无法读取 CBZ 文件")
+            val pagesDir = File(BookHelp.getCacheDir(book), "cbz")
+            return CbzArchive.extractImages(tmp, pagesDir)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun cbzChapter(book: Book): BookChapter = BookChapter(
+        url = "cbz:${book.bookUrl}",
+        title = book.name.ifBlank { "本地漫画" },
+        index = 0,
+        bookUrl = book.bookUrl,
+        baseUrl = book.bookUrl,
+    )
+
+    /** 缓存被清后按已解压图片目录重建章节正文。 */
+    private fun rebuildCbzContent(book: Book, chapter: BookChapter): String? {
+        val pagesDir = File(BookHelp.getCacheDir(book), "cbz")
+        val pages = pagesDir.listFiles()
+            ?.filter { it.isFile && CbzArchive.isImageEntry(it.name) }
+            ?.sortedWith { a, b -> CbzArchive.naturalCompare(a.name, b.name) }
+            ?: return null
+        if (pages.isEmpty()) return null
+        val content = CbzArchive.buildImageContent(pages)
+        val cached = File(BookHelp.getCacheDir(book), chapter.getFileName())
+        cached.parentFile?.mkdirs()
+        cached.writeText(content)
+        return content
     }
 
     /* 导入压缩包内的书籍 */
@@ -447,6 +557,8 @@ object LocalBook {
         inputStream: InputStream,
         fileName: String
     ): Uri {
+        // 路径穿越防护：Web/MCP 传入的 fileName 会被直接拼进保存目录，必须先只留 basename
+        val safeFileName = sanitizeFileName(fileName)
         // 按「显式保存目录 → 已授权目录 → 全盘权限公共目录 → 私有目录」解析可写位置。
         // 只剩私有目录时仍抛 NoBooksDirException：私有目录用户不可见，静默写入等于丢书，
         // 必须让 UI 引导用户设置公共目录（原实现同样抛此异常，语义保持一致）。
@@ -457,9 +569,9 @@ object LocalBook {
                 val treeUri = target.value.toUri()
                 val treeDoc = DocumentFile.fromTreeUri(appCtx, treeUri)
                     ?: throw SecurityException("请重新设置书籍保存位置\nPermission Denial")
-                var doc = treeDoc.findFile(fileName)
+                var doc = treeDoc.findFile(safeFileName)
                 if (doc == null) {
-                    doc = treeDoc.createFile(FileUtils.getMimeType(fileName), fileName)
+                    doc = treeDoc.createFile(FileUtils.getMimeType(safeFileName), safeFileName)
                         ?: throw SecurityException("请重新设置书籍保存位置\nPermission Denial")
                 }
                 appCtx.contentResolver.openOutputStream(doc.uri)!!.use { oStream ->
@@ -472,9 +584,21 @@ object LocalBook {
                     if (!dir.exists() && !dir.mkdirs()) {
                         throw SecurityException("请重新设置书籍保存位置\nPermission Denial")
                     }
-                    val file = dir.getFile(fileName)
-                    FileOutputStream(file).use { oStream ->
-                        it.copyTo(oStream)
+                    val file = dir.getFile(safeFileName)
+                    // 原子写：先写同目录 .part 再 rename 替换，避免写盘中途失败把既有书籍文件截断（原书不可恢复）。
+                    // rename 失败（极少数跨卷/占用）才退化为复制覆盖；此时旧文件仍完整存在于 .part 之前。
+                    val tmp = File(dir, "$safeFileName.part")
+                    try {
+                        FileOutputStream(tmp).use { oStream ->
+                            it.copyTo(oStream)
+                        }
+                        if (!tmp.renameTo(file)) {
+                            tmp.copyTo(file, overwrite = true)
+                            tmp.delete()
+                        }
+                    } catch (e: Throwable) {
+                        tmp.delete()
+                        throw e
                     }
                     Uri.fromFile(file)
                 } catch (e: FileNotFoundException) {
@@ -490,6 +614,20 @@ object LocalBook {
         fileName: String
     ): Boolean {
         return runBlocking(IO) { appDb.bookDao.hasFile(fileName) }
+    }
+
+    /**
+     * 文件名净化（路径穿越防护）。
+     *
+     * Web/MCP 的 `fileName` 参数会直接拼进书籍保存目录（`dir.getFile(fileName)`），
+     * 未净化时 `../../x` 可写出到书籍目录之外。这里只保留 basename 并剥离控制字符；
+     * 空/`.`/`..` 退化为 `unnamed`（保留后缀由调用方传入的名字决定）。
+     */
+    internal fun sanitizeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+            .filter { it.code >= 0x20 }
+            .trim()
+        return if (base.isEmpty() || base == "." || base == "..") "unnamed" else base
     }
 
     //文件类书源 合并在线书籍信息 在线 > 本地

@@ -25,6 +25,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.ChapterSemanticProbe
 import io.legado.app.help.book.ParagraphRuleProcessor
 import io.legado.app.help.book.getBookSource
 import io.legado.app.help.book.isEpub
@@ -259,6 +260,8 @@ class TextChapterLayout(
         bookContent: BookContent,
     ) {
         val contents = bookContent.textList
+        // W3-4.1：语义契约探针（默认零开销，仅 recordLog 开启时构建；只日志、失败不影响排版）
+        ChapterSemanticProbe.probeIfEnabled(displayTitle, contents)
         val imageStyle = book.getImageStyle()
         val isSingleImageStyle = imageStyle.equals(Book.imgStyleSingle, true)
 
@@ -940,11 +943,56 @@ class TextChapterLayout(
         }
 
         val body = Jsoup.parseBodyFragment(htmlContent).body()
+        normalizeBubbleAnchors(body)
         prepareEpubPageBackground(body, book)
         body.childNodes().forEach { node ->
             renderNode(node)
         }
         flushHtmlBuffer()
+    }
+
+    /**
+     * 段评锚点 `<img src="bubble://paragraph…">` 的内联兜底。
+     *
+     * 为什么必须在这里做：`setTypeHtml` 的 `img` 分支会把任何图片 `flushHtmlBuffer()` +
+     * `setTypeHtmlImage` ⇒ `setTypeImage` 排成**独立图片行并居中**（用户反馈「气泡单独换行居中」）；
+     * 而 `setTypeHtmlText` 走 `HtmlCompat.parseAsHtml` 且**未传 ImageGetter**，`<img>` 也不会内联。
+     *
+     * 因此渲染前先把段评锚点 `<img>` 改写为内联文本锚点 `<a href="bubble://…">[N]</a>`：
+     * - 若它前一个有元素兄弟是块级节点（`<p>` 等），把锚点回填到该块末尾 ⇒ 紧跟段落文字；
+     * - 否则就地替换（仍位于原内联位置，不会成为独占图片行）。
+     *
+     * 兼容三种输入：书源已输出 `<a>`（无 `bubble://` img，不进入此逻辑）、
+     * 旧缓存 HTML 的段外 `<img>`、以及历史内联 `<img>`。
+     */
+    private fun normalizeBubbleAnchors(body: Element) {
+        val bubbleImgs = body.select("img")
+            .filter { ParagraphBubbleRenderer.isBubbleSrc(it.attr("src").trim()) }
+        for (img in bubbleImgs) {
+            val anchor = bubbleAnchorElement(img.attr("src").trim())
+            val prev = img.previousElementSibling()
+            if (prev != null && prev.isHtmlBlock()) {
+                prev.appendChild(anchor)
+                img.remove()
+            } else {
+                img.replaceWith(anchor)
+            }
+        }
+    }
+
+    /** 由锚点 src 构造内联 `<a>`；`text()` 自带转义，`href` 原样保留供 `URLSpan` 解析。 */
+    private fun bubbleAnchorElement(src: String): Element {
+        return Element(org.jsoup.parser.Tag.valueOf("a"), "").apply {
+            attr("href", src)
+            text("[${bubbleAnchorLabel(src)}]")
+        }
+    }
+
+    /** 从 `displayText` 参数取气泡显示文本；解析失败退回「评」，保证锚点始终可见可点。 */
+    private fun bubbleAnchorLabel(src: String): String {
+        val raw = Regex("[?&]displayText=([^&]*)").find(src)?.groupValues?.getOrNull(1).orEmpty()
+        val decoded = runCatching { Uri.decode(raw) }.getOrDefault(raw).trim()
+        return decoded.ifBlank { "评" }
     }
 
     private suspend fun prepareEpubPageBackground(body: Element, book: Book) {
@@ -1685,10 +1733,17 @@ class TextChapterLayout(
                                 if (!ParagraphBubbleRenderer.isBubbleSrc(imageInfo.renderSrc)) {
                                     ImageProvider.cacheImage(book, imageInfo.renderSrc, ReadBook.bookSource)
                                 }
+                                // 图片占位字符（U+FFFC）在 StaticLayout 的 advance 可能为 0
+                                // （ImageSpan 的 drawable 未加载 intrinsic）⇒ 热区退化成一个点，
+                                // 段评气泡永远点不中（用户反馈「打开段评没反应」）。
+                                // 用实际图片宽度兜底，保证热区至少覆盖气泡本体。
+                                val imgStart = lineAbsStartX + charX
+                                val imgEnd = (lineAbsStartX + charRight)
+                                    .coerceAtLeast(imgStart + imgSize.width)
                                 columns.add(
                                     ImageColumn(
-                                        start = lineAbsStartX + charX,
-                                        end = lineAbsStartX + charRight,
+                                        start = imgStart,
+                                        end = imgEnd,
                                         src = imageInfo.renderSrc,
                                         click = click
                                     )

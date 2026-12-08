@@ -20,7 +20,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,8 +36,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
+import io.legado.app.help.config.AppConfig
+import io.legado.app.help.exoplayer.sr.SrCapabilityDetector
+import io.legado.app.help.exoplayer.sr.SrFallbackReason
+import io.legado.app.help.exoplayer.sr.SrSessionRegistry
+import io.legado.app.help.exoplayer.sr.SrTier
 import io.legado.app.model.VideoPlay
 import io.legado.app.ui.widget.compose.rememberAppDialogStyle
+import io.legado.app.ui.theme.UiStyleSpacing
+import io.legado.app.ui.theme.UiStyleStore
 import io.legado.app.ui.widget.components.SettingsCard
 import io.legado.app.ui.widget.components.SettingsClickRow
 import io.legado.app.ui.widget.components.SettingsToggleRow
@@ -87,13 +98,19 @@ fun VideoSettingsPanelContent(
     showDragHandle: Boolean = true,
     host: PanelHost = PanelHost.PLAYER_PAGE,
     onLayoutModeSelected: (Int) -> Unit = {},
+    /** video-super-resolution B-04：关闭超分后由播放页重建实例；全局页为空实现。 */
+    onSrRebuild: () -> Unit = {},
     expand: Boolean = false,
 ) {
     // 播放设置开关状态（初值读自 VideoPlay，变更即写回）
     var autoPlay by remember { mutableStateOf(VideoPlay.autoPlay) }
     var startFull by remember { mutableStateOf(VideoPlay.startFull) }
     var fullBottomProgress by remember { mutableStateOf(VideoPlay.fullBottomProgressBar) }
+    // P-12 12.5：是否显示缓冲灰条（默认 true = 改造前行为）
+    var showBufferProgress by remember { mutableStateOf(VideoPlay.videoShowBufferProgress) }
     var muteOnStart by remember { mutableStateOf(VideoPlay.muteOnStart) }
+    // P1（2026-11-25）：CENC 有 kid 时的通路偏好（默认 false = 下载解密）
+    var cencDrmPreferred by remember { mutableStateOf(AppConfig.cencDrmPreferred) }
     // add-dlna-cast：投屏设置（初值读自 VideoPlay，变更即写回）
     var dlnaCastEnabled by remember { mutableStateOf(VideoPlay.dlnaCastEnabled) }
     var dlnaForceProxy by remember { mutableStateOf(VideoPlay.dlnaForceProxy) }
@@ -104,6 +121,8 @@ fun VideoSettingsPanelContent(
     var prefetchOnMobile by remember { mutableStateOf(VideoPlay.prefetchOnMobile) }
     // AD-49：播完立即续播（0=立即；关闭则先提示 3 秒可取消）
     var advanceInstant by remember { mutableStateOf(VideoPlay.advanceCountdownSec <= 0) }
+    // P-05（8F.4.7）：自动播放下一集总开关（默认开 = 原行为）
+    var autoAdvanceEnabled by remember { mutableStateOf(VideoPlay.autoAdvanceEnabled) }
     var playerType by remember { mutableStateOf(VideoPlay.playerType) }
     var seekSensitivity by remember { mutableStateOf(VideoPlay.seekSensitivity) }
     // video-player-image-enhance A2.2: 画质增强状态（初值读自 VideoPlay，变更即写回+实时预览）
@@ -116,6 +135,12 @@ fun VideoSettingsPanelContent(
     // video-player-image-enhance B 批：锐化/降噪档位（0 关 / 1 轻 / 2 中 / 3 强）
     var enhanceSharpenLevel by remember { mutableStateOf(VideoPlay.enhanceSharpenLevel) }
     var enhanceDenoiseLevel by remember { mutableStateOf(VideoPlay.enhanceDenoiseLevel) }
+    // video-super-resolution P1：超分状态（初值读自 VideoPlay，变更即写回+重新决策）
+    var srEnabled by remember { mutableStateOf(VideoPlay.videoSrEnabled) }
+    var srMode by remember { mutableStateOf(VideoPlay.videoSrMode) }
+    var srTarget by remember { mutableStateOf(VideoPlay.videoSrTarget) }
+    var srEngine by remember { mutableStateOf(VideoPlay.videoSrEngine) }
+    var showSrRisk by remember { mutableStateOf(false) }
     var firstFramePreload by remember { mutableStateOf(VideoPlay.playerFirstFramePreload) }
     var bufferStrategy by remember { mutableStateOf(VideoPlay.playerBufferStrategy) }
     var historyEnabled by remember { mutableStateOf(VideoPlay.playerHistoryEnabled) }
@@ -129,6 +154,8 @@ fun VideoSettingsPanelContent(
     val style = rememberAppDialogStyle()
     // 样式统一：divider 与卡片标题取色走 setting palette（对齐 PreciseManageScreen 样板）
     val palette = rememberAppSettingPalette()
+    // CT-F-02：页面级留白走风格档位（Classic 与改前逐像素一致）
+    val uiStyle = remember { UiStyleStore.read() }
 
     Column(
         modifier = if (expand) {
@@ -136,13 +163,13 @@ fun VideoSettingsPanelContent(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 16.dp)
+                .padding(bottom = UiStyleSpacing.page(uiStyle))
         } else {
             Modifier
                 .fillMaxWidth()
                 .heightIn(max = 540.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 16.dp)
+                .padding(bottom = UiStyleSpacing.page(uiStyle))
         }
     ) {
         // 拖拽手柄（BottomSheet 专属，Dialog 壳隐藏）
@@ -209,7 +236,7 @@ fun VideoSettingsPanelContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = UiStyleSpacing.page(uiStyle), vertical = UiStyleSpacing.entry(uiStyle)),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -338,6 +365,18 @@ fun VideoSettingsPanelContent(
                 }
             )
             RowDivider(palette.divider)
+            // P-12 12.5：缓冲灰条显示开关（关闭后隐藏底部条并清零灰条，主进度仍可拖动；实时生效）
+            SettingsToggleRow(
+                icon = null,
+                title = stringResource(R.string.video_show_buffer_progress),
+                subtitle = stringResource(R.string.video_show_buffer_progress_summary),
+                checked = showBufferProgress,
+                onCheckedChange = {
+                    showBufferProgress = it
+                    VideoPlay.videoShowBufferProgress = it
+                }
+            )
+            RowDivider(palette.divider)
             SettingsToggleRow(
                 icon = null,
                 title = stringResource(R.string.mute_on_start),
@@ -345,6 +384,19 @@ fun VideoSettingsPanelContent(
                 onCheckedChange = {
                     muteOnStart = it
                     VideoPlay.muteOnStart = it
+                }
+            )
+            RowDivider(palette.divider)
+            // P1（2026-11-25 真机）：CENC 通路偏好。真机 DRM 会话构建失败会导致「播放失败」，
+            // 默认走下载解密；此开关只给确认本机 DRM 正常的用户使用，下次起播生效。
+            SettingsToggleRow(
+                icon = null,
+                title = stringResource(R.string.video_cenc_drm_preferred),
+                subtitle = stringResource(R.string.video_cenc_drm_preferred_summary),
+                checked = cencDrmPreferred,
+                onCheckedChange = {
+                    cencDrmPreferred = it
+                    AppConfig.cencDrmPreferred = it
                 }
             )
             RowDivider(palette.divider)
@@ -392,17 +444,31 @@ fun VideoSettingsPanelContent(
                 }
             )
             RowDivider(palette.divider)
-            // AD-49：播完立即续播（默认关=3 秒可取消提示）
+            // P-05（8F.4.7）：自动播放下一集总开关（默认开；关闭后播完即停）
             SettingsToggleRow(
                 icon = null,
-                title = stringResource(R.string.video_advance_instant),
-                subtitle = stringResource(R.string.video_advance_instant_summary),
-                checked = advanceInstant,
+                title = stringResource(R.string.video_auto_advance),
+                subtitle = stringResource(R.string.video_auto_advance_summary),
+                checked = autoAdvanceEnabled,
                 onCheckedChange = {
-                    advanceInstant = it
-                    VideoPlay.advanceCountdownSec = if (it) 0 else 3
+                    autoAdvanceEnabled = it
+                    VideoPlay.autoAdvanceEnabled = it
                 }
             )
+            if (autoAdvanceEnabled) {
+                RowDivider(palette.divider)
+                // AD-49：播完立即续播（默认关=3 秒可取消提示）
+                SettingsToggleRow(
+                    icon = null,
+                    title = stringResource(R.string.video_advance_instant),
+                    subtitle = stringResource(R.string.video_advance_instant_summary),
+                    checked = advanceInstant,
+                    onCheckedChange = {
+                        advanceInstant = it
+                        VideoPlay.advanceCountdownSec = if (it) 0 else 3
+                    }
+                )
+            }
             RowDivider(palette.divider)
             SettingsClickRow(
                 icon = null,
@@ -527,6 +593,168 @@ fun VideoSettingsPanelContent(
                     value = denoiseLabel(enhanceDenoiseLevel),
                     onClick = { selection = PanelSelection.EnhanceDenoise }
                 )
+            }
+        }
+
+        // ====== 视频超分（video-super-resolution P1，实验） ======
+        val srContext = androidx.compose.ui.platform.LocalContext.current
+        val srState by SrSessionRegistry.state.collectAsState()
+        val srShowNew = remember { !VideoPlay.videoSrBadgeSeen }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            if (!VideoPlay.videoSrBadgeSeen) VideoPlay.videoSrBadgeSeen = true
+        }
+        val srDeviceKey = android.os.Build.MODEL + "|" + android.os.Build.DEVICE
+        fun srApply() {
+            SrSessionRegistry.active()?.recompute()
+            ImageEnhanceController.applyEffectsToPlayer()
+        }
+        fun srEnable(value: Boolean) {
+            val hadActiveSr = SrSessionRegistry.active()?.decision?.enabled == true
+            srEnabled = value
+            VideoPlay.videoSrEnabled = value
+            if (!value && hadActiveSr) {
+                // B-04：关闭超分必须重建播放实例才能彻底移除 GL 效果链（身份覆盖仍会保留 GL 管线）
+                onSrRebuild()
+            } else {
+                srApply()
+            }
+        }
+        SettingsCard(
+            title = stringResource(R.string.video_sr_title) +
+                if (srShowNew) " · " + stringResource(R.string.video_sr_new) else ""
+        ) {
+            Text(
+                text = stringResource(R.string.video_sr_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = style.secondaryText,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp)
+            )
+            SettingsToggleRow(
+                icon = null,
+                title = stringResource(R.string.video_sr_enable),
+                checked = srEnabled,
+                // HDR/DV/10bit/DRM/直播：当前片源不可超分 ⇒ 置灰（已开启时仍允许关闭）
+                enabled = srEnabled || srState.unavailableReason == null,
+                onCheckedChange = { want ->
+                    if (want && srState.unavailableReason != null) {
+                        // 置灰兜底：无障碍/自动点击也可能触发回调
+                    } else if (want) {
+                        val lowTier = SrCapabilityDetector.detect(srContext).tier == SrTier.C
+                        val ackValid = VideoPlay.videoSrRiskAck &&
+                            VideoPlay.videoSrRiskAckDevice == srDeviceKey
+                        if (lowTier && !ackValid) {
+                            showSrRisk = true
+                        } else {
+                            srEnable(true)
+                        }
+                    } else {
+                        srEnable(false)
+                        android.widget.Toast.makeText(
+                            srContext, R.string.video_sr_restored_original,
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            )
+            if (!srEnabled) {
+                val unavailable = srState.unavailableReason
+                if (unavailable != null && unavailable.messageRes != 0) {
+                    Text(
+                        text = stringResource(unavailable.messageRes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = style.secondaryText,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                    )
+                }
+            }
+            if (srEnabled) {
+                SettingsClickRow(
+                    icon = null,
+                    title = stringResource(R.string.video_sr_mode),
+                    value = if (srMode == 1) {
+                        stringResource(R.string.video_sr_mode_smooth)
+                    } else {
+                        stringResource(R.string.video_sr_mode_quality)
+                    },
+                    onClick = { selection = PanelSelection.SrMode }
+                )
+                RowDivider(palette.divider)
+                SettingsClickRow(
+                    icon = null,
+                    title = stringResource(R.string.video_sr_engine),
+                    value = when (srEngine) {
+                        1 -> stringResource(R.string.video_sr_engine_anime4k)
+                        2 -> stringResource(R.string.video_sr_engine_ncnn)
+                        else -> stringResource(R.string.video_sr_engine_auto)
+                    },
+                    onClick = { selection = PanelSelection.SrEngine }
+                )
+                RowDivider(palette.divider)
+                SettingsClickRow(
+                    icon = null,
+                    title = stringResource(R.string.video_sr_target),
+                    value = when (srTarget) {
+                        1 -> "720p"
+                        2 -> "1080p"
+                        else -> stringResource(R.string.video_sr_target_auto)
+                    },
+                    onClick = { selection = PanelSelection.SrTarget }
+                )
+                val srStatus = when {
+                    srState.enabled -> stringResource(
+                        R.string.video_sr_status_on, srState.targetWidth, srState.targetHeight
+                    ) + " · " + srState.fps + "fps"
+                    srState.reason != SrFallbackReason.NONE && srState.reason.messageRes != 0 ->
+                        stringResource(srState.reason.messageRes)
+                    else -> null
+                }
+                if (srStatus != null) {
+                    RowDivider(palette.divider)
+                    Text(
+                        text = srStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = style.secondaryText,
+                        modifier = Modifier
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                }
+                RowDivider(palette.divider)
+                SettingsClickRow(
+                    icon = null,
+                    title = stringResource(R.string.video_sr_reset),
+                    value = "",
+                    onClick = {
+                        VideoPlay.videoSrMode = 0
+                        VideoPlay.videoSrTarget = 0
+                        VideoPlay.videoSrEngine = 0
+                        srMode = 0
+                        srTarget = 0
+                        srEngine = 0
+                        srEnable(false)
+                        android.widget.Toast.makeText(
+                            srContext, R.string.video_sr_restored_original,
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
+            }
+        }
+        androidx.compose.runtime.LaunchedEffect(showSrRisk) {
+            if (showSrRisk) {
+                androidx.appcompat.app.AlertDialog.Builder(srContext)
+                    .setTitle(R.string.video_sr_risk_title)
+                    .setMessage(R.string.video_sr_risk_body)
+                    .setPositiveButton(R.string.video_sr_risk_continue) { _, _ ->
+                        VideoPlay.videoSrRiskAck = true
+                        VideoPlay.videoSrRiskAckDevice = srDeviceKey
+                        showSrRisk = false
+                        srEnable(true)
+                    }
+                    .setNegativeButton(R.string.video_sr_risk_cancel) { _, _ ->
+                        showSrRisk = false
+                    }
+                    .show()
             }
         }
 
@@ -777,6 +1005,75 @@ fun VideoSettingsPanelContent(
                 onDismiss = { selection = null }
             )
         }
+        PanelSelection.SrMode -> {
+            val options = listOf(
+                stringResource(R.string.video_sr_mode_quality),
+                stringResource(R.string.video_sr_mode_smooth)
+            )
+            SingleChoiceDialog(
+                title = stringResource(R.string.video_sr_mode),
+                options = options,
+                selectedIndex = srMode.coerceIn(0, 1),
+                onSelect = {
+                    srMode = it
+                    VideoPlay.videoSrMode = it
+                    SrSessionRegistry.active()?.recompute()
+                    ImageEnhanceController.applyEffectsToPlayer()
+                    selection = null
+                },
+                onDismiss = { selection = null }
+            )
+        }
+        PanelSelection.SrTarget -> {
+            val options = listOf(
+                stringResource(R.string.video_sr_target_auto),
+                "720p",
+                "1080p"
+            )
+            SingleChoiceDialog(
+                title = stringResource(R.string.video_sr_target),
+                options = options,
+                selectedIndex = srTarget.coerceIn(0, 2),
+                onSelect = {
+                    srTarget = it
+                    VideoPlay.videoSrTarget = it
+                    SrSessionRegistry.active()?.recompute()
+                    ImageEnhanceController.applyEffectsToPlayer()
+                    selection = null
+                },
+                onDismiss = { selection = null }
+            )
+        }
+        PanelSelection.SrEngine -> {
+            val engineCtx = androidx.compose.ui.platform.LocalContext.current
+            val options = listOf(
+                stringResource(R.string.video_sr_engine_auto),
+                stringResource(R.string.video_sr_engine_anime4k),
+                stringResource(R.string.video_sr_engine_ncnn)
+            )
+            SingleChoiceDialog(
+                title = stringResource(R.string.video_sr_engine),
+                options = options,
+                selectedIndex = srEngine.coerceIn(0, 2),
+                onSelect = {
+                    if (it == 2) {
+                        // NCNN 为 P2，置灰不可选
+                        android.widget.Toast.makeText(
+                            engineCtx,
+                            R.string.video_sr_engine_ncnn_unavailable,
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        srEngine = it
+                        VideoPlay.videoSrEngine = it
+                        SrSessionRegistry.active()?.recompute()
+                        ImageEnhanceController.applyEffectsToPlayer()
+                    }
+                    selection = null
+                },
+                onDismiss = { selection = null }
+            )
+        }
         null -> Unit
     }
 }
@@ -809,7 +1106,7 @@ private fun PanelButton(text: String, onClick: () -> Unit) {
 }
 
 /** 下拉选择类型 */
-private enum class PanelSelection { LayoutMode, SkipTime, CacheSize, PlayerType, SeekSensitivity, EnhancePreset, EnhanceSharpen, EnhanceDenoise, BufferStrategy }
+private enum class PanelSelection { LayoutMode, SkipTime, CacheSize, PlayerType, SeekSensitivity, EnhancePreset, EnhanceSharpen, EnhanceDenoise, BufferStrategy, SrMode, SrEngine, SrTarget }
 
 /** 播放器类型标签（Phase 2：已收敛为 自动/内置 两档，原 WebView 项删除） */
 @Composable

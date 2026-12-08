@@ -603,13 +603,17 @@ object VideoUrlExtractor {
      * @return true 表示 URL 后缀是视频流格式，可直接交给 ExoPlayer
      */
     fun isDirectVideoStreamUrl(url: String): Boolean {
-        val lower = url.lowercase().substringBefore("?").substringBefore("#")
-        return lower.endsWith(".m3u8") ||
-            lower.endsWith(".mpd") ||
-            lower.endsWith(".mp4") ||
-            lower.endsWith(".flv") ||
-            lower.endsWith(".mkv") ||
-            lower.endsWith(".webm") ||
+        val lower = url.lowercase()
+        // 后缀判定只看 path（query/锚点不应影响后缀）；但 format=/type= 特征只存在于 query，
+        // 必须在完整 URL 上判 —— 旧实现先剥掉 query 再判这两项，两个条件恒为 false（死分支），
+        // 形如 /api/play?type=m3u8 的直链会退化去走 WebView 嗅探并最终失败。
+        val path = lower.substringBefore("?").substringBefore("#")
+        return path.endsWith(".m3u8") ||
+            path.endsWith(".mpd") ||
+            path.endsWith(".mp4") ||
+            path.endsWith(".flv") ||
+            path.endsWith(".mkv") ||
+            path.endsWith(".webm") ||
             lower.contains("format=m3u8") ||
             lower.contains("type=m3u8")
     }

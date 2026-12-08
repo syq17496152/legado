@@ -327,7 +327,7 @@ class ContentEditDialog() : ComposeDialogFragment() {
                     }
                 }
                 return@execute content ?: let {
-                    val contentProcessor = ContentProcessor.get(book.name, book.origin)
+                    val contentProcessor = ContentProcessor.get(book)
                     val loaded = BookHelp.getContent(book, chapter) ?: return@let null
                     contentProcessor.getContent(book, chapter, loaded, includeTitle = false)
                         .toString()

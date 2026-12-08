@@ -13,16 +13,18 @@ object PreviewTextSanitizer {
     private val TAG_REGEX = Regex("<[^>]*>")
     private val WHITESPACE_REGEX = Regex("[\\s\u00A0\u3000]+")
 
+    // 2026-12-02：`&amp;` 必须**最后**替换。mapOf 按插入顺序执行，若先解 `&amp;`，
+    // 像 `&amp;lt;`（语义是字面量 "&lt;"）会被二次解码成 "<" —— 预览里出现标签样文本。
     private val ENTITY_REPLACEMENTS = mapOf(
         "&nbsp;" to " ",
-        "&amp;" to "&",
         "&lt;" to "<",
         "&gt;" to ">",
         "&quot;" to "\"",
         "&#39;" to "'",
         "&ldquo;" to "“",
         "&rdquo;" to "”",
-        "&hellip;" to "…"
+        "&hellip;" to "…",
+        "&amp;" to "&"
     )
 
     fun clean(html: String?): String {

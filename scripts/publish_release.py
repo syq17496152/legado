@@ -649,6 +649,39 @@ def stage1_confirm_version(args, config: dict) -> str:
 
 # === Stage 2: 双包构建 ===
 
+def _acquire_build_lock() -> str:
+    """获取构建串行锁（D12/PC-01）；失败即中止发布，不抢占、不 kill 他人进程。"""
+    lock = PROJECT_ROOT / "scripts" / "build_lock.py"
+    proc = subprocess.run(
+        [sys.executable, str(lock), "acquire", "--scope", "publish",
+         "--owner", "publish_release.py", "--wait", "1800"],
+        cwd=str(PROJECT_ROOT), capture_output=True, text=True,
+        encoding="utf-8", errors="replace")
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        log("BUILD", f"构建锁获取失败（exit={proc.returncode}）：{out}", "ERROR")
+        sys.exit(2)
+    token = ""
+    for line in out.splitlines():
+        line = line.strip()
+        if re.fullmatch(r"[0-9a-f]{32}", line):
+            token = line
+    if token:
+        os.environ["LEGADO_BUILD_LOCK_TOKEN"] = token
+    log("BUILD", "已获取构建串行锁（父子入口将自动重入）")
+    return token
+
+
+def _release_build_lock(token: str) -> None:
+    if not token:
+        return
+    lock = PROJECT_ROOT / "scripts" / "build_lock.py"
+    subprocess.run([sys.executable, str(lock), "release", "--token", token],
+                   cwd=str(PROJECT_ROOT), capture_output=True, text=True,
+                   encoding="utf-8", errors="replace")
+    os.environ.pop("LEGADO_BUILD_LOCK_TOKEN", None)
+
+
 def stage2_build_two(version: str, dry_run: bool) -> Dict[str, Path]:
     """Stage2 双包构建（R1/R8）：subprocess 调 build-legado.bat，解析 [ARTIFACT] 行。
 
@@ -664,6 +697,7 @@ def stage2_build_two(version: str, dry_run: bool) -> Dict[str, Path]:
         log("BUILD", f"构建脚本不存在: {bat}", "ERROR")
         sys.exit(1)
     artifact_re = re.compile(r"^\[ARTIFACT\]\s+(.+\.apk)\s*$")
+    token = "" if dry_run else _acquire_build_lock()
     for pkg, arg_tpl in BUILD_PLAN:
         bat_args = [a.format(version=version) for a in arg_tpl]
         cmd = ["cmd", "/c", str(bat)] + bat_args
@@ -671,8 +705,13 @@ def stage2_build_two(version: str, dry_run: bool) -> Dict[str, Path]:
             log("BUILD", f"[dry-run] 将执行: build-legado.bat {' '.join(bat_args)}")
             continue
         log("BUILD", f"构建 {pkg} 包: build-legado.bat {' '.join(bat_args)}")
+        # 2026-12-03：发布流程强制「完整档」——测试包也必须跑 R8/shrinkResources 以保住包体积口径；
+        # build-legado.bat 本地 debug 默认 fast（-PdebugNoMinify），此处显式覆盖为 full。
+        publish_env = dict(os.environ)
+        publish_env["LEGADO_BUILD_PROFILE"] = "full"
+        publish_env["LEGADO_FAST_BUILD"] = "0"
         proc = subprocess.Popen(
-            cmd, cwd=str(PROJECT_ROOT), stdin=subprocess.DEVNULL,
+            cmd, cwd=str(PROJECT_ROOT), stdin=subprocess.DEVNULL, env=publish_env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace")
         assert proc.stdout is not None
@@ -685,9 +724,11 @@ def stage2_build_two(version: str, dry_run: bool) -> Dict[str, Path]:
         proc.wait()
         if proc.returncode != 0:
             log("BUILD", f"{pkg} 包构建失败（exit={proc.returncode}），中止发布", "ERROR")
+            _release_build_lock(token)
             sys.exit(1)
         if pkg not in artifacts:
             log("BUILD", f"{pkg} 包未捕获 [ARTIFACT] 行（构建输出异常，Stage3 将兜底重扫）", "WARN")
+    _release_build_lock(token)
     return artifacts
 
 

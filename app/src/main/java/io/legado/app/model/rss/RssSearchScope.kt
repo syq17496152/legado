@@ -151,6 +151,41 @@ data class RssSearchScope(private var scope: String) {
         return scope.isEmpty()
     }
 
+    // ===== AD-09 / 5.3：公开辅助，避免 UI 层硬编码 @ token =====
+
+    /** 全部来源（清空范围）；save=false 供单测避免触碰 AppConfig 单例 */
+    fun updateAll(save: Boolean = true) = update("", save = save)
+
+    /** 仅「未分组」 */
+    fun updateNoGroup(save: Boolean = true) = update(TOKEN_NO_GROUP, save = save)
+
+    /** 仅指定分组 */
+    fun updateGroup(group: String, save: Boolean = true) = update(group, save = save)
+
+    /** 按类型（-1 表示全部），供「类型/分组」跨维度补充入口复用 */
+    fun updateType(type: Int, save: Boolean = true) {
+        if (type < 0) update("", save = save) else update("$TOKEN_TYPE_PREFIX$type", save = save)
+    }
+
+    /** 当前是否包含「未分组」token */
+    val isNoGroup: Boolean
+        get() = scope.splitNotBlank(",").any { it == TOKEN_NO_GROUP }
+
+    /** 当前选中的类型（无类型 token 时为 -1） */
+    val selectedType: Int
+        get() = scope.splitNotBlank(",")
+            .firstOrNull { it.startsWith(TOKEN_TYPE_PREFIX) }
+            ?.substringAfter(TOKEN_TYPE_PREFIX)
+            ?.toIntOrNull() ?: -1
+
+    /** 当前选中的具体分组名（排除「未分组」与类型 token） */
+    val selectedGroups: List<String>
+        get() = scope.splitNotBlank(",")
+            .filter { it != TOKEN_NO_GROUP && !it.startsWith(TOKEN_TYPE_PREFIX) }
+
+    /** 指定分组是否已选中 */
+    fun isGroupSelected(group: String): Boolean = selectedGroups.contains(group)
+
     fun save() {
         // fix-rss-search-scope: token 形态（@type:N / @no_group）为浏览上下文临时范围，不持久化
         if (scope.splitNotBlank(",").any { it.startsWith("@") }) {

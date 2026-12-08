@@ -61,6 +61,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import io.legado.app.R
 import io.legado.app.base.VMBaseFragment
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.PreferKey
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
@@ -71,7 +72,10 @@ import io.legado.app.databinding.ItemRssBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.sortUrls
 import io.legado.app.help.webView.WebViewPool
+import io.legado.app.service.kernel.RssSourceKernel
+import io.legado.app.ui.widget.compose.showComposeActionListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
+import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.applyUiTitleTypeface
 import io.legado.app.lib.theme.primaryColor
@@ -79,7 +83,14 @@ import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.ui.adapter.FolderItem
 import io.legado.app.ui.adapter.SourceFolderAdapter
-import io.legado.app.ui.adapter.SourceFolderComposeGrid
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopGrid
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopItem
+import io.legado.app.ui.feature.folderdesktop.FolderDropOperation
+import io.legado.app.ui.feature.folderdesktop.FolderGrouping
+import io.legado.app.ui.feature.folderdesktop.FolderMemberStyle
+import io.legado.app.ui.feature.folderdesktop.FolderMosaicItem
+import io.legado.app.ui.feature.folderdesktop.FolderReorderRequest
+import io.legado.app.ui.feature.folderdesktop.reorderByKey
 import io.legado.app.ui.adapter.SourceFolderConfigDialog
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.main.MainFragmentInterface
@@ -112,6 +123,7 @@ import io.legado.app.utils.openUrl
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.splitNotBlank
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.transaction
@@ -168,8 +180,10 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
     // folder-compose-refactor: Compose 文件夹目录数据（渲染层 100% Compose，View 版 folderAdapter 已清理）
     private val gridSpacingDecoration = GridSpacingItemDecoration()
-    private var folderComposeItems by mutableStateOf(listOf<FolderItem>())
     private var folderComposeCovers by mutableStateOf(mapOf<String, String?>())
+    // 经典订阅桌面文件夹：文件夹 + 未分组源混排数据（按类型时仅作样式，禁止拖拽）
+    private var folderDesktopItems by mutableStateOf(listOf<FolderDesktopItem>())
+    private var folderDesktopSources by mutableStateOf(listOf<RssSource>())
     // rss-classic-layout-align：margin/列数以 Compose State 持有，配置变更经 upFolderView 重写即触发重组
     // （原 setContent 闭包静态捕获 AppConfig 值，需"切走再切回"重建 ComposeView 才生效）
     private var folderComposeMargin by mutableStateOf(AppConfig.sourceMargin)
@@ -937,7 +951,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     private fun openRssSearch() {
         val source = selectedRssSource ?: return
         if (source.searchUrl.isNullOrBlank()) return
-        RssSearchActivity.start(requireContext(), null, source.sourceGroup)
+        RssSearchActivity.start(requireContext(), null, source.sourceGroup, currentSearchLayoutMode())
     }
 
     // fix-rss-search-scope: 按当前浏览上下文计算搜索范围（分组/类型/未分组），全部时 null 保持全局
@@ -952,6 +966,11 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             }
         }.getOrNull()
     }
+
+    // AD-09 / 5.2：订阅搜索范围维度 = 当前订阅布局（按类型 1 → 类型维度，其它 → 分组维度）
+    private fun currentSearchLayoutMode(): Int =
+        if (AppConfig.sourceGroupStyle == 1) RssSearchActivity.LAYOUT_TYPE
+        else RssSearchActivity.LAYOUT_GROUP
 
     private fun openRssLogin(rssSource: RssSource) {
         startActivity<SourceLoginActivity> {
@@ -977,7 +996,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         // 顶栏搜索按钮：弹 RssSearchActivity 全屏搜索页（key=null 空关键词进入）
         // fix-rss-search-scope: 按当前浏览上下文（分组/类型/未分组）限定搜索范围，根目录保持全局
         binding.topBar.searchButton.setOnClickListener {
-            RssSearchActivity.start(requireContext(), null, buildSearchScope())
+            RssSearchActivity.start(requireContext(), null, buildSearchScope(), currentSearchLayoutMode())
         }
         // 登录为每源入口（列表长按菜单），不在订阅页顶栏显示；搜索已改为弹全屏搜索页，隐藏内置搜索条
         binding.topBar.setSearchEntryVisible(false)
@@ -1075,13 +1094,60 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     private fun initFolderComposeView() {
         binding.folderComposeView.setContent {
             LegadoTheme {
-                SourceFolderComposeGrid(
-                    items = folderComposeItems,
-                    covers = folderComposeCovers,
-                    spanCount = folderComposeSpanCount,
-                    margin = folderComposeMargin,
-                    onFolderClick = { onFolderClick(it) },
-                    onFolderLongClick = { onFolderSelectImage(it) },
+                // 按类型（sourceGroupStyle==1）只是文件夹样式的视觉变化：类型不是用户分组，
+                // 因此**禁用长按拖拽合并**（用户 2026-12-01 裁定）；按分组时才允许拖拽。
+                val groupingByType = AppConfig.sourceGroupStyle == 1
+                val editFolder: (FolderDesktopItem.Folder) -> Unit =
+                    if (groupingByType) {
+                        { _ -> }
+                    } else {
+                        { folder -> showFolderEdit(folder) }
+                    }
+                val drop: (FolderDropOperation, (undo: (() -> Unit)?) -> Unit) -> Unit =
+                    if (groupingByType) {
+                        { _, onUndo -> onUndo(null) }
+                    } else {
+                        { operation, onUndo -> onFolderDrop(operation, onUndo) }
+                    }
+                FolderDesktopGrid(
+                    items = folderDesktopItems,
+                    gridSize = AppConfig.folderMosaicSize,
+                    columns = folderComposeSpanCount,
+                    spacing = folderComposeMargin.dp,
+                    // 类型分组是虚拟分组：文件夹自身不可拖（避免误合并）；搜索中结果非固定序也禁用
+                    dragEnabled = !groupingByType && currentSearchKey.isNullOrBlank(),
+                    reorderEnabled = !groupingByType && currentSearchKey.isNullOrBlank(),
+                    reorderFolders = !groupingByType,
+                    // 成员排序：按类型分组也开放（用户 2026-12-05 要求）；搜索中禁用
+                    reorderMembers = currentSearchKey.isNullOrBlank(),
+                    // 类型分组点开原地展开面板（成员可拖拽）；不再跳回旧列表
+                    expandInPlace = true,
+                    onReorder = if (currentSearchKey.isNullOrBlank()) {
+                        ::handleRssReorder
+                    } else {
+                        null
+                    },
+                    onOpenSource = { source ->
+                        folderDesktopSources.firstOrNull { it.sourceUrl == source.id }
+                            ?.let { openRss(it) }
+                    },
+                    // 长按订阅源（网格条目与文件夹面板成员）恢复原源列表菜单（编辑/置顶/登录/删除/禁用）
+                    onLongPressSource = { source ->
+                        folderDesktopSources.firstOrNull { it.sourceUrl == source.id }
+                            ?.let(::showFolderRssSourceMenu)
+                    },
+                    onEditFolder = editFolder,
+                    onDrop = drop,
+                    // 类型分组已改为原地展开面板（成员可排序）；此处仅保留旧列表入口作兜底，不再触发
+                    onOpenFolder = if (groupingByType) {
+                        { folder ->
+                            onFolderClick(FolderItem(folder.groupKey, folder.label, true))
+                        }
+                    } else {
+                        null
+                    },
+                    // 展开面板内保持源列表的 50dp 图标尺寸（不再放大成整格封面）
+                    expandMemberStyle = FolderMemberStyle.Icon,
                 )
             }
         }
@@ -1177,71 +1243,28 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
 
     // F-P1-8 更新文件夹视图数据。D2: 按类型时显示类型文件夹
     private fun upFolderView() {
-        val folderList = mutableListOf<FolderItem>()
-        if (AppConfig.sourceGroupStyle == 1) {
-            // D2: 按类型分组
-            folderList.add(
-                FolderItem(
-                    SourceGroupCover.KEY_ALL_GROUPS,
-                    getString(R.string.all_groups),
-                    true
-                )
-            )
-            folderList.add(
-                FolderItem(
-                    SourceGroupCover.KEY_TYPE_WEB,
-                    getString(R.string.type_web),
-                    true
-                )
-            )
-            folderList.add(
-                FolderItem(
-                    SourceGroupCover.KEY_TYPE_IMAGE,
-                    getString(R.string.type_image),
-                    true
-                )
-            )
-            folderList.add(
-                FolderItem(
-                    SourceGroupCover.KEY_TYPE_VIDEO,
-                    getString(R.string.type_video),
-                    true
-                )
-            )
-        } else {
-            folderList.add(
-                FolderItem(
-                    SourceGroupCover.KEY_ALL_GROUPS,
-                    getString(R.string.all_groups),
-                    true
-                )
-            )
-            folderList.add(
-                FolderItem(
-                    SourceGroupCover.KEY_NO_GROUP,
-                    getString(R.string.no_group),
-                    true
-                )
-            )
-            folderList.addAll(
-                groups.map { FolderItem(it, it, false) }
-            )
-        }
         // folder-compose-refactor: 同步更新 Compose 文件夹目录数据（View 版 folderAdapter 已清理）
         // rss-classic-layout-align：margin/列数同为 Compose State，此处重写才触发重组
         // （"文件夹间距不立即生效"根因：只写 AppConfig 不写 State，Compose 读到的仍是旧值）
         folderComposeMargin = AppConfig.sourceMargin
         folderComposeSpanCount = effectiveSpanCount()
-        folderComposeItems = folderList
-        // source-folder-cover: 批量加载分组封面缓存
+        // source-folder-cover: 批量加载分组封面缓存（内核单源，UI 不直连 DAO）
         viewLifecycleOwner.lifecycleScope.launch {
-            kotlin.runCatching {
-                appDb.sourceGroupCoverDao.getCoversByKind(SourceGroupCover.KIND_RSS)
-            }.getOrDefault(emptyList())
-                .associate { it.groupName to it.cover }
-                .let { covers ->
-                    folderComposeCovers = covers
-                }
+            val covers = kotlin.runCatching {
+                RssSourceKernel.groupCovers()
+            }.getOrDefault(emptyMap())
+            val allSources = kotlin.runCatching {
+                RssSourceKernel.sources()
+            }.getOrDefault(emptyList()).filter { it.enabled }
+            val folderOrder = readRssFolderOrder()
+            if (!isAdded) return@launch
+            folderComposeCovers = covers
+            buildFolderDesktopItems(
+                allSources = allSources,
+                covers = covers,
+                byType = AppConfig.sourceGroupStyle == 1,
+                folderOrder = folderOrder,
+            )
         }
     }
 
@@ -1386,22 +1409,302 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     override fun onFolderSelectImage(folder: FolderItem) {
-        // rss-folder-cover-dialog-align：长按直接弹标准封面编辑弹框（对齐书架 GroupEditDialog 交互），
-        // 预览/选图（http 直存）/恢复默认/编辑态确定落库均在弹框内完成
-        val dialog = RssFolderCoverDialog(folder)
-        dialog.onCoverApplied = { key, path ->
-            folderComposeCovers = folderComposeCovers + (key to path)
+        // 经典订阅桌面：长按文件夹不动松手 → 编辑弹框（封面 + 名称 + 删除）。
+        // 虚拟分组（全部/未分组/按类型）不进入编辑。
+        if (folder.isSpecial) return
+        showFolderEdit(
+            FolderDesktopItem.Folder(
+                groupKey = folder.groupKey,
+                label = folder.groupLabel,
+                members = emptyList(),
+                customCover = folderComposeCovers[folder.groupKey],
+            )
+        )
+    }
+
+    private fun buildFolderDesktopItems(
+        allSources: List<RssSource>,
+        covers: Map<String, String?>,
+        byType: Boolean = false,
+        folderOrder: List<String> = emptyList(),
+    ) {
+        folderDesktopSources = allSources
+        if (byType) {
+            // 按类型：类型不是用户分组 ⇒ 仅作视觉文件夹，禁止拖拽/编辑（见 initFolderComposeView）
+            val typeFolders = listOf(
+                Triple(SourceGroupCover.KEY_TYPE_WEB, getString(R.string.type_web), 0),
+                Triple(SourceGroupCover.KEY_TYPE_IMAGE, getString(R.string.type_image), 1),
+                Triple(SourceGroupCover.KEY_TYPE_VIDEO, getString(R.string.type_video), 2),
+            ).map { (key, label, type) ->
+                FolderDesktopItem.Folder(
+                    groupKey = key,
+                    label = label,
+                    members = allSources.filter { it.type == type }.map { source ->
+                        FolderMosaicItem(
+                            key = source.sourceUrl,
+                            icon = source.sourceIcon,
+                            tileText = source.sourceName,
+                        )
+                    },
+                    customCover = covers[key],
+                )
+            }
+            folderDesktopItems = typeFolders
+            return
+        }
+        val grouped = LinkedHashMap<String, MutableList<RssSource>>()
+        val ungrouped = mutableListOf<RssSource>()
+        allSources.forEach { source ->
+            // 组标签去重：避免历史重复标签让同一源在同一文件夹出现两次（LazyGrid 重复 key 崩溃）
+            val tags = source.sourceGroup?.splitNotBlank(",")?.filter { it.isNotBlank() }?.distinct()
+                .orEmpty()
+            if (tags.isEmpty()) {
+                ungrouped.add(source)
+            } else {
+                tags.forEach { tag -> grouped.getOrPut(tag) { mutableListOf() }.add(source) }
+            }
+        }
+        val folders = grouped.map { (group, list) ->
+            FolderDesktopItem.Folder(
+                groupKey = group,
+                label = group,
+                members = list.distinctBy { it.sourceUrl }.map { source ->
+                    FolderMosaicItem(
+                        key = source.sourceUrl,
+                        icon = source.sourceIcon,
+                        tileText = source.sourceName,
+                    )
+                },
+                customCover = covers[group],
+            )
+        }
+        val scattered = ungrouped.distinctBy { it.sourceUrl }.map { source ->
+            FolderDesktopItem.Source(
+                id = source.sourceUrl,
+                label = source.sourceName,
+                icon = source.sourceIcon,
+                tileText = source.sourceName,
+            )
+        }
+        // 文件夹自身顺序：按存储顺序排列，未记录的新分组追加末尾（保持首现顺序）
+        val orderedFolders = if (folderOrder.isEmpty()) folders else {
+            val indexMap = folderOrder.withIndex().associate { it.value to it.index }
+            folders.sortedBy { indexMap[it.groupKey] ?: Int.MAX_VALUE }
+        }
+        folderDesktopItems = orderedFolders + scattered
+    }
+
+    /**
+     * 读取订阅文件夹自身顺序（groupKey 列表）；无记录返回空表。
+     *
+     * 经 `AppSettingsKernel.folderOrderGet` 读取内部偏好：排序键不在 Web/MCP 白名单，
+     * 不能走 `prefsGet`（会被静默忽略）；UI 也不直连偏好（门禁 G-77）。
+     */
+    private fun readRssFolderOrder(): List<String> =
+        io.legado.app.service.kernel.AppSettingsKernel.folderOrderGet(PreferKey.rssFolderOrder)
+
+    /** 文件夹换位：更新顺序存储后重建网格。 */
+    private fun reorderRssFolder(
+        request: FolderReorderRequest,
+        onUndoReady: (undo: (() -> Unit)?) -> Unit,
+    ) {
+        val fromKey = request.fromKey.removePrefix("folder:")
+        val toKey = request.toKey.removePrefix("folder:")
+        viewLifecycleOwner.lifecycleScope.launch {
+            // 现存文件夹顺序 + 已存储顺序合并：新建分组尚未记录时也能参与换位
+            val displayed = folderDesktopItems.filterIsInstance<FolderDesktopItem.Folder>()
+                .map { it.groupKey }
+            val previousStored = readRssFolderOrder()
+            val stored = previousStored.filter { it in displayed }
+            val current = stored + displayed.filter { it !in stored }
+            val moved = reorderByKey(current, fromKey, toKey, request.after) { it }
+            if (moved == null) {
+                onUndoReady(null)
+                return@launch
+            }
+            io.legado.app.service.kernel.AppSettingsKernel.folderOrderSave(
+                PreferKey.rssFolderOrder,
+                moved,
+            )
+            onUndoReady {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    // 全量还原：写回换位前的顺序（原本无记录则还原为空 = 首现顺序）
+                    io.legado.app.service.kernel.AppSettingsKernel.folderOrderSave(
+                        PreferKey.rssFolderOrder,
+                        previousStored,
+                    )
+                    upFolderView()
+                }
+            }
+            upFolderView()
+        }
+    }
+
+    /** 顶层级条目排序（散落源）：重排 customOrder 后重建网格；写入前快照旧顺序用于撤销。 */
+    private fun handleRssReorder(
+        request: FolderReorderRequest,
+        onUndoReady: (undo: (() -> Unit)?) -> Unit,
+    ) {
+        if (request.isFolder) {
+            reorderRssFolder(request, onUndoReady)
+            return
+        }
+        val fromId = request.fromKey.removePrefix("source:")
+        val toId = request.toKey.removePrefix("source:")
+        viewLifecycleOwner.lifecycleScope.launch {
+            // 用全量源（含禁用）重排，避免只重排可见源导致序号冲突
+            val ordered = kotlin.runCatching { RssSourceKernel.sources() }
+                .getOrDefault(emptyList())
+                .sortedBy { it.customOrder }
+            val previous = ordered.associate { it.sourceUrl to it.customOrder }
+            val moved = reorderByKey(ordered, fromId, toId, request.after) { it.sourceUrl }
+            if (moved == null) {
+                onUndoReady(null)
+                return@launch
+            }
+            kotlin.runCatching { RssSourceKernel.upOrderSources(moved) }
+            onUndoReady {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    RssSourceKernel.restoreSourceOrders(previous)
+                    upFolderView()
+                }
+            }
+            if (!isAdded) return@launch
+            upFolderView()
+        }
+    }
+
+    private fun showFolderEdit(folder: FolderDesktopItem.Folder) {
+        val dialog = RssFolderEditDialog(
+            FolderItem(folder.groupKey, folder.label, false),
+            folder.customCover,
+        )
+        dialog.onSave = { newName, coverPath ->
+            viewLifecycleOwner.lifecycleScope.launch {
+                val renamed = newName != folder.groupKey
+                if (renamed) {
+                    RssSourceKernel.renameGroupWithCover(folder.groupKey, newName)
+                }
+                val finalKey = if (renamed) newName else folder.groupKey
+                RssSourceKernel.setGroupCover(finalKey, coverPath)
+                upFolderView()
+            }
+        }
+        dialog.onDelete = {
+            viewLifecycleOwner.lifecycleScope.launch {
+                RssSourceKernel.deleteGroup(folder.groupKey)
+                upFolderView()
+            }
         }
         showDialogFragment(dialog)
+    }
+
+    /**
+     * 文件夹内订阅源长按菜单：复刻原源列表长按（R.menu.rss_main_item）——
+     * 编辑 / 置顶 / 登录（有登录 URL 时）/ 删除 / 禁用。
+     */
+    private fun showFolderRssSourceMenu(rssSource: RssSource) {
+        // Compose 网格没有 anchor View，复用原菜单资源的文案 + 项目统一的 Compose 动作列表。
+        val menu = android.widget.PopupMenu(requireContext(), null)
+        menu.menuInflater.inflate(R.menu.rss_main_item, menu.menu)
+        val entries = (0 until menu.menu.size())
+            .map { menu.menu.getItem(it) }
+            .filter { it.itemId != R.id.menu_login || !rssSource.loginUrl.isNullOrBlank() }
+        showComposeActionListDialog(
+            title = rssSource.sourceName,
+            labels = entries.map { it.title.toString() },
+            dangerIndices = entries.indices
+                .filter { entries[it].itemId == R.id.menu_del }
+                .toSet(),
+            onSelected = { index ->
+                when (entries.getOrNull(index)?.itemId) {
+                    R.id.menu_edit -> edit(rssSource)
+                    R.id.menu_top -> toTop(rssSource)
+                    R.id.menu_login -> login(rssSource)
+                    R.id.menu_move_recycle -> moveToRecycleBin(rssSource)
+                    R.id.menu_del -> del(rssSource)
+                    R.id.menu_disable -> disable(rssSource)
+                    else -> Unit
+                }
+            },
+        )
+    }
+
+    private fun onFolderDrop(
+        operation: FolderDropOperation,
+        onUndoReady: (undo: (() -> Unit)?) -> Unit,
+    ) {
+        val sources = folderDesktopSources
+        val covers = folderComposeCovers
+        viewLifecycleOwner.lifecycleScope.launch {
+            // 写库前快照原始分组串（撤销按原样回滚，保留多分组事实；合并取库内全量含禁用源）
+            val preGroups: Map<String, String?> = when (operation) {
+                is FolderDropOperation.Move ->
+                    mapOf(operation.sourceId to sources.firstOrNull {
+                        it.sourceUrl == operation.sourceId
+                    }?.sourceGroup)
+                is FolderDropOperation.CreateFolder ->
+                    mapOf(
+                        operation.aId to sources.firstOrNull {
+                            it.sourceUrl == operation.aId
+                        }?.sourceGroup,
+                        operation.bId to sources.firstOrNull {
+                            it.sourceUrl == operation.bId
+                        }?.sourceGroup,
+                    )
+                is FolderDropOperation.Merge ->
+                    RssSourceKernel.sourcesByGroup(operation.fromKey)
+                        .associate { it.sourceUrl to it.sourceGroup }
+            }
+            var createdName: String? = null
+            val ok = when (operation) {
+                is FolderDropOperation.Move ->
+                    RssSourceKernel.moveSourceToGroup(operation.sourceId, operation.targetFolderKey)
+                is FolderDropOperation.CreateFolder -> {
+                    val name = FolderGrouping.uniqueFolderName(
+                        groups.toList(),
+                        getString(R.string.folder_auto_name_prefix),
+                    )
+                    createdName = name
+                    RssSourceKernel.createGroupWithSources(name, operation.aId, operation.bId)
+                }
+                is FolderDropOperation.Merge ->
+                    RssSourceKernel.mergeGroupInto(operation.fromKey, operation.toKey)
+            }
+            if (ok) {
+                val undo: (() -> Unit)? = {
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        RssSourceKernel.restoreSourceGroups(preGroups)
+                        when (operation) {
+                            is FolderDropOperation.CreateFolder -> {
+                                createdName?.let { RssSourceKernel.deleteGroup(it) }
+                            }
+                            is FolderDropOperation.Merge -> {
+                                RssSourceKernel.setGroupCover(
+                                    operation.fromKey, covers[operation.fromKey]
+                                )
+                                RssSourceKernel.setGroupCover(
+                                    operation.toKey, covers[operation.toKey]
+                                )
+                            }
+                            is FolderDropOperation.Move -> Unit
+                        }
+                        upFolderView()
+                    }
+                }
+                onUndoReady(undo)
+                upFolderView()
+            } else {
+                onUndoReady(null)
+                toastOnUi(getString(R.string.folder_drag_hint))
+            }
+        }
     }
 
     override fun onFolderRestoreCover(folder: FolderItem) {
         viewLifecycleOwner.lifecycleScope.launch {
             kotlin.runCatching {
-                appDb.sourceGroupCoverDao.delete(
-                    SourceGroupCover.KIND_RSS,
-                    folder.groupKey
-                )
+                RssSourceKernel.setGroupCover(folder.groupKey, null)
                 folderComposeCovers = folderComposeCovers + (folder.groupKey to null)
             }.onFailure {
                 appCtx.toastOnUi(it.localizedMessage)
@@ -1472,6 +1775,18 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             dangerPositive = true,
             onPositive = {
                 viewModel.del(rssSource)
+            }
+        )
+    }
+
+    override fun moveToRecycleBin(rssSource: RssSource) {
+        showComposeConfirmDialog(
+            title = getString(R.string.draw),
+            message = getString(R.string.move_to_recycle_bin_msg) + "\n" + rssSource.sourceName,
+            positiveText = getString(R.string.yes),
+            negativeText = getString(R.string.no),
+            onPositive = {
+                viewModel.moveToRecycleBin(rssSource)
             }
         )
     }

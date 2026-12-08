@@ -27,8 +27,17 @@ interface SourceRecycleBinDao {
     @Query("delete from source_recycle_bin where id = :id")
     fun deleteById(id: Long)
 
-    @Query("delete from source_recycle_bin where expireAt < :now")
-    fun deleteExpired(now: Long): Int
+    /** 按类型清空（回收站「清空该分类」真正删除）；返回删除条数。 */
+    @Query("delete from source_recycle_bin where type = :type")
+    fun deleteByType(type: String): Int
+
+    /** 同 type+key 去重（同一对象还原后再次移入时清除旧记录）。 */
+    @Query("delete from source_recycle_bin where type = :type and key = :key")
+    fun deleteByTypeAndKey(type: String, key: String): Int
+
+    /** 按类型 + 键集合查询（移入后「撤销」还原用）。 */
+    @Query("select * from source_recycle_bin where type = :type and key in (:keys)")
+    fun getByTypeAndKeys(type: String, keys: List<String>): List<SourceRecycleBin>
 
     @Query("delete from source_recycle_bin")
     fun deleteAll()

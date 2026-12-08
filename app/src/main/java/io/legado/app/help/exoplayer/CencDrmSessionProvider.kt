@@ -37,6 +37,15 @@ class CencDrmSessionProvider(
         fun isCencEncryption(encryption: String?): Boolean =
             encryption?.trim()?.equals(ENCRYPTION_CENC_AES_CTR, ignoreCase = true) == true
 
+        /**
+         * 设备是否提供 ClearKey MediaDrm 插件。
+         *
+         * 部分 ROM / 模拟器无 clearkey 插件；这类设备无法用 DRM 通路解密 CENC，
+         * 必须改走「下载 + 本地解密」否则表现为黑屏/无声（真机实测 NX809J Android 28 无 ClearKey）。
+         */
+        fun isClearKeySupported(): Boolean =
+            android.media.MediaDrm.isCryptoSchemeSupported(C.CLEARKEY_UUID)
+
         /** kid 归一化：只接受 32 位 hex（容忍 `0x` 前缀与 `-` 分隔），其余视为非法 */
         fun normalizeKid(raw: String?): String? {
             val text = raw?.trim()
@@ -128,7 +137,7 @@ class CencDrmSessionProvider(
 private fun createClearKeySessionManager(kid: String, key: ByteArray): DrmSessionManager? {
     // 先探测设备 ClearKey 能力：部分模拟器/机型无 clearkey 插件，
     // FrameworkMediaDrm.newInstance 会抛 UnsupportedDrmException，绝不能让它冒泡到播放线程（曾 FATAL）
-    if (!android.media.MediaDrm.isCryptoSchemeSupported(C.CLEARKEY_UUID)) {
+    if (!CencDrmSessionProvider.isClearKeySupported()) {
         AppLog.put("CencDrm: 设备不支持 ClearKey MediaDrm，跳过 CENC 播放")
         return null
     }

@@ -16,15 +16,17 @@ class EpubImageResolver(
     maxCacheBytes: Int = (Runtime.getRuntime().maxMemory() / 16).toInt().coerceAtLeast(4 * 1024 * 1024)
 ) {
 
+    /**
+     * 按解码后字节数计量的内存缓存。
+     *
+     * 🔴 禁止在 [LruCache.entryRemoved] 里 `recycle()` 被淘汰的位图：`decode()` 会把实例直接交给
+     * 阅读页绘制，淘汰可能发生在另一线程/另一帧（含 [clear] 的 evictAll）⇒ 正在绘制的位图被回收
+     * 会触发 "Canvas: trying to use a recycled bitmap" 的 use-after-free 崩溃（与 ReadBookConfig
+     * 背景位图同一条铁律）。Bitmap 由 GC 跟踪，淘汰后交给 GC 即可。
+     */
     private val bitmapCache = object : LruCache<String, Bitmap>(maxCacheBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int {
             return value.allocationByteCount
-        }
-
-        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
-            if (!oldValue.isRecycled) {
-                oldValue.recycle()
-            }
         }
     }
 
@@ -78,9 +80,16 @@ class EpubImageResolver(
         }.onFailure(::handleDecodeFailure).getOrNull()
     }
 
+    @Synchronized
     fun clear() {
         bitmapCache.evictAll()
         metaCache.clear()
+    }
+
+    /** OOM v6.6：运行时调整位图缓存上限（LruCache.resize 为真实 API），保留近期热图而非全清。 */
+    @Synchronized
+    fun resize(newMaxBytes: Int) {
+        bitmapCache.resize(newMaxBytes.coerceAtLeast(1024 * 1024))
     }
 
     private fun readBytes(href: String): ByteArray? {

@@ -130,8 +130,12 @@ object TtsPrebuildManager {
     private var workerJob: Job? = null
     private var generation = 0L
 
-    /** 单批章数上限（兼顾 Android 15 dataSync 6h 时限与内存） */
-    const val MAX_BATCH_CHAPTERS = 200
+    /**
+     * 单批章数上限（兼顾 Android 15 dataSync 6h 时限与内存）。
+     * OOM v6.6：200 → 32。批次更小只影响任务切分次数，不减少可预建章节；
+     * 单任务 `unitList` 驻留正文从“最多 200 章”降到“最多 32 章”。
+     */
+    const val MAX_BATCH_CHAPTERS = 32
 
     /** 内部任务（参数快照全集；engineKey 快照已删除：E5 门面改传 task.httpTts?.id，快照零消费） */
     private data class PrebuildTask(
@@ -285,7 +289,7 @@ object TtsPrebuildManager {
     /** 待合成单元（fileName 内联随单元走，消除索引暂存错位雷 P1-7/P2-18） */
     private class PendingUnit(
         val chapterIndex: Int,
-        val unitText: String,
+        var unitText: String,
         val fileName: String
     ) {
         var deferRounds = 0
@@ -300,7 +304,7 @@ object TtsPrebuildManager {
             _state.value = TtsPrebuildState(gen, task.bookKey, task.book.name, phase, current, total, failed, msg)
         }
         setState(TtsPrebuildState.Phase.SCANNING)
-        val processor = ContentProcessor.get(task.book.name, task.book.origin)
+        val processor = ContentProcessor.get(task.book)
         var totalUnit = 0
         val unitList = mutableListOf<PendingUnit>()
         // 排版随 worker 协程树（P2-19：任务取消时 LAZY 排版 job 级联取消，不再空耗 CPU）
@@ -403,6 +407,7 @@ object TtsPrebuildManager {
                         level = AppLog.Level.INFO
                     )
                     done++
+                    unit.unitText = "" // OOM v6.6：离开队列即释放正文
                     updateProgress(task, gen, done + failed, unitList.size, failed)
                     continue
                 }
@@ -422,6 +427,7 @@ object TtsPrebuildManager {
                         persistReservedKeysAsync()
                         consecutiveIoFail = 0
                         done++
+                        unit.unitText = "" // OOM v6.6：合成完成即释放正文
                         // TtsTrace 真机联调：单元合成成功（保留名单登记证据）
                         AppLog.putDebugWithTag(
                             AppLog.TAG_TTS_TRACE,
@@ -437,6 +443,7 @@ object TtsPrebuildManager {
                             AppLog.put("TTS 预合成重试（章 ${unit.chapterIndex}）：${result.reason}")
                         } else {
                             failed++
+                            unit.unitText = "" // OOM v6.6：终态失败不再保留正文
                             AppLog.put("TTS 预合成失败（章 ${unit.chapterIndex}）：${result.reason}")
                             if (!result.retryable && ++consecutiveIoFail >= 3) {
                                 // IO/磁盘满类系统性故障：任务级中止（防逐单元空转）

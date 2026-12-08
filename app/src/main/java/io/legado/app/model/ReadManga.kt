@@ -8,8 +8,13 @@ import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.ReadRecord
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.storage.ProgressSyncPolicy
 import io.legado.app.help.ConcurrentRateLimiter
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.cache.CacheDecision
+import io.legado.app.help.cache.CacheEnv
+import io.legado.app.help.cache.CacheKind
+import io.legado.app.help.cache.CachePolicy
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isSameNameAuthor
@@ -20,6 +25,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.globalExecutor
 import io.legado.app.help.image.ImageUrlExtractor
+import io.legado.app.model.manga.MangaSourceFiller
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.book.manga.entities.BaseMangaPage
 import io.legado.app.ui.book.manga.entities.MangaChapter
@@ -27,6 +33,7 @@ import io.legado.app.ui.book.manga.entities.MangaContent
 import io.legado.app.ui.book.manga.entities.MangaPage
 import io.legado.app.ui.book.manga.entities.ReaderLoading
 import io.legado.app.utils.mapIndexed
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers.IO
@@ -61,8 +68,9 @@ object ReadManga : CoroutineScope by MainScope() {
     var simulatedChapterSize = 0
     var mCallback: Callback? = null
     var preDownloadTask: Job? = null
-    val downloadedChapters = hashSetOf<Int>()
-    val downloadFailChapters = hashMapOf<Int, Int>()
+    // 与 ReadBook 同口径：预下载协程与下载回调跨线程写 ⇒ 必须用并发容器
+    val downloadedChapters: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+    val downloadFailChapters: MutableMap<Int, Int> = ConcurrentHashMap()
     val downloadScope = CoroutineScope(SupervisorJob() + IO)
     val preDownloadSemaphore = Semaphore(2)
     var rateLimiter = ConcurrentRateLimiter(null)
@@ -198,21 +206,44 @@ object ReadManga : CoroutineScope by MainScope() {
         errorMsg: String = "加载内容失败",
         canceled: Boolean = false
     ) {
+        // 切书竞态：异步取正文期间用户已换书 ⇒ 旧书章节不得写入新书
+        // （下面只校验「下标在当前章 ±1」，两本书都停在相近下标时会串页）
+        if (isCrossBookChapter(chapter.bookUrl, book?.bookUrl)) {
+            AppLog.putDebug("丢弃切书后迟到的漫画正文 index=${chapter.index}")
+            return
+        }
         removeLoading(chapter.index)
         if (canceled || chapter.index !in durChapterIndex - 1..durChapterIndex + 1) {
             return
         }
         when (val offset = chapter.index - durChapterIndex) {
             0 -> {
-                if (content == null) {
+                // M-01：当前源内容为空 / 解析 0 图时，尝试跨源补齐（失败保持原提示）
+                val filled = if (content == null || (content.isEmpty() && !chapter.isVolume)) {
+                    fillFromOtherSource(chapter)
+                } else {
+                    null
+                }
+                val effective = filled ?: content
+                if (effective == null) {
                     mCallback?.loadFail(errorMsg)
                     return
                 }
-                if (content.isEmpty() && !chapter.isVolume) {
+                if (effective.isEmpty() && !chapter.isVolume) {
                     mCallback?.loadFail("正文内容为空")
                     return
                 }
-                val mangaChapter = getManageChapter(chapter, content)
+                var mangaChapter = getManageChapter(chapter, effective)
+                if (mangaChapter.imageCount == 0 && !chapter.isVolume && filled == null) {
+                    // 当前源解析 0 图 ⇒ 再尝试一次跨源补齐
+                    val retry = fillFromOtherSource(chapter)
+                    if (retry != null) {
+                        val filledChapter = getManageChapter(chapter, retry)
+                        if (filledChapter.imageCount > 0) {
+                            mangaChapter = filledChapter
+                        }
+                    }
+                }
                 if (mangaChapter.imageCount == 0 && !chapter.isVolume) {
                     mCallback?.loadFail("正文没有图片")
                     return
@@ -316,6 +347,9 @@ object ReadManga : CoroutineScope by MainScope() {
             }
             loadContent(durChapterIndex - 1)
             saveRead()
+            // 与 moveToNextChapter 对齐：回上一章同样要结算阅读时长并重算预下载范围，
+            // 否则回退后后续章节永不预取（继续下滑时每页都等网络）。
+            curPageChanged()
             return true
         }
         return false
@@ -338,7 +372,7 @@ object ReadManga : CoroutineScope by MainScope() {
                 if (!pageChanged || chapterChanged) {
                     appDb.bookChapterDao.getChapter(book.bookUrl, durChapterIndex)?.let {
                         book.durChapterTitle = it.getDisplayTitle(
-                            ContentProcessor.get(book.name, book.origin).getTitleReplaceRules(),
+                            ContentProcessor.get(book).getTitleReplaceRules(),
                             book.getUseReplaceRule(),
                             replaceBook = book.toReplaceBook()
                         )
@@ -387,11 +421,17 @@ object ReadManga : CoroutineScope by MainScope() {
             }
             preDownloadTask?.cancel()
             preDownloadTask = launch(IO) {
+                // R-SRV-02：统一缓存策略（漫画与文本共用判定，音频域不受低电量限制）
+                val decision = CachePolicy.shouldRun(CacheKind.MANGA, CacheEnv.fromContext())
+                if (decision is CacheDecision.Deny) {
+                    AppLog.put("漫画预下载已跳过：${decision.reason}")
+                    return@launch
+                }
                 //预下载
                 launch {
-                    val maxChapterIndex =
-                        min(durChapterIndex + AppConfig.preDownloadNum, chapterSize)
-                    for (i in durChapterIndex.plus(2)..maxChapterIndex) {
+                    for (i in mangaForwardPreloadRange(
+                        durChapterIndex, AppConfig.preDownloadNum, chapterSize
+                    )) {
                         if (downloadedChapters.contains(i)) continue
                         if ((downloadFailChapters[i] ?: 0) >= 3) continue
                         downloadIndex(i)
@@ -411,8 +451,8 @@ object ReadManga : CoroutineScope by MainScope() {
 
     fun cancelPreDownloadTask() {
         if (curMangaChapter != null && nextMangaChapter != null) {
+            // R-SK26-01：同 ReadBook，不能取消共享 downloadScope，否则正在加载的漫画章也被杀。
             preDownloadTask?.cancel()
-            downloadScope.coroutineContext.cancelChildren()
         }
     }
 
@@ -425,7 +465,10 @@ object ReadManga : CoroutineScope by MainScope() {
         val book = book ?: return
         val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index) ?: return
         if (BookHelp.hasContent(book, chapter)) {
-            downloadedChapters.add(chapter.index)
+            // 只有仍是当前书才记「已下载」，防止切书后旧任务污染新书同号章节
+            if (this@ReadManga.book?.bookUrl == book.bookUrl) {
+                downloadedChapters.add(chapter.index)
+            }
         } else {
             delay(1000)
             if (addLoading(index)) {
@@ -446,12 +489,17 @@ object ReadManga : CoroutineScope by MainScope() {
         val bookSource = bookSource
         if (bookSource != null) {
             downloadNetworkContent(bookSource, scope, chapter, book, semaphore, success = {
-                downloadedChapters.add(chapter.index)
-                downloadFailChapters.remove(chapter.index)
+                // 旧书的迟到回调不得写进新书的下载索引
+                if (this@ReadManga.book?.bookUrl == book.bookUrl) {
+                    downloadedChapters.add(chapter.index)
+                    downloadFailChapters.remove(chapter.index)
+                }
                 contentLoadFinish(chapter, it)
             }, error = {
-                downloadFailChapters[chapter.index] =
-                    (downloadFailChapters[chapter.index] ?: 0) + 1
+                if (this@ReadManga.book?.bookUrl == book.bookUrl) {
+                    // merge 原子自增：并行失败回调不能丢计数（丢了会无限重试）
+                    downloadFailChapters.merge(chapter.index, 1, Int::plus)
+                }
                 contentLoadFinish(chapter, null)
             }, cancel = {
                 contentLoadFinish(chapter, null, canceled = true)
@@ -511,26 +559,29 @@ object ReadManga : CoroutineScope by MainScope() {
         if (!AppConfig.syncBookProgress) return
         val book = book ?: return
         Coroutine.async {
-            AppWebDav.getBookProgress(book)
+            AppWebDav.getBookProgressResult(book)
         }.onError {
             AppLog.put("拉取阅读进度失败", it)
-        }.onSuccess { progress ->
-            if (progress == null || progress.durChapterIndex < book.durChapterIndex ||
-                (progress.durChapterIndex == book.durChapterIndex
-                        && progress.durChapterPos < book.durChapterPos)
-            ) {
-                // 服务器没有进度或者进度比服务器快，上传现有进度
-                Coroutine.async {
-                    AppWebDav.uploadBookProgress(BookProgress(book), uploadSuccessAction)
-                    book.update()
-                }
-            } else if (progress.durChapterIndex > book.durChapterIndex ||
-                progress.durChapterPos > book.durChapterPos
-            ) {
-                // 进度比服务器慢，执行传入动作
-                newProgressAction?.invoke(progress)
-            } else {
-                syncSuccessAction?.invoke()
+        }.onSuccess { fetch ->
+            // T0-09：与文本阅读同口径 —— 拉取失败绝不用本地覆盖云端
+            when (ProgressSyncPolicy.decide(
+                fetch, book.durChapterIndex, book.durChapterPos
+            )) {
+                ProgressSyncPolicy.Action.SKIP ->
+                    AppLog.put("跳过本次进度同步：云端进度拉取失败（保留本地，不覆盖云端）")
+
+                ProgressSyncPolicy.Action.UPLOAD ->
+                    Coroutine.async {
+                        AppWebDav.uploadBookProgress(BookProgress(book), book, uploadSuccessAction)
+                        book.update()
+                    }
+
+                ProgressSyncPolicy.Action.DOWNLOAD ->
+                    (fetch as? ProgressSyncPolicy.Fetch.Ok)?.progress?.let {
+                        newProgressAction?.invoke(it)
+                    }
+
+                ProgressSyncPolicy.Action.SAME -> syncSuccessAction?.invoke()
             }
         }
     }
@@ -569,6 +620,11 @@ object ReadManga : CoroutineScope by MainScope() {
             if (simulatedChapterSize > 0 && durChapterIndex > simulatedChapterSize - 1) {
                 durChapterIndex = simulatedChapterSize - 1
             }
+            // 目录重排后旧索引失效，必须与 resetData/upData 同口径清空
+            synchronized(this) {
+                downloadedChapters.clear()
+                downloadFailChapters.clear()
+            }
             if (mCallback == null) {
                 clearMangaChapter()
             } else if (loadContent) {
@@ -595,6 +651,20 @@ object ReadManga : CoroutineScope by MainScope() {
         preDownloadTask = null
         downloadScope.coroutineContext.cancelChildren()
         coroutineContext.cancelChildren()
+    }
+
+    /**
+     * M-01：跨源补齐（仅当前章；卷 / 关闭开关时直接跳过）。
+     *
+     * 失败、超时、无候选一律返回 null，由调用方保持原有的「加载失败」提示；不抛异常、不阻塞其它章节。
+     */
+    private suspend fun fillFromOtherSource(chapter: BookChapter): String? {
+        val book = book ?: return null
+        if (chapter.isVolume) return null
+        if (!AppConfig.mangaMultiSourceFill) return null
+        return kotlin.runCatching {
+            MangaSourceFiller.fill(book, chapter, enabled = true)
+        }.getOrNull()
     }
 
     private suspend fun getManageChapter(chapter: BookChapter, content: String): MangaChapter {
@@ -681,4 +751,35 @@ object ReadManga : CoroutineScope by MainScope() {
         fun showLoading()
         fun startLoad()
     }
+}
+
+/**
+ * 切书守卫：章节归属与当前书不一致时返回 true（迟到回调必须丢弃）。
+ *
+ * 背景：`loadContent`/`download` 的异步回调只校验「章节下标在当前章 ±1」，切书后若新书
+ * 当前下标恰好落在旧章下标附近（常见：两本书都停在第 0/1 章），旧书页会被写成新书的当前章，
+ * 表现为「打开 B 书却显示 A 书的图」。空/未知归属保持兼容放行（老数据不误杀）。
+ */
+internal fun isCrossBookChapter(chapterBookUrl: String?, currentBookUrl: String?): Boolean =
+    !chapterBookUrl.isNullOrBlank() && !currentBookUrl.isNullOrBlank() && chapterBookUrl != currentBookUrl
+
+/**
+ * 漫画**前向**预下载区间（纯函数）。
+ *
+ * 缺陷背景：原实现 `min(current + num, chapterSize)` 把「章节数」当成「最大下标」，
+ * 读到倒数几章时区间末项会等于 `chapterSize`（越界下标）⇒ `downloadIndex` 进入
+ * `index > chapterSize - 1` 分支，每轮白白触发一次 `upToc()` 联网刷新。
+ * 最大合法下标应为 `chapterSize - 1`。
+ *
+ * @return 需要预取的章节下标区间（可能为空）；`num < 2` 或空书返回空区间
+ */
+internal fun mangaForwardPreloadRange(
+    currentIndex: Int,
+    preDownloadNum: Int,
+    chapterCount: Int,
+): IntRange {
+    if (preDownloadNum < 2 || chapterCount <= 0) return IntRange.EMPTY
+    val maxIndex = minOf(currentIndex + preDownloadNum, chapterCount - 1)
+    val start = currentIndex + 2
+    return if (start > maxIndex) IntRange.EMPTY else start..maxIndex
 }

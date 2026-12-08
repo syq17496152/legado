@@ -7,20 +7,19 @@ import io.legado.app.web.mcp.tools.SourceDebugTools
 /**
  * L3 调试观测工具提供者 —— **debug 变体实现（真实）**（web-mcp-productization 二期 · 修正版 §1.6.2）。
  *
- * **红线（REQ-2-403）**：14 个 L3 工具**只能编入 debug 变体**，release 包内物理不存在。
+ * **红线（REQ-2-403）**：16 个 L3 工具**只能编入 debug 变体**，release 包内物理不存在。
  *
  * **机制（实测修正，2026-09-29）**：原设计"`src/main` 空实现 + `src/debug` 同包同名 `object` 覆盖"
  * **不成立** —— Android sourceSet 覆盖对**类**无效（debug 变体编译输入是 `main + debug` 的并集），
  * 依原稿落地会立即报 `Redeclaration: DebugToolProvider`。修正为**按变体拆 sourceSet**：
- * - 本文件（`src/debug/`）= 真实 14 个 L3 工具；
+ * - 本文件（`src/debug/`）= 真实 16 个 L3 工具；
  * - `src/release/java/.../mcp/DebugToolProvider.kt` = 空实现；
  * - `src/main` **不放**该符号 ⇒ 每个变体恰好拿到一份。
  *
  * 详细论证与反哺记录见 `src/release/.../DebugToolProvider.kt` 的类注释与 design §1.6.2。
  *
- * **本文件按 tasks 5.12 增量补齐**：14 个 L3 工具 = 源测试 5 + 订阅测试 2 + 校验 2 + 诊断 5。
- * 当前已落地"不依赖尚未建成的调试读出层"的 `perf_metrics_get`；其余 13 个随 §5.6–5.13
- * （`AppLogBuffer` / `NetworkLogStore` / `SourceDebugKernel` / `SourceStepTracer`）落地后追加。
+ * **本文件按 tasks 5.12 增量补齐**：16 个 L3 工具 = 性能 1 + 源/订阅调试 11 + 诊断 4。
+ * WS-H / AD-29 追加 `source_login_check` / `source_video_test`（源/订阅调试 9→11）。
  */
 object DebugToolProvider {
 
@@ -53,8 +52,8 @@ object DebugToolProvider {
     )
 
     /**
-     * 14 个 L3 工具（tasks 5.12）：
-     * 性能 1（`perf_metrics_get`）+ 源/订阅调试 9（[SourceDebugTools]）+ 诊断 4（[DiagnosticsTools]）。
+     * 16 个 L3 工具（tasks 5.12 + WS-H AD-29）：
+     * 性能 1（`perf_metrics_get`）+ 源/订阅调试 11（[SourceDebugTools]）+ 诊断 4（[DiagnosticsTools]）。
      *
      * 三者都是 **debug sourceSet** 才有的符号 ⇒ release 包内物理不存在（REQ-2-403）。
      */

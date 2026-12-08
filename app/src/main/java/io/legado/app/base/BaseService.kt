@@ -1,12 +1,14 @@
 package io.legado.app.base
 
 import android.content.Intent
+import android.app.Notification
 import android.os.Build
 import android.os.IBinder
 import androidx.annotation.CallSuper
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.constant.AppLog
 import io.legado.app.help.LifecycleHelp
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.lib.permission.Permissions
@@ -90,6 +92,43 @@ abstract class BaseService : LifecycleService() {
      */
     open fun startForegroundNotification() {
 
+    }
+
+    /**
+     * NB-01：前台服务类型。Android 15 对 `dataSync` 有 24h 累计 6h 上限，
+     * 常驻型服务（Web/MCP/AI 保活）改用 `specialUse`；API 29~33 仍用 `dataSync`（低版本无 specialUse）。
+     *
+     * 命名避开 `foregroundServiceType`：Android 29+ 的 `Service.getForegroundServiceType()` 已存在同签名，
+     * 直接声明会同 JVM 签名冲突（编译报 "Inherited platform declarations clash"）。
+     */
+    protected open val startForegroundType: Int
+        get() = ForegroundServiceTypePolicy.typeForSdk(Build.VERSION.SDK_INT)
+
+    /**
+     * NB-01：带类型的前台化（Android 14+ 运行时类型必须与 Manifest 声明一致）。
+     *
+     * 降级链：三参启动失败 ⇒ 回退两参（旧系统/声明匹配时仍可用）⇒ 再失败只记 ERROR，不抛到主线程。
+     * 为什么必须兜底：前台化失败会直接抛 `MissingForegroundServiceTypeException`/`SecurityException`，
+     * 在 `onStartCommand` 里无人捕获 ⇒ 进程崩溃（比"服务被静默停止"更糟）。
+     */
+    protected fun startForegroundCompat(
+        id: Int,
+        notification: Notification,
+        type: Int = startForegroundType
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                startForeground(id, notification, type)
+                return
+            } catch (e: Exception) {
+                AppLog.putError("前台服务类型启动失败 type=$type，回退两参", e)
+            }
+        }
+        try {
+            startForeground(id, notification)
+        } catch (e: Exception) {
+            AppLog.putError("前台服务启动失败 id=$id", e)
+        }
     }
 
     /**

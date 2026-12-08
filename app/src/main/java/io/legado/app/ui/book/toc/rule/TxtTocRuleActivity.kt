@@ -28,9 +28,11 @@ import androidx.viewbinding.ViewBinding
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.help.DirectLinkUpload
+import io.legado.app.ui.association.showShibbolethDialog
 import io.legado.app.ui.association.ImportTxtTocRuleDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.qrcode.QrCodeResult
+import io.legado.app.ui.source.recycle.showRecycleMoveUndo
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeSuggestionTextInputDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
@@ -39,6 +41,7 @@ import io.legado.app.ui.widget.components.MenuAction
 import io.legado.app.utils.ACache
 import io.legado.app.utils.GSON
 import io.legado.app.utils.isAbsUrl
+import io.legado.app.utils.ShibbolethCodec
 import io.legado.app.utils.launch
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showDialogFragment
@@ -82,8 +85,14 @@ class TxtTocRuleActivity : VMBaseActivity<ViewBinding, TxtTocRuleViewModel>(),
                 initialValue = uri.toString(),
                 readOnly = true,
                 positiveText = getString(R.string.copy_text),
+                // T1-52：与书源/订阅源/替换规则对齐 —— https 直链才给「口令」出口
+                neutralText = getString(R.string.shibboleth)
+                    .takeIf { ShibbolethCodec.canEncodeUrl(uri.toString()) },
                 onPositive = {
                     sendToClip(uri.toString())
+                },
+                onNeutral = {
+                    showShibbolethDialog(uri.toString(), ShibbolethCodec.TOC_RULE)
                 }
             )
         }
@@ -194,6 +203,11 @@ class TxtTocRuleActivity : VMBaseActivity<ViewBinding, TxtTocRuleViewModel>(),
         val selection = selectedRules
         return listOf(
             MenuAction(
+                icon = Icons.Default.Delete,
+                title = getString(R.string.move_selected_to_recycle_bin),
+                onClick = { selectionMoveToRecycleBin() }
+            ),
+            MenuAction(
                 icon = Icons.Default.CheckCircle,
                 title = getString(R.string.enable_selection),
                 onClick = { viewModel.enableSelection(*selection.toTypedArray()) }
@@ -235,6 +249,11 @@ class TxtTocRuleActivity : VMBaseActivity<ViewBinding, TxtTocRuleViewModel>(),
             ),
             MenuAction(
                 icon = Icons.Default.Delete,
+                title = getString(R.string.move_to_recycle_bin),
+                onClick = { moveToRecycleBin(index) }
+            ),
+            MenuAction(
+                icon = Icons.Default.Delete,
                 title = getString(R.string.delete),
                 // 原为 `tint = Color.Unspecified` 占位：该值经 SettingsSelectableRow 薄壳转换后本就不生效
                 // （薄壳不消费 tint），删除项一直没有警示色 ⇒ 改走 danger 通道（与书源管理基线一致）
@@ -256,6 +275,33 @@ class TxtTocRuleActivity : VMBaseActivity<ViewBinding, TxtTocRuleViewModel>(),
         currentRules.getOrNull(index)?.let {
             del(it)
         }
+    }
+
+    /** 行菜单 → 移入回收站确认 */
+    private fun moveToRecycleBin(index: Int) {
+        currentRules.getOrNull(index)?.let { rule ->
+            showComposeConfirmDialog(
+                title = getString(R.string.draw),
+                message = getString(R.string.move_to_recycle_bin_msg) + "\n" + rule.name,
+                positiveText = getString(R.string.yes),
+                negativeText = getString(R.string.no),
+                onPositive = { viewModel.moveToRecycleBin(rule) }
+            )
+        }
+    }
+
+    /** 批量移入回收站。 */
+    private fun selectionMoveToRecycleBin() {
+        val selection = selectedRules
+        if (selection.isEmpty()) return
+        viewModel.moveToRecycleBin(*selection.toTypedArray())
+        selectAll(false)
+        showRecycleMoveUndo(
+            binding.root,
+            io.legado.app.help.source.SourceRecycleBinHelp.TYPE_TXT_TOC_RULE,
+            selection.map { it.id.toString() },
+            selection.size
+        )
     }
 
     private fun del(source: TxtTocRule) {

@@ -21,6 +21,7 @@ import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.BookVideoCache
 import io.legado.app.help.book.CacheBookManifest
 import io.legado.app.help.book.CacheManifestHelper
+import io.legado.app.help.book.OfflineWordCount
 import io.legado.app.help.book.cacheGroupKey
 import io.legado.app.help.book.cacheRemoteKey
 import io.legado.app.help.book.cacheSourceKey
@@ -36,6 +37,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.analyzeRule.AnalyzeUrl.Companion.getMediaRequest
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.GSON
+import io.legado.app.utils.StringUtils
 import io.legado.app.utils.externalCache
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.fromJsonObject
@@ -306,6 +308,48 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
         )
     }
 
+    /**
+     * W2-3.6（U-P0-10）：**离线字数重算**。
+     *
+     * 只读本地章节表与缓存正文（**不触网**）：单章优先用目录自带 `wordCount`，缺失时读缓存正文
+     * 的字符数（与 `BookHelp.saveText` 口径一致）。书架 `wordCount` 有变化才写库，返回更新本数。
+     *
+     * 上限说明：单本最多统计 [MAX_RECOMPUTE_CHAPTERS] 章，避免超大目录一次重算拖慢 IO；
+     * 本地书/音频/图片/视频不计（它们的字数口径不同）。
+     */
+    suspend fun recomputeWordCounts(books: List<Book>): Int = withContext(Dispatchers.IO) {
+        var updated = 0
+        books.asSequence()
+            .filter { !it.isLocal && !it.isAudio && !it.isImage && !it.isVideo }
+            .forEach { book ->
+                val chapters = appDb.bookChapterDao.getChapterList(book.bookUrl)
+                    .asSequence()
+                    .filterNot { it.isVolume }
+                    .take(MAX_RECOMPUTE_CHAPTERS)
+                    .toList()
+                if (chapters.isEmpty()) return@forEach
+                val cacheDir = BookHelp.getCacheDir(book)
+                val total = OfflineWordCount.total(chapters.map { chapter ->
+                    val declared = OfflineWordCount.parseFormatted(chapter.wordCount)
+                    if (declared > 0) return@map declared
+                    val cachedText = BookHelp.getChapterCacheFileNames(book, chapter)
+                        .asSequence()
+                        .map { File(cacheDir, it) }
+                        .firstOrNull { it.isFile }
+                        ?.let { file -> runCatching { file.readText() }.getOrNull() }
+                    OfflineWordCount.chapterCount(cachedText)
+                })
+                if (total <= 0) return@forEach
+                val formatted = StringUtils.wordCountFormat(total)
+                if (formatted != book.wordCount) {
+                    book.wordCount = formatted
+                    appDb.bookDao.update(book)
+                    updated++
+                }
+            }
+        updated
+    }
+
     fun deleteBookCache(item: CacheBookItem, target: CacheDeleteTarget, onDone: (CacheDeleteResult) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
@@ -369,6 +413,9 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
     }
 
     private fun deleteLocalCache(book: Book) {
+        // 先停掉该书的批量缓存任务：原实现只删目录，缓存循环会继续下载下一章并把缓存立刻写回来
+        // （用户看到「删除后缓存又出现了」）。
+        CacheBook.cacheBookMap[book.bookUrl]?.stop()
         deleteAudioMediaCache(book)
         BookHelp.clearCache(book)
         CacheManifestHelper.delete(book)
@@ -1118,7 +1165,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
                 val payloadDir = resolveCachePayloadDir(unzipDir, "manifest.json")
                 val manifestFile = File(payloadDir, "manifest.json")
                 GSON.fromJsonObject<AudioCacheManifest>(
-                    manifestFile.readTextLimited(CACHE_MANIFEST_MAX_BYTES)
+                    manifestFile.readTextLimited(CacheManifestHelper.MAX_MANIFEST_BYTES)
                 ).getOrNull()
                     ?.chapterList()
                     ?.count { chapter ->
@@ -1163,7 +1210,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             ?.let {
                 runCatching {
                     GSON.fromJsonObject<AudioCacheManifest>(
-                        it.readTextLimited(CACHE_MANIFEST_MAX_BYTES)
+                        it.readTextLimited(CacheManifestHelper.MAX_MANIFEST_BYTES)
                     ).getOrNull()
                 }.getOrNull()
             }
@@ -1348,7 +1395,9 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
 
     private companion object {
         private const val SELECTED_SOURCE_CACHE_KEY = "cacheManageSelectedSourceKeys"
-        private const val CACHE_MANIFEST_MAX_BYTES = 2L * 1024L * 1024L
+
+        /** W2-3.6：单本离线字数重算的章节上限（防超大目录一次重算拖慢 IO）。 */
+        private const val MAX_RECOMPUTE_CHAPTERS = 5_000
         private val CACHE_PACKAGE_ZIP_LIMITS = SafeZipLimits(
             maxEntries = 50_000,
             maxEntryBytes = 1024L * 1024L * 1024L,
@@ -1368,7 +1417,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             context.getString(R.string.cache_manage_download_failed_simple)
         }
         val audioManifest = GSON.fromJsonObject<AudioCacheManifest>(
-            manifestFile.readTextLimited(CACHE_MANIFEST_MAX_BYTES)
+            manifestFile.readTextLimited(CacheManifestHelper.MAX_MANIFEST_BYTES)
         ).getOrNull()
             ?: throw IllegalArgumentException(context.getString(R.string.cache_manage_download_failed_simple))
         runCatching { audioManifest.validateForRestore(book.bookUrl) }

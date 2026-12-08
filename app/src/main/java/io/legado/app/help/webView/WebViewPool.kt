@@ -62,8 +62,18 @@ object WebViewPool {
     private val globalMaxCached = max(AppConfig.updateCacheThreadCount / 10, 5).coerceAtMost(15)
     private const val IDLE_TIME_OUT: Long = 5 * 60 * 1000 // 闲置5分钟后销毁
     private const val IDLE_TIME_OUT_LAST: Long = 30 * 60 * 1000 // 最后一个闲置30分钟后销毁
-    private const val SCOPED_WEB_VIEW_MAX_NUM = 2
-    private const val SCOPED_IDLE_TIME_OUT: Long = 30 * 1000
+
+    /**
+     * NF-07 O3-C2：限定域池上限 3、空闲 180s（常量口径见 [WebViewPoolPolicy]）。
+     *
+     * 原 2/30s 会让「返回/进详情 >30s 再进」必然冷建；实测第 2 次进入仍 ~5s。
+     * 上限与空闲时长仍受 [effectiveMaxCached] 的内存水位裁剪。
+     */
+    internal const val SCOPED_WEB_VIEW_MAX_NUM = WebViewPoolPolicy.SCOPED_MAX
+    internal const val SCOPED_IDLE_TIME_OUT: Long = WebViewPoolPolicy.SCOPED_IDLE_MS
+
+    /** NF-07 O3-C1：视图销毁后的延后回收时长（3 分钟），给「返回后再进」保留热实例 */
+    const val SCOPED_DESTROY_DELAY_MS: Long = WebViewPoolPolicy.SCOPED_DESTROY_DELAY_MS
     private val cleanupScope by lazy { CoroutineScope(Dispatchers.IO + SupervisorJob()) }
     private val pools = mutableMapOf<Scope, ScopePool>()
 
@@ -73,8 +83,38 @@ object WebViewPool {
      */
     private var maxCachedOverride: Int? = null
 
+    /**
+     * NF-07 O3-C4：限定域池的压力上限覆盖（只作用于 DISCOVERY/RSS）。
+     * 内存 MODERATE/LOW 时降为 2；NORMAL 清空；CRITICAL 由 [maxCachedOverride]=0 统一归零。
+     */
+    private var scopedMaxOverride: Int? = null
+
     private fun effectiveMaxCached(scopePool: ScopePool): Int =
-        maxCachedOverride ?: scopePool.maxCached
+        WebViewPoolPolicy.effectiveMax(
+            base = scopePool.maxCached,
+            isScoped = scopePool.scope != Scope.GLOBAL,
+            globalOverride = maxCachedOverride,
+            scopedOverride = scopedMaxOverride
+        )
+
+    /**
+     * NB-12a（G-2）：池状态埋点。此前只有销毁日志，无法判断「复用 vs 冷建」与并发占用。
+     * 字段契约集中定义在 [WebViewPoolMetrics]（含单测），此处只负责取当前计数。
+     */
+    private fun logPoolEvent(step: String, scope: Scope, state: String) {
+        val scopePool = pools[scope] ?: return
+        AppLog.putEvent(
+            scene = "webview",
+            step = step,
+            extras = WebViewPoolMetrics.fields(
+                scope = scope.name,
+                idle = scopePool.idlePool.size,
+                inUse = scopePool.inUsePool.size,
+                resetting = scopePool.resettingPool.size,
+                state = state
+            )
+        )
+    }
 
     private fun pool(scope: Scope): ScopePool {
         return pools.getOrPut(scope) {
@@ -106,8 +146,18 @@ object WebViewPool {
         val scopePool = pool(scope)
         scopePool.destroyJob?.cancel()
         scopePool.destroyJob = null
-        val pooledWebView = if (scopePool.idlePool.isNotEmpty()) {
-            scopePool.idlePool.pop() // 复用闲置实例
+        val isColdCreate = scopePool.idlePool.isEmpty()
+        val pooledWebView = if (!isColdCreate) {
+            val cached = scopePool.idlePool.pop() // 复用闲置实例
+            // T1-40：闲置实例可能仍挂在旧父容器（切换时序错乱 / 未 release）⇒ 复用前必须摘除
+            if (cached.isInUse) {
+                AppLog.putDebugWithTag("WebViewPool", "idle WebView still inUse, create new instead")
+                destroyOnMainThread(cached.realWebView)
+                createNewWebView(scope)
+            } else {
+                detachIfAttached(cached)
+                cached
+            }
         } else {
             if (scopePool.needInitialize) {
                 scopePool.needInitialize = false
@@ -128,7 +178,22 @@ object WebViewPool {
         }
         scopePool.inUsePool[pooledWebView.id] = pooledWebView
         pooledWebView.realWebView.setBackgroundColor(Color.TRANSPARENT)
+        // NB-12a：复用/冷建决策落日志（此前只能从 Chromium 进程推断）
+        logPoolEvent("pool_acquire", scope, WebViewPoolMetrics.acquireState(isColdCreate))
         return pooledWebView
+    }
+
+    /**
+     * T1-40：复用前摘除残留父容器。
+     *
+     * 闲置实例理论上应已 `removeView`，但页面切换时序错乱 / 宿主漏 release 时会残留；
+     * 直接复用会表现为「新页面偶发空白」或「同实例被两个容器同时持有」。
+     */
+    private fun detachIfAttached(pooledWebView: PooledWebView): Boolean {
+        val parent = pooledWebView.realWebView.parent as? ViewGroup ?: return false
+        AppLog.putDebugWithTag("WebViewPool", "pooled WebView still attached, detach before reuse")
+        parent.removeView(pooledWebView.realWebView)
+        return true
     }
 
     // 释放WebView回池
@@ -143,12 +208,14 @@ object WebViewPool {
             pooledWebView.pendingDestroy = false
             pooledWebView.isDestroyed = true
             destroyOnMainThread(pooledWebView.realWebView)
+            logPoolEvent("pool_release", pooledWebView.scope, WebViewPoolMetrics.releaseState(WebViewPoolMetrics.ReleaseReason.PRESSURE))
             return
         }
         if (scopePool.inUsePool.remove(pooledWebView.id) == null) {
             scopePool.resettingPool.remove(pooledWebView.id)
             pooledWebView.isDestroyed = true
             destroyOnMainThread(pooledWebView.realWebView)
+            logPoolEvent("pool_release", pooledWebView.scope, WebViewPoolMetrics.releaseState(WebViewPoolMetrics.ReleaseReason.NOT_IN_USE))
             return
         }
         scopePool.resettingPool[pooledWebView.id] = pooledWebView
@@ -183,6 +250,7 @@ object WebViewPool {
                 scopePool.resettingPool.remove(pooledWebView.id)
                 pooledWebView.isDestroyed = true
                 destroyOnMainThread(pooledWebView.realWebView)
+                logPoolEvent("pool_release", pooledWebView.scope, WebViewPoolMetrics.releaseState(WebViewPoolMetrics.ReleaseReason.POOL_FULL))
                 return
             }
             webViewClient = object: SilentSslWebViewClient() {
@@ -215,11 +283,32 @@ object WebViewPool {
                         if (!pooledWebView.isDestroyed) {
                             scopePool.idlePool.push(pooledWebView)
                             startCleanupTimer(scopePool)
+                            // NB-12a：回收成功落池（idle 增长是复用率与内存占用的直接指标）
+                            logPoolEvent("pool_release", pooledWebView.scope, WebViewPoolMetrics.releaseState(WebViewPoolMetrics.ReleaseReason.IDLE))
                         }
                     }
                 }
             }
             loadUrl(BLANK_HTML)
+        }
+    }
+
+    /**
+     * NF-07 O3-C3：进页预热 1 个限定域实例（只创建、不加载业务页面）。
+     *
+     * 小堆 / 非 NORMAL 内存 / 已有闲置实例时跳过；创建与释放都在主线程执行。
+     */
+    fun preheat(scope: Scope) {
+        if (scope == Scope.GLOBAL) return
+        if (MemoryPressure.isSmallHeap) return
+        if (synchronized(this) { pool(scope).idlePool.isNotEmpty() }) return
+        mainHandler.post {
+            if (MemoryPressure.refreshLevel() != MemoryPressure.PressureLevel.NORMAL) return@post
+            if (synchronized(this) { pool(scope).idlePool.isNotEmpty() }) return@post
+            kotlin.runCatching {
+                val pooled = acquire(appCtx, scope)
+                release(pooled)
+            }
         }
     }
 
@@ -286,14 +375,23 @@ object WebViewPool {
         when (level) {
             MemoryPressure.PressureLevel.NORMAL -> {
                 maxCachedOverride = null
+                scopedMaxOverride = null
             }
 
             MemoryPressure.PressureLevel.MODERATE,
-            MemoryPressure.PressureLevel.LOW -> trimMemory()
+            MemoryPressure.PressureLevel.LOW -> {
+                // NF-07 O3-C4：承压时限定域池上限降为 2（全局池不变）
+                scopedMaxOverride = WebViewPoolPolicy.SCOPED_PRESSURE_MAX
+                trimMemory()
+            }
 
             MemoryPressure.PressureLevel.CRITICAL -> {
                 trimMemory()
                 maxCachedOverride = 0
+                scopedMaxOverride = null
+                // NF-07 O3-C4：限定域池立即销毁（设计 §2.2 C4）
+                destroyScope(Scope.DISCOVERY)
+                destroyScope(Scope.RSS)
                 forEachInUse { pooled ->
                     if (pooled.protected) return@forEachInUse
                     pooled.pendingDestroy = true
@@ -415,12 +513,17 @@ object WebViewPool {
                 val toRemove = mutableListOf<PooledWebView>()
                 var shouldCancel = false
                 synchronized(this@WebViewPool) {
+                    val idleSize = scopePool.idlePool.size
                     for ((index, pooled) in scopePool.idlePool.withIndex()) {
-                        val timeout = if (index == 0) {
-                            scopePool.lastIdleTimeout
-                        } else {
-                            scopePool.idleTimeout
-                        }
+                        // 修复（2026-12-04）：Stack 下标 0 是**最早 push 的最旧实例**，pop 复用取的是末尾
+                        // （最近释放的最热实例）。原实现把长超时给 index==0 ⇒ 最旧的留 30 分钟、
+                        // 最热的 5 分钟被销毁，5~30 分钟内返回必然冷建。长超时只给队尾。
+                        val timeout = WebViewPoolPolicy.idleTimeoutFor(
+                            index = index,
+                            size = idleSize,
+                            idleMs = scopePool.idleTimeout,
+                            lastIdleMs = scopePool.lastIdleTimeout
+                        )
                         if (now - pooled.lastUseTime > timeout) {
                             toRemove.add(pooled)
                         }

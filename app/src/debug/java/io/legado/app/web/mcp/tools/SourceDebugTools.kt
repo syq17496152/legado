@@ -15,9 +15,12 @@ import io.legado.app.web.mcp.McpTool
  * **红线（REQ-2-403）**：本文件位于 `src/debug/` sourceSet ⇒ **只编入 debug 变体**，release 包内物理不存在。
  * 业务能力全部在 main 变体的 [SourceDebugKernel]，本文件只做「元数据 + 入参 Schema + 委派」。
  *
- * **口径（宁严不宽）**：9 个工具**级别均为 [TokenManager.Level.MANAGE]**，且 `readOnlyHint` **一律 false**
+ * **口径（宁严不宽）**：11 个工具**级别均为 [TokenManager.Level.MANAGE]**，且 `readOnlyHint` **一律 false**
  * —— 即使语义上多为"只读探测"，L3 测试工具按 spec 保守口径**不向 AI 声明只读安全**
  * （它们会发起任意网络请求 / 触发源规则解析，非纯读取）。
+ *
+ * WS-H / AD-29 新增：`source_login_check`（登录态摘要）、`source_video_test`（视频取流探针），
+ * 与 App 调试页 / REST 同源（[SourceDebugKernel.loginCheck] / [SourceDebugKernel.videoProbe]）。
  */
 object SourceDebugTools {
 
@@ -100,7 +103,8 @@ object SourceDebugTools {
             title = "书源正文测试",
             description = "L3 调试工具，仅 debug 包可用。拉正文测试：返回正文字符数 + 前 200 字片段。" +
                 "失败时 step 指出失败环节（source/info/toc/content）；正文环节失败会声明" +
-                "「未定位到具体规则行」（既有 API 能力边界）。结构化返回（success/step/elapsedMs/detail/error）。",
+                "「未定位到具体规则行」（既有 API 能力边界）。结构化返回（success/step/elapsedMs/detail/error）。" +
+                "视频源请用 source_video_test 取流。",
             domain = MCP_DOMAIN_SOURCE,
             level = TokenManager.Level.MANAGE,
             readOnlyHint = false,
@@ -231,6 +235,52 @@ object SourceDebugTools {
             inputSchema = McpJsonSchema.singleRequiredString("rssSourceUrl", "订阅源地址（sourceUrl）"),
         ) { args ->
             SourceDebugKernel.validateRssSource(args.requireStr("rssSourceUrl"))
+        },
+
+        McpTool(
+            name = "source_login_check",
+            title = "源登录态检查",
+            description = "L3 调试工具，仅 debug 包可用。自动识别书源/订阅源，返回登录态摘要" +
+                "（是否配置 loginUrl/登录JS/登录UI + Cookie 数量；只回数量不返回内容）。" +
+                "结构化返回（success/elapsedMs/detail/error）。",
+            domain = MCP_DOMAIN_SOURCE,
+            level = TokenManager.Level.MANAGE,
+            readOnlyHint = false,
+            timeoutMs = LONG_TASK_TIMEOUT_MS,
+            asyncEligible = true,
+            inputSchema = McpJsonSchema.singleRequiredString("sourceUrl", "源地址（bookSourceUrl 或订阅源 sourceUrl）"),
+        ) { args ->
+            SourceDebugKernel.loginCheck(args.requireStr("sourceUrl"))
+        },
+
+        McpTool(
+            name = "source_video_test",
+            title = "视频取流测试",
+            description = "L3 调试工具，仅 debug 包可用。视频取流探针：形态（直链/MPD/HTML）→ 嗅探 → " +
+                "线路 → 集数 → 播放地址（打码）。书源取 bookUrl+chapterIndex，订阅源取文章 link+sort。" +
+                "结构化返回（success/step/elapsedMs/detail/error）。",
+            domain = MCP_DOMAIN_SOURCE,
+            level = TokenManager.Level.MANAGE,
+            readOnlyHint = false,
+            timeoutMs = LONG_TASK_TIMEOUT_MS,
+            asyncEligible = true,
+            inputSchema = McpJsonSchema.of(
+                required = mapOf("sourceUrl" to TYPE_STRING, "targetUrl" to TYPE_STRING),
+                optional = mapOf("chapterIndex" to TYPE_INTEGER, "sort" to TYPE_STRING),
+                descriptions = mapOf(
+                    "sourceUrl" to "源地址（bookSourceUrl 或订阅源 sourceUrl）",
+                    "targetUrl" to "书源书籍详情页地址（bookUrl）或订阅文章链接（link）",
+                    "chapterIndex" to "书源章节序号（默认 0，仅书源生效）",
+                    "sort" to "订阅文章分类（可选，仅订阅源生效）",
+                )
+            ),
+        ) { args ->
+            SourceDebugKernel.videoProbe(
+                sourceUrl = args.requireStr("sourceUrl"),
+                targetUrl = args.requireStr("targetUrl"),
+                chapterIndex = args.int("chapterIndex", 0),
+                sort = args.str("sort").orEmpty(),
+            )
         },
     )
 }

@@ -132,9 +132,9 @@ class ExploreShowActivity : VMBaseActivity<ViewBinding, ExploreShowViewModel>() 
      * 与原 XML（`activity_explore_show.xml`）的**逐一对应关系**：
      *  · 根 `ConstraintLayout` → `composeShell` 合成壳（`binding.root`）
      *  · `compose_top_bar`(ComposeView) → 页内直接渲染 `GlassTopAppBar`（内容逐行不变）
-     *  · `content_view`(`DynamicFrameLayout`，`0dp` + 上下约束) 内嵌 `compose_list`(ComposeView)
+     *  · 原 `content_view`（纯容器，`0dp` + 上下约束）内嵌 `compose_list`(ComposeView)
      *    → `Box(weight(1f))` 单点承载列表 Composition
-     *    （**实测本页从不调用 `DynamicFrameLayout` 的 ViewSwitcher API ⇒ 退化为普通容器**，同 `activity_rss_search` 的 `content_view` 先例）
+     *    （本页从未使用任何内容状态切换能力 ⇒ 原 XML 该处只是普通容器，行为等价）
      */
     @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
     private fun initComposeContent() {
@@ -236,6 +236,8 @@ class ExploreShowActivity : VMBaseActivity<ViewBinding, ExploreShowViewModel>() 
             bookshelfTick.intValue++
         }
         viewModel.initData(intent)
+        // NF-07 O3-C3：首帧后异步预热 1 个 WebView 实例（低内存/小堆/已有闲置实例时自动跳过）
+        binding.root.post { WebViewPool.preheat(WebViewPool.Scope.DISCOVERY) }
     }
 
     /**
@@ -361,12 +363,16 @@ class ExploreShowActivity : VMBaseActivity<ViewBinding, ExploreShowViewModel>() 
     }
 
     override fun onPause() {
-        WebViewPool.scheduleDestroyScope(WebViewPool.Scope.DISCOVERY)
+        // NF-07 O3-C1：onPause 不再计划销毁（交给空闲超时 + 内存闸门），避免返回即冷建
         super.onPause()
     }
 
     override fun onDestroy() {
-        WebViewPool.destroyScope(WebViewPool.Scope.DISCOVERY)
+        // NF-07 O3-C1：销毁延后 3 分钟回收，保留热实例；立即销毁由压力闸门/进程退出负责
+        WebViewPool.scheduleDestroyScope(
+            WebViewPool.Scope.DISCOVERY,
+            WebViewPool.SCOPED_DESTROY_DELAY_MS
+        )
         super.onDestroy()
     }
 }

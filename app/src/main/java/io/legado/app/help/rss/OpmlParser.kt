@@ -60,8 +60,12 @@ object OpmlParser {
     /** 文本入口（单测直接喂字符串）。 */
     fun parseText(text: String): OpmlParseResult {
         if (text.isBlank()) return OpmlParseResult.Error(OpmlParseResult.Reason.INVALID)
+        // 体积上限必须在文本入口同样生效：生产导入走的是 parseText（Web/MCP 直接传入文本），
+        // 旧实现只把 MAX_BYTES 校验放在 parse(ByteArray) 里 ⇒ 大体积文本可直达 DOM 解析。
+        val encoded = text.toByteArray(Charsets.UTF_8)
+        if (encoded.size > MAX_BYTES) return OpmlParseResult.Error(OpmlParseResult.Reason.TOO_LARGE)
         val doc = runCatching {
-            newBuilder().parse(ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))
+            newBuilder().parse(ByteArrayInputStream(encoded))
         }.getOrNull() ?: return OpmlParseResult.Error(OpmlParseResult.Reason.INVALID)
 
         val root = doc.documentElement ?: return OpmlParseResult.Error(OpmlParseResult.Reason.INVALID)

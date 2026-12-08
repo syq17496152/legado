@@ -23,13 +23,15 @@ object AlphanumComparator : Comparator<String> {
             // If both chunks contain numeric characters, sort them numerically.
             var result: Int
             if (isDigit(thisChunk[0]) && isDigit(thatChunk[0])) {
-                // Simple chunk comparison by length.
-                val thisChunkLength = thisChunk.length
-                result = thisChunkLength - thatChunk.length
+                // 2026-12-02：先去掉前导零再按有效位数比较。原实现直接比 chunk 长度，
+                // 会把 "007" 判为比 "8" 大（长度 3 > 1），导致 part007/第007章 排到 8 之后。
+                val thisDigits = thisChunk.trimStart('0')
+                val thatDigits = thatChunk.trimStart('0')
+                result = thisDigits.length - thatDigits.length
                 // If equal, the first different number counts.
                 if (result == 0) {
-                    for (i in 0 until thisChunkLength) {
-                        result = thisChunk[i] - thatChunk[i]
+                    for (i in thisDigits.indices) {
+                        result = thisDigits[i] - thatDigits[i]
                         if (result != 0) {
                             return result
                         }

@@ -1,5 +1,6 @@
 package com.script
 
+import com.script.rhino.RhinoJsonPreinit
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.NativeObject
 import org.mozilla.javascript.ScriptableObject
@@ -7,12 +8,18 @@ import org.mozilla.javascript.ScriptableObject
 class ScriptBindings : NativeObject() {
 
     companion object {
+        /** T1-05：延迟初始化加锁，避免共享 scope 并发首次构建竞态。 */
+        private val lock = Any()
+
         private val topLevelScope: ScriptableObject by lazy {
-            val cx = Context.enter()
-            try {
-                cx.initStandardObjects()
-            } finally {
-                Context.exit()
+            synchronized(lock) {
+                val cx = Context.enter()
+                try {
+                    // T1-05：initStandardObjects 后立刻求值 JSON，避免首个脚本线程并发触发惰性注册
+                    cx.initStandardObjects().also { RhinoJsonPreinit.ensureJson(it) }
+                } finally {
+                    Context.exit()
+                }
             }
         }
     }

@@ -3,6 +3,7 @@ package io.legado.app.utils.compress
 import android.annotation.SuppressLint
 import io.legado.app.utils.DebugLog
 import io.legado.app.utils.compress.ZipUtils.zipFile
+import io.legado.app.utils.isSameOrSubFileOf
 import io.legado.app.utils.printOnDebug
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.withContext
@@ -302,6 +303,9 @@ object ZipUtils {
         var entry: ZipEntry?
         var entryCount = 0
         var totalBytes = 0L
+        // ZipSlip 判据必须带分隔符：仅 startsWith(dir) 会放行「前缀相同的兄弟目录」
+        // （目标 .../out 与条目 ../out-evil/x 的 canonical 以 ".../out" 开头 ⇒ 误判为在目录内）。
+        // 统一复用 File.isSameOrSubFileOf（含边界比较，与 SafeZipExtractor 同源）。
         while (zipInputStream.nextEntry.also { entry = it } != null) {
             val entryName = entry!!.name
             entryCount++
@@ -309,7 +313,7 @@ object ZipUtils {
                 throw SecurityException("压缩包条目数超过上限（${limits.maxEntries}）")
             }
             val entryFile = File(dir, entryName)
-            if (!entryFile.canonicalPath.startsWith(dir.canonicalPath)) {
+            if (!entryFile.isSameOrSubFileOf(dir)) {
                 throw SecurityException("压缩文件只能解压到指定路径")
             }
             if (entry.isDirectory) {

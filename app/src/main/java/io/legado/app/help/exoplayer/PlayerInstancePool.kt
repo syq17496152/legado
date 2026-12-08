@@ -170,7 +170,22 @@ object PlayerInstancePool {
             )
             .build()
         selectorMap[player] = selector
+        trackBuild(player)
         return player
+    }
+
+    // ==================== C-02 实例观测（8F.4.0b.2，只加日志不改行为） ====================
+
+    private fun trackBuild(player: ExoPlayer) {
+        val active = PlayerInstanceTracker.onBuild(player)
+        AppLog.put("CT_POOL ev=build ${PlayerInstanceTracker.tagOf(player)} active=$active")
+    }
+
+    private fun trackRelease(player: ExoPlayer, reason: String) {
+        val active = PlayerInstanceTracker.onRelease(player)
+        AppLog.put(
+            "CT_POOL ev=release reason=$reason ${PlayerInstanceTracker.tagOf(player)} active=$active"
+        )
     }
 
     /** 释放一个未入池的实例（预建实例清理用） */
@@ -179,6 +194,7 @@ object PlayerInstancePool {
         selectorMap.remove(player)
         taintedPool.remove(player)
         kotlin.runCatching { player.release() }
+        trackRelease(player, "unused")
     }
 
     /**
@@ -277,6 +293,7 @@ object PlayerInstancePool {
             selectorMap.remove(player)
             taintedPool.remove(player)
             kotlin.runCatching { player.release() }
+            trackRelease(player, "pool_disabled")
             AppLog.put(
                 "PlayerPool: POOL_DISABLED recycle -> release directly, " +
                     "playerId=${System.identityHashCode(player)}"
@@ -288,6 +305,7 @@ object PlayerInstancePool {
             AppLog.put("PlayerPool: tainted instance recycle -> release directly (never re-pool)")
             selectorMap.remove(player)
             kotlin.runCatching { player.release() }
+            trackRelease(player, "tainted")
             return
         }
         kotlin.runCatching {
@@ -305,6 +323,7 @@ object PlayerInstancePool {
             selectorMap.remove(player)  // player 已 release，移除映射防泄漏
             taintedPool.remove(player)
             kotlin.runCatching { player.release() }
+            trackRelease(player, "reset_failed")
             return
         }
         if (pool.size >= MAX_POOL_SIZE) {
@@ -312,6 +331,7 @@ object PlayerInstancePool {
             selectorMap.remove(oldest)  // evict 的 player 即将 release，移除映射防泄漏
             taintedPool.remove(oldest)
             kotlin.runCatching { oldest.release() }
+            trackRelease(oldest, "evict")
             AppLog.put("PlayerPool: evict oldest (LRU), poolSize=${pool.size}")
         }
         pool.addFirst(player)
@@ -334,18 +354,22 @@ object PlayerInstancePool {
         PrebuiltPlayerHolder.clear()
         var count = 0
         while (pool.isNotEmpty()) {
-            kotlin.runCatching { pool.removeFirst().release() }
+            val p = pool.removeFirst()
+            kotlin.runCatching { p.release() }
+            trackRelease(p, "clear")
             count++
         }
         // 污染实例（曾注入 effects）也全部释放，防止泄漏
         if (taintedPool.isNotEmpty()) {
             taintedPool.forEach { player ->
                 kotlin.runCatching { player.release() }
+                trackRelease(player, "clear_tainted")
                 count++
             }
             taintedPool.clear()
         }
         selectorMap.clear()  // 池内实例全部 release，清空映射防泄漏
+        AppLog.put("CT_POOL ev=clear released=$count active=${PlayerInstanceTracker.activeCount()}")
         if (count > 0) {
             AppLog.put("PlayerPool: cleared $count instances on activity destroy")
         }

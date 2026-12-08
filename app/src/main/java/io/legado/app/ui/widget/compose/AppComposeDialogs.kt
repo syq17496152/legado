@@ -152,6 +152,13 @@ fun AppDialogFrame(
     scrollContent: Boolean = true,
     messageInContent: Boolean = false,
     titleTrailing: (@Composable () -> Unit)? = null,
+    /**
+     * 调用方指定的风格覆盖（默认 null ⇒ 原逻辑 `rememberAppDialogStyle()`，全仓既有调用点零影响）。
+     *
+     * 用于**阅读页内浮层**（如段评）：这类弹框须与阅读背景/正文同色系，而不是 App 全局主题；
+     * 由调用方按 `ReadBookConfig` 构造后传入（见 `ChapterReviewDialog`）。
+     */
+    styleOverride: AppDialogStyle? = null,
     content: @Composable () -> Unit,
     actions: @Composable () -> Unit
 ) {
@@ -163,6 +170,7 @@ fun AppDialogFrame(
             scrollContent = scrollContent,
             messageInContent = messageInContent,
             titleTrailing = titleTrailing,
+            styleOverride = styleOverride,
             content = content,
             actions = actions
         )
@@ -183,10 +191,11 @@ private fun AppDialogFrameContent(
     scrollContent: Boolean = true,
     messageInContent: Boolean = false,
     titleTrailing: (@Composable () -> Unit)? = null,
+    styleOverride: AppDialogStyle? = null,
     content: @Composable () -> Unit,
     actions: @Composable () -> Unit
 ) {
-    val style = rememberAppDialogStyle()
+    val style = styleOverride ?: rememberAppDialogStyle()
     val frameShape = RoundedCornerShape(style.panelRadius)
     CompositionLocalProvider(
         LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = style.bodyFontFamily)

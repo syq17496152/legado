@@ -5,10 +5,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.legado.app.base.BaseViewModel
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.source.sortUrls
 import io.legado.app.model.Debug
+import io.legado.app.service.kernel.RssSourceKernel
 
 /**
  * debug-page-redesign：订阅源调试 VM（不再实现 Debug.Callback——UI 订阅 Debug.events；
@@ -28,7 +28,7 @@ class RssSourceDebugModel(application: Application) : BaseViewModel(application)
     fun initData(sourceUrl: String?, finally: () -> Unit) {
         sourceUrl?.let {
             execute {
-                rssSource = appDb.rssSourceDao.getByKey(sourceUrl)
+                rssSource = RssSourceKernel.source(sourceUrl)
                 sourceName = rssSource?.sourceName.orEmpty()
                 buildExamples()
             }.onFinally {

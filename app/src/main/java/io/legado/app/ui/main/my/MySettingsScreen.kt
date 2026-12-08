@@ -36,6 +36,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,22 +59,17 @@ import splitties.init.appCtx
 
 internal enum class MySettingsRowKind {
     Action,
-    ThemeMode,
     WebService
 }
-
-internal data class MySettingsThemeOption(
-    val value: String,
-    val label: String,
-    val summary: String = ""
-)
 
 internal data class MySettingsSubSearchItem(
     val ownerKey: String,
     val title: String,
     val summary: String,
     val key: String,
-    val ownerConfigTag: String
+    val ownerConfigTag: String,
+    /** 装扮中心落点锚点（非装扮项为空）。 */
+    val anchor: String = ""
 ) {
     val searchText: String = listOf(title, summary, key).joinToString(" ").lowercase()
 }
@@ -122,21 +119,27 @@ internal fun MySettingsScreen(
     metrics: List<MetricItem> = emptyList(),
     profileName: String = "",
     profileSubtitle: String = "",
-    themeModeLabel: String,
+    /** 回收站条目数（>0 时拼到「回收站」行摘要尾部）；0 表示空桶或尚未加载 */
+    recycleBinCount: Int = 0,
     webServiceState: MyWebServiceUiState,
-    onThemeModeClick: () -> Unit,
     onWebServiceCheckedChange: (Boolean) -> Unit,
     onWebServiceClick: () -> Unit,
     onRowClick: (String, MySettingsSubSearchItem?) -> Unit
 ) {
     val colors = rememberAppSettingPalette()
     val panelRadiusPx = colors.panelRadiusPx
+    // 动态计数徽标：0 时不显示（避免空桶噪声），文案走 strings 便于本地化
+    val recycleBinBadge = if (recycleBinCount > 0) {
+        stringResource(R.string.recycle_bin_count_badge, recycleBinCount)
+    } else {
+        null
+    }
     val visibleSections = buildVisibleSections(
         sections = sections,
         subSearchItems = subSearchItems,
         searchQuery = searchQuery,
         webServiceState = webServiceState,
-        themeModeLabel = themeModeLabel,
+        recycleBinBadge = recycleBinBadge,
     )
 
     CompositionLocalProvider(
@@ -175,10 +178,8 @@ internal fun MySettingsScreen(
                         section = section,
                         colors = colors,
                         panelRadiusPx = panelRadiusPx,
-                        themeModeLabel = themeModeLabel,
                         webServiceState = webServiceState,
                         highlightQuery = searchQuery.trim(),
-                        onThemeModeClick = onThemeModeClick,
                         onWebServiceCheckedChange = onWebServiceCheckedChange,
                         onWebServiceClick = onWebServiceClick,
                         onRowClick = onRowClick
@@ -275,6 +276,16 @@ private fun MyProfileHeader(
                         .weight(1f)
                         .clip(AppShapes.Button)
                         .background(Color(colors.rowPressed))
+                        // AD-02：指标即入口（onClick 非空才可点，避免影响其它调用方）+ 语义化描述
+                        .then(
+                            if (metric.onClick != null) {
+                                Modifier
+                                    .clickable { metric.onClick?.invoke() }
+                                    .semantics { contentDescription = metric.label }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(vertical = 9.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -305,11 +316,9 @@ private fun SettingsSectionCard(
     section: VisibleSection,
     colors: AppSettingPalette,
     panelRadiusPx: Float,
-    themeModeLabel: String,
     webServiceState: MyWebServiceUiState,
     /** F30：非空时把命中片段标为 accent（空串 = 未搜索，渲染与原来完全一致） */
     highlightQuery: String,
-    onThemeModeClick: () -> Unit,
     onWebServiceCheckedChange: (Boolean) -> Unit,
     onWebServiceClick: () -> Unit,
     onRowClick: (String, MySettingsSubSearchItem?) -> Unit
@@ -334,17 +343,6 @@ private fun SettingsSectionCard(
             val isLastRowInSection = index == section.rows.lastIndex
             val showDivider = !isLastRowInSection
             when (item.row.kind) {
-                MySettingsRowKind.ThemeMode -> SettingsActionRow(
-                    item = item.copy(summary = themeModeLabel),
-                    colors = colors,
-                    panelRadiusPx = panelRadiusPx,
-                    isFirst = false,
-                    isLast = isLastRowInSection,
-                    showDivider = showDivider,
-                    highlightQuery = highlightQuery,
-                    onClick = onThemeModeClick
-                )
-
                 MySettingsRowKind.WebService -> WebServiceRow(
                     item = item,
                     state = webServiceState,
@@ -583,12 +581,13 @@ private fun buildVisibleSections(
     subSearchItems: List<MySettingsSubSearchItem>,
     searchQuery: String,
     webServiceState: MyWebServiceUiState,
-    themeModeLabel: String
+    /** 回收站计数徽标（已格式化文本，null = 不显示） */
+    recycleBinBadge: String? = null
 ): List<VisibleSection> {
     val query = searchQuery.trim().lowercase()
     val filtered = sections.mapNotNull { section ->
         val rows = section.rows.mapNotNull { row ->
-            val summary = row.effectiveSummary(webServiceState, themeModeLabel)
+            val summary = row.effectiveSummary(webServiceState)
             val matchedSubItems = if (query.isBlank()) {
                 emptyList()
             } else {
@@ -602,9 +601,20 @@ private fun buildVisibleSections(
                 || row.key.lowercase().contains(query)
                 || matchedSubItems.isNotEmpty()
             if (visible) {
+                val baseSummary = matchedSubItems.firstOrNull()?.title ?: summary
+                // 回收站行追加动态计数（搜索命中子项时以子项标题为准，避免与徽标语义打架）
+                val displaySummary = if (
+                    recycleBinBadge != null &&
+                    matchedSubItems.isEmpty() &&
+                    row.key == "recycleBinTop"
+                ) {
+                    if (baseSummary.isBlank()) recycleBinBadge else "$baseSummary · $recycleBinBadge"
+                } else {
+                    baseSummary
+                }
                 VisibleRow(
                     row = row,
-                    summary = matchedSubItems.firstOrNull()?.title ?: summary,
+                    summary = displaySummary,
                     searchTarget = matchedSubItems.firstOrNull(),
                     matchedSubItemCount = matchedSubItems.size
                 )
@@ -655,11 +665,9 @@ private fun VisibleRow.isExactTitleMatch(query: String): Boolean {
 }
 
 private fun MySettingsRowModel.effectiveSummary(
-    webServiceState: MyWebServiceUiState,
-    themeModeLabel: String
+    webServiceState: MyWebServiceUiState
 ): String {
     return when (kind) {
-        MySettingsRowKind.ThemeMode -> themeModeLabel
         MySettingsRowKind.WebService -> webServiceState.summary
         MySettingsRowKind.Action -> summary.orEmpty()
     }

@@ -20,6 +20,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.asRequestBody
@@ -29,7 +30,6 @@ import org.intellij.lang.annotations.Language
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.MalformedURLException
 import java.net.URL
@@ -56,6 +56,50 @@ open class WebDav(
         fun toHttpUrl(rawUrl: String): String = rawUrl
             .replace("davs://", "https://")
             .replace("dav://", "http://")
+
+        /** RFC 3986 未允许出现在 URL 中的 ASCII 字符（空格另按码点 ≤0x20 处理）。 */
+        private val URL_ILLEGAL_CHARS = charArrayOf('"', '<', '>', '\\', '^', '`', '{', '|', '}')
+        private const val HEX = "0123456789ABCDEF"
+
+        /**
+         * 宽容解析 http(s) URL。
+         *
+         * 现状（OkHttp 5.4 实测）：空格与非 ASCII（中文/emoji）由严格解析**自动**百分号编码，
+         * 因此备份文件名含设备名（如 "Redmi K60"）本身可用；但严格解析对 `" < > ^ ` { | }`
+         * 与控制字符仍直接抛异常 ⇒ `httpUrl` 退化为 null ⇒ 上传报「url不能为空」、
+         * exists/listFiles/delete 静默返回 false/空（整条 WebDAV 链路不报错地失效）。
+         * （历史 OkHttp 版本对空格同样返回 null，本兜底对两类版本都成立。）
+         *
+         * 处置：先严格解析；失败时仅对**非法字符**做百分号编码（既有 `%XX` 原样保留，
+         * 不二次编码）后重试。合法 URL 行为完全不变。
+         */
+        internal fun toTolerantHttpUrl(raw: String): String? {
+            raw.toHttpUrlOrNull()?.let { return it.toString() }
+            return kotlin.runCatching {
+                percentEncodeIllegalChars(raw).toHttpUrl().toString()
+            }.getOrNull()
+        }
+
+        /** 按码点编码非法字符（UTF-8 → %XX，大写十六进制）；代理对（emoji）按整码点处理。 */
+        private fun percentEncodeIllegalChars(raw: String): String {
+            val sb = StringBuilder(raw.length + 16)
+            var i = 0
+            while (i < raw.length) {
+                val cp = raw.codePointAt(i)
+                val charCount = Character.charCount(cp)
+                val illegal = cp <= 0x20 || cp >= 0x7f || (charCount == 1 && cp.toChar() in URL_ILLEGAL_CHARS)
+                if (illegal) {
+                    for (b in String(Character.toChars(cp)).toByteArray(Charsets.UTF_8)) {
+                        val v = b.toInt() and 0xFF
+                        sb.append('%').append(HEX[v shr 4]).append(HEX[v and 0xF])
+                    }
+                } else {
+                    sb.append(raw, i, i + charCount)
+                }
+                i += charCount
+            }
+            return sb.toString()
+        }
 
         @SuppressLint("DateTimeFormatter")
         private val dateTimeFormatter = DateTimeFormatter.RFC_1123_DATE_TIME
@@ -93,9 +137,8 @@ open class WebDav(
         val raw = url.toString()
             .replace("davs://", "https://")
             .replace("dav://", "http://")
-        return@lazy kotlin.runCatching {
-            raw.toHttpUrl().toString()
-        }.getOrNull()
+        // 宽容解析：路径含严格模式拒绝的字符时不能退化为 null，否则整条 WebDAV 链路静默失效
+        return@lazy toTolerantHttpUrl(raw)
     }
     private val webDavClient by lazy {
         val authInterceptor = Interceptor { chain ->
@@ -194,7 +237,9 @@ open class WebDav(
         val baseUrl = NetworkUtils.getBaseUrl(urlStr)
         for (element in elements) {
             //依然是优化支持 caddy 自建的 WebDav ，其目录后缀都为“/”, 所以删除“/”的判定，不然无法获取该目录项
-            val href = element.findNS("href", ns)[0].text()
+            // 网络响应不可信：个别服务器/代理会返回不带 <href> 的 <response>（仅状态项），
+            // 原 `[0]` 直接 IndexOutOfBounds ⇒ 整个目录/备份列表失败，这里跳过该条目继续解析。
+            val href = element.findNS("href", ns).firstOrNull()?.text() ?: continue
             val hrefDecode = URLDecoder.decodeForPath(href, Charsets.UTF_8)
             val fileName = hrefDecode.removeSuffix("/").substringAfterLast("/")
             val webDavFile: WebDav
@@ -312,9 +357,8 @@ open class WebDav(
             return
         }
         downloadInputStream().use { byteStream ->
-            FileOutputStream(file).use {
-                byteStream.copyTo(it)
-            }
+            // 原子落盘：旧实现直接写目标文件，恢复备份中断网会先毁掉上一份可用备份并留下半截包
+            io.legado.app.help.storage.copyStreamToFileAtomically(byteStream, file)
         }
     }
 

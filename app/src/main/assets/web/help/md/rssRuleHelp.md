@@ -1,5 +1,8 @@
 # 订阅源规则帮助
 
+> 适用版本：阅读M 3.26（2026-11-26 版）
+> 最后核对日期：2026-11-26
+
 * [阅读3.0(Legado)规则说明](https://mgz0227.github.io/The-tutorial-of-Legado/)　
 * [书源帮助文档](https://mgz0227.github.io/The-tutorial-of-Legado/Rule/source.html)　
 * [订阅源帮助文档](https://mgz0227.github.io/The-tutorial-of-Legado/Rule/rss.html)　

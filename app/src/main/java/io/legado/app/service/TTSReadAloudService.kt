@@ -247,7 +247,9 @@ class TTSReadAloudService : BaseReadAloudService() {
         if (!requestFocus()) return
         if (contentList.isEmpty()) {
             AppLog.putDebug("朗读列表为空")
-            ReadBook.readAloud()
+            // 空章/章尾：直接推进下一章。原实现回调 ReadBook.readAloud() 会再次触发 play()，
+            // 若后续章节仍为空则形成 Intent 自激循环（章节不推进、CPU 空转）。
+            nextChapter()
             return
         }
         super.play()

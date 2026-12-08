@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import io.legado.app.BuildConfig
+import io.legado.app.web.McpAuditor
 import io.legado.app.web.TokenManager
 import io.legado.app.web.WebAuth
 import java.util.UUID
@@ -57,15 +58,26 @@ object McpServer {
      *
      * `POST` 主路径 / `GET` SSE（**本期降级 405**，见 [handleGet]）/ `DELETE` 会话关闭（204）。
      */
-    suspend fun handle(ctx: McpHttpContext): McpHttpResponse = when (ctx.method.uppercase()) {
-        "POST" -> handlePost(ctx)
-        "GET" -> handleGet()
-        "DELETE" -> McpHttpResponse(204, body = "")
-        else -> McpHttpResponse(
-            status = 405,
-            body = plainEnvelope(405, "不支持的 HTTP 方法：${ctx.method}"),
-            headers = mapOf("Allow" to ALLOW_METHODS)
-        )
+    suspend fun handle(ctx: McpHttpContext): McpHttpResponse {
+        // 第一闸（REQ-2-301）：**所有方法**统一在协议层之前鉴权。
+        // 原实现只覆盖 POST ⇒ 无令牌的 DELETE 直接 204、GET 直接 405；后续若给 DELETE 挂会话关闭
+        // 就会成为未授权操作面，故提前到入口统一拦截。
+        if (!WebAuth.allow(ctx.level, TokenManager.Level.READONLY)) {
+            return McpHttpResponse(
+                status = 401,
+                body = plainEnvelope(401, UNAUTHORIZED_MESSAGE, UNAUTHORIZED_HINT)
+            )
+        }
+        return when (ctx.method.uppercase()) {
+            "POST" -> handlePost(ctx)
+            "GET" -> handleGet()
+            "DELETE" -> McpHttpResponse(204, body = "")
+            else -> McpHttpResponse(
+                status = 405,
+                body = plainEnvelope(405, "不支持的 HTTP 方法：${ctx.method}"),
+                headers = mapOf("Allow" to ALLOW_METHODS)
+            )
+        }
     }
 
     /**
@@ -82,20 +94,16 @@ object McpServer {
     )
 
     private suspend fun handlePost(ctx: McpHttpContext): McpHttpResponse {
-        // ── 第一闸（REQ-2-301）：令牌级别由 HTTP 层解析后传入；不足 READONLY ⇒ 401，协议层不进入 ──
-        if (!WebAuth.allow(ctx.level, TokenManager.Level.READONLY)) {
-            return McpHttpResponse(
-                status = 401,
-                body = plainEnvelope(401, UNAUTHORIZED_MESSAGE, UNAUTHORIZED_HINT)
-            )
-        }
+        // 第一闸已在 [handle] 入口统一执行（含 POST），此处不再重复。
         val raw = ctx.body
         if (raw.isNullOrBlank()) {
             return rpcError(null, MCP_RPC_PARSE_ERROR, "请求体为空", 400)
         }
         val request = runCatching { McpJson.gson.fromJson(raw, JsonRpcRequest::class.java) }.getOrNull()
             ?: return rpcError(null, MCP_RPC_PARSE_ERROR, "请求体不是合法 JSON-RPC 对象", 400)
-        if (request.method.isBlank()) {
+        // Gson 对显式 `"method": null` 会把非空 Kotlin 字段置 null（缺字段才走默认值），
+        // 直接 isBlank() 会 NPE 并落到 500；这里按协议错误返回，保持与其他错误同一信封。
+        if (request.method.isNullOrBlank()) {
             return rpcError(request.id, MCP_RPC_INVALID_REQUEST, "缺少 method 字段", 200)
         }
         // JSON-RPC 通知（无 id）：不需要响应体 —— REQ-2-101 要求 notifications/initialized 返 202
@@ -199,6 +207,15 @@ object McpServer {
             // 参数非法属 JSON-RPC 层语义（REQ-2-204：缺失参数须返**结构化**参数错误）
             return rpcError(id, MCP_RPC_INVALID_PARAMS, e.message ?: "参数非法", 200)
         }
+        // 审计（二期 §2.25）：MCP 通道在 `/mcp` 路由级是 READONLY ⇒ 一期的 REST 审计会直接跳过，
+        // 必须在工具调用单点补记，否则 AI 的写操作在 mcp_audit 表零痕迹（取证/排障失效）。
+        McpAuditor.recordTool(
+            toolName = tool.name,
+            level = session.level,
+            ok = envelope.get("ok")?.asBoolean == true,
+            errorMsg = envelope.get("error")?.takeIf { it.isJsonPrimitive }?.asString,
+            elapsedMs = envelope.get("elapsedMs")?.asLong ?: 0L,
+        )
         return rpcResult(id, envelope, 200)
     }
 

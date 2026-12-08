@@ -13,7 +13,6 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.MemoryPressure
 import io.legado.app.help.http.addHeaders
-import io.legado.app.help.http.StreamResetRetryInterceptor
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.okHttpClientManga
 import io.legado.app.help.source.SourceHelp
@@ -119,6 +118,8 @@ class OkHttpStreamFetcher(
         // 否则同 URL 重试永不发请求（86 张 403 仅 1 张真实降级的根因）
         val bypassFailCache = options.get(OkHttpModelLoader.bypassFailCacheOption) == true
         if (!bypassFailCache && isBlocked(url.toStringUrl())) {
+            // NB-12b（S6）：失败缓存短路命中计入汇总（此前只能靠重复日志条数猜）
+            ImageBatchStat.onDedupHit().emitImageStat()
             callback.onLoadFailed(NoStackTraceException("跳过加载失败的图片"))
             return
         }
@@ -132,12 +133,12 @@ class OkHttpStreamFetcher(
         if (sourceUrl != null) {
             source = SourceHelp.getSource(sourceUrl)
         }
-        // log-compliance-cleanup 2.6: 裸 Log.e 收编 AppLog（沿用既有采集 tag 值 ImgDecrypt；
-        // putDebugWithTag 在 recordLog 关闭时 ERROR/WARN/INFO 仍输出 logcat，诊断可见性不降级）
+        // NB-08（图片日志降噪）：正常路径逐条日志降为 DEBUG（仅 debug 包输出）。
+        // 正常加载量级 = 每次绑定一条，20+ 封面的书架会刷屏；汇总口径已由 ImageBatchStat 承担。
         AppLog.putDebugWithTag(
             AppLog.TAG_IMG_DECRYPT,
             "loadData: source=${source?.getKey()}, manga=$manga",
-            level = AppLog.Level.INFO
+            level = AppLog.Level.DEBUG
         )
 
         analyzedUrl = AnalyzeUrl(
@@ -158,7 +159,7 @@ class OkHttpStreamFetcher(
             AppLog.putDebugWithTag(
                 AppLog.TAG_IMG_DECRYPT,
                 "inject Referer from refererOption: refererLen=${referer.length}",
-                level = AppLog.Level.INFO
+                level = AppLog.Level.DEBUG
             )
         }
         val request: Request = requestBuilder.build()
@@ -205,9 +206,9 @@ class OkHttpStreamFetcher(
         // 根因：StreamReset 是 HTTP/2 流重置，连接池连接未淘汰，下次复用仍失败
         // 方案：StreamResetException 不写入 failUrl，允许后续请求重试（配合 StreamResetRetryInterceptor）
         // 注：原 onFailure 未写入 failUrl，只有 onResponse 非 2xx 才写入，此处保持原逻辑
-        if (StreamResetRetryInterceptor.isStreamResetException(e)) {
-            AppLog.put("Glide onFailure StreamReset (HTTP/2 流重置, 已由 StreamResetRetryInterceptor 重试)")
-        }
+        // NB-08（去 I+E 双写）：上面的 ERROR（含完整异常）已记录本次失败，
+        // 原先额外一条 INFO 属同事件双写 ⇒ 删除，异常类型由 ERROR 行可见。
+        ImageBatchStat.onNetworkFail().emitImageStat()
         callback?.onLoadFailed(e)
     }
 
@@ -217,6 +218,7 @@ class OkHttpStreamFetcher(
             if (!manga) {
                 markFailed(url.toStringUrl())
             }
+            ImageBatchStat.onHttpFail().emitImageStat()
             callback?.onLoadFailed(HttpException(response.message, response.code))
             return
         }
@@ -297,12 +299,14 @@ class OkHttpStreamFetcher(
             if (!manga) {
                 markFailed(url.toStringUrl())
             }
+            ImageBatchStat.onDecryptFail().emitImageStat()
             callback?.onLoadFailed(NoStackTraceException("封面二次解密失败"))
         } else {
             val contentLength: Long =
                 if (inputStream is ByteArrayInputStream) inputStream.available().toLong()
                 else responseBody!!.contentLength()
             stream = ContentLengthInputStream.obtain(inputStream, contentLength)
+            ImageBatchStat.onOk().emitImageStat()
             callback?.onDataReady(stream)
         }
     }

@@ -71,6 +71,19 @@ object MimeSniffer {
     fun isHls(url: String?, contentType: String?): Boolean =
         isHlsContentType(contentType) || isHlsUrl(url)
 
+    /**
+     * Content-Type 是否为「非媒体页面」（网页）。
+     *
+     * 真机铁证 2026-12-05：视频页用 WebView 播放时 [VideoPlay.videoUrl] 存的是网页地址，
+     * HEAD 返回 `text/html`；此前仍按 HTTP_PROXY 投递给电视，电视拿到网页必然拉流失败
+     * （首帧判定持续 STOPPED）。只拒绝明确的 HTML 类型，未知类型仍按兜底 MIME 尝试，
+     * 避免误伤没有扩展名也没有 Content-Type 的直链。
+     */
+    fun isNonMediaContentType(contentType: String?): Boolean {
+        val normalized = contentType?.substringBefore(';')?.trim()?.lowercase() ?: return false
+        return normalized == "text/html" || normalized == "application/xhtml+xml"
+    }
+
     /** 组装 protocolInfo（第 4 段声明支持字节级 seek） */
     fun protocolInfo(mime: String): String = DlnaConstants.protocolInfo(mime)
 

@@ -5,6 +5,7 @@ import androidx.annotation.Keep
 import io.legado.app.constant.AppLog
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.utils.GSON
+import io.legado.app.utils.isSameOrSubFileOf
 import io.legado.app.web.FileWeb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel as ChannelQueue
@@ -604,22 +605,14 @@ object ConsoleInstaller {
     private fun unzipTo(zip: File, destDir: File) {
         destDir.deleteRecursively()
         destDir.mkdirs()
-        val canonicalRoot = destDir.canonicalPath
         ZipInputStream(zip.inputStream().buffered()).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                val name = entry.name
-                if (name.contains("..") || name.startsWith("/") || name.startsWith("\\") ||
-                    name.contains(':') || name.contains('\u0000')
-                ) {
-                    destDir.deleteRecursively()
-                    throw ConsoleInstallException("ENTRY_UNSAFE", "包内含非法路径条目")
-                }
-                val target = File(destDir, name)
-                if (!target.canonicalPath.startsWith(canonicalRoot)) {
-                    destDir.deleteRecursively()
-                    throw ConsoleInstallException("ENTRY_UNSAFE", "包内含越界路径条目")
-                }
+                val target = resolveSafeZipEntryTarget(destDir, entry.name)
+                    ?: run {
+                        destDir.deleteRecursively()
+                        throw ConsoleInstallException("ENTRY_UNSAFE", "包内含非法/越界路径条目")
+                    }
                 if (entry.isDirectory) {
                     target.mkdirs()
                 } else {
@@ -719,4 +712,22 @@ object ConsoleInstaller {
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
+}
+
+/**
+ * zip 条目安全落点解析（纯函数，JVM 可测）：非法/越界返回 null。
+ *
+ * 判据：拒 `..` / 绝对路径 / 盘符或 ADS 冒号 / NUL / 空名；
+ * 包含判定统一用全仓原语 `File.isSameOrSubFileOf`（带分隔符比较），
+ * 不再用 `canonicalPath.startsWith(root)` —— 后者会把兄弟目录 `out-evil` 误判为 `out` 内。
+ */
+internal fun resolveSafeZipEntryTarget(destDir: File, entryName: String): File? {
+    if (entryName.isBlank()) return null
+    if (entryName.contains("..") || entryName.startsWith("/") || entryName.startsWith("\\") ||
+        entryName.contains(':') || entryName.contains('\u0000')
+    ) {
+        return null
+    }
+    val target = File(destDir, entryName)
+    return target.takeIf { it.isSameOrSubFileOf(destDir) }
 }

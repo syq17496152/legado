@@ -76,6 +76,34 @@ fun removeCookieKeyFromString(cookie: String, key: String): String? {
     return kept.joinToString("; ").takeIf { it.isNotBlank() }
 }
 
+/**
+ * 按键删除 Cookie 的**写回语义**（C-4 按键删除的存储层契约）。
+ *
+ * [removeCookieKeyFromString] 只负责字符串；调用方必须区分三种结果，尤其 [Cleared]：
+ * 删空时若沿用 `mapToCookie(...)?.let { 写回 }`，null 会让写回被静默跳过，
+ * 内存/DB 里的旧 Cookie 会在下次 `getCookie` 时**复活**（脚本以为删掉了风控键，实际仍在发送）。
+ */
+internal sealed class CookieRemovalResult {
+    /** Cookie 中不含该 key（或输入无效）⇒ 保持原值，不做写回 */
+    object Absent : CookieRemovalResult()
+
+    /** key 已删除且剩余为空 ⇒ 调用方必须写回空串以清除存储 */
+    object Cleared : CookieRemovalResult()
+
+    /** key 已删除，剩余 Cookie（其余项逐字保留） */
+    data class Remaining(val cookie: String) : CookieRemovalResult()
+}
+
+internal fun removeCookieKeyResult(cookie: String?, key: String): CookieRemovalResult {
+    if (cookie.isNullOrBlank() || key.isBlank()) return CookieRemovalResult.Absent
+    val remaining = removeCookieKeyFromString(cookie, key) ?: return CookieRemovalResult.Cleared
+    return if (remaining == cookie) {
+        CookieRemovalResult.Absent
+    } else {
+        CookieRemovalResult.Remaining(remaining)
+    }
+}
+
 @Keep
 object CookieStore : CookieManagerInterface {
 

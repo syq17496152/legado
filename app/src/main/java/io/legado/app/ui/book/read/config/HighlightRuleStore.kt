@@ -4,8 +4,11 @@ import android.content.Context
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.HighlightPalette
+import io.legado.app.help.HighlightStyle
+import io.legado.app.help.storage.copyFileAtomically
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
+import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putPrefBoolean
@@ -163,7 +166,12 @@ object HighlightRuleStore {
         val rules = backupData.rules.map { rule ->
             val safeRule = sanitizeRule(rule)
             val restoredBgImage = restoreRuleBgImage(context, backupRootPath, safeRule.bgImage)
-            safeRule.copy(bgImage = restoredBgImage)
+            // R-03：背景图同时存在于 legacy 字段与 styleJson；恢复后必须同步改写 styleJson，
+            // 否则 styleJson 里的旧路径会（按"样式优先"口径）盖掉刚恢复的新路径 ⇒ 恢复后图不显示
+            safeRule.copy(
+                bgImage = restoredBgImage,
+                styleJson = rewriteStyleBgImage(safeRule.styleJson, restoredBgImage)
+            )
         }
         save(context, rules)
         context.putPrefBoolean(PreferKey.highlightRuleDialog, backupData.dialogEnabled)
@@ -178,13 +186,26 @@ object HighlightRuleStore {
 
     fun getUsedBgImageFiles(context: Context): List<File> {
         return load(context)
-            .mapNotNull { it.bgImage }
+            // R-03：取合并后的背景图（styleJson 优先、legacy 兜底），避免只备份到旧字段
+            .mapNotNull { it.toHighlightStyle().bgImage }
             .asSequence()
             .filter { it.isNotBlank() && !it.startsWith("assets://") }
             .map(::File)
             .filter { it.exists() && it.isFile }
             .distinctBy { it.absolutePath }
             .toList()
+    }
+
+    /**
+     * R-03：把 `styleJson` 内的背景图路径改写为 [bgImage]。
+     *
+     * 仅当 styleJson 存在且解析出样式时改写；解析失败原样返回（不因恢复流程弄坏用户 JSON）。
+     */
+    private fun rewriteStyleBgImage(styleJson: String?, bgImage: String?): String? {
+        if (styleJson.isNullOrBlank()) return styleJson
+        val style = GSON.fromJsonObject<HighlightStyle>(styleJson).getOrNull() ?: return styleJson
+        if (style.bgImage == bgImage) return styleJson
+        return GSON.toJson(style.copy(bgImage = bgImage))
     }
 
     /**
@@ -541,6 +562,8 @@ object HighlightRuleStore {
         bgImage = safeRule.bgImage ?: builtin.bgImage,
         bgImageFit = safeRule.bgImageFit.takeIf { it != 0 } ?: builtin.bgImageFit,
         bgImageScale = safeRule.bgImageScale.takeIf { it != 1f } ?: builtin.bgImageScale,
+        // R-03：外扩档同样必须保留（漏字段 ⇒ 每次内置修复都把用户设置重置为小档）
+        bgImageExtend = safeRule.bgImageExtend.takeIf { it != 0 } ?: builtin.bgImageExtend,
         // R12.2：用户已保存的完整样式必须原样保留（此前缺失 → 静默清空）
         styleJson = safeRule.styleJson ?: builtin.styleJson,
         // B15: 保留用户的捕获组模板与 dotAll
@@ -576,8 +599,15 @@ object HighlightRuleStore {
             underlineOffset = runCatching { rule.underlineOffset }.getOrDefault(2f).coerceIn(0f, 20f),
             underlineSvgPath = underlineSvgPath,
             bgImage = bgImage,
-            bgImageFit = runCatching { rule.bgImageFit }.getOrDefault(0).coerceIn(0, 2),
-            bgImageScale = runCatching { rule.bgImageScale }.getOrDefault(1f).coerceIn(0.1f, 5f),
+            // R-03：fit 域扩到 0..3（新增「完整显示」模式；越界回落平铺）
+            bgImageFit = runCatching { rule.bgImageFit }.getOrDefault(0)
+                .coerceIn(HighlightStyle.BgFit.MIN, HighlightStyle.BgFit.MAX),
+            bgImageScale = (runCatching { rule.bgImageScale }.getOrDefault(1f)
+                .takeIf { it > 0f } ?: 1f)
+                .coerceIn(HighlightStyle.MIN_BG_SCALE, HighlightStyle.MAX_BG_SCALE),
+            // R-03：外扩档位（越界夹回 SMALL..LARGE）
+            bgImageExtend = runCatching { rule.bgImageExtend }.getOrDefault(0)
+                .coerceIn(HighlightStyle.BgExtend.MIN, HighlightStyle.BgExtend.MAX),
             // 修复：补齐 F-P1-2 新增字段（isRegex/styleJson/timeoutMillisecond），否则保存后样式丢失
             isRegex = runCatching { rule.isRegex }.getOrDefault(false),
             styleJson = runCatching { rule.styleJson }.getOrNull(),
@@ -585,6 +615,9 @@ object HighlightRuleStore {
             // B15: 保留捕获组样式模板与 dotAll 开关
             replacement = runCatching { rule.replacement }.getOrNull().orEmpty(),
             isDotAll = runCatching { rule.isDotAll }.getOrDefault(false),
+            // R-15: 保留夜间独立配色（本方法显式构造新对象，漏字段 ⇒ 每次保存都重置用户配置）
+            nightOverrideEnabled = runCatching { rule.nightOverrideEnabled }.getOrDefault(false),
+            nightStyleJson = runCatching { rule.nightStyleJson }.getOrNull()?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -624,7 +657,7 @@ object HighlightRuleStore {
         }
         val targetFile = File(dir, backupFile.name)
         if (!targetFile.exists() || targetFile.length() != backupFile.length()) {
-            backupFile.copyTo(targetFile, overwrite = true)
+            copyFileAtomically(backupFile, targetFile)
         }
         return targetFile.absolutePath
     }

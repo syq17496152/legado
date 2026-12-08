@@ -6,18 +6,28 @@ import android.content.res.XmlResourceParser
 import androidx.appcompat.app.AppCompatActivity
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
-import io.legado.app.help.config.ThemeConfig
 import io.legado.app.service.WebService
 import io.legado.app.ui.about.AboutActivity
+import io.legado.app.ui.about.ReadRecordActivity
 import io.legado.app.ui.about.ReadRecordStatsActivity
 import io.legado.app.ui.autoTask.AutoTaskActivity
 import io.legado.app.ui.book.bookmark.AllBookmarkActivity
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.book.toc.rule.TxtTocRuleActivity
-import io.legado.app.ui.config.AppearanceKitActivity
+import io.legado.app.ui.config.BubbleManageActivity
 import io.legado.app.ui.config.ConfigActivity
 import io.legado.app.ui.config.ConfigTag
+import io.legado.app.ui.config.CoverCollectionManageActivity
+import io.legado.app.ui.config.DecorationActivityTarget
+import io.legado.app.ui.config.DecorationSearchEntry
+import io.legado.app.ui.config.DecorationSearchRegistry
+import io.legado.app.ui.config.DecorationTarget
+import io.legado.app.ui.config.EpubLoadingTemplateManageActivity
+import io.legado.app.ui.config.NavigationBarManageActivity
+import io.legado.app.ui.config.ReaderTemplateManageActivity
 import io.legado.app.ui.config.RelaySettingsActivity
+import io.legado.app.ui.config.ThemeManageActivity
+import io.legado.app.ui.config.TopBarManageActivity
 import io.legado.app.ui.config.WebServiceSettingsActivity
 import io.legado.app.ui.config.WebServiceSettingsLogic
 import io.legado.app.ui.dict.rule.DictRuleActivity
@@ -25,10 +35,10 @@ import io.legado.app.ui.highlight.HighlightRuleActivity
 import io.legado.app.ui.replace.ReplaceRuleActivity
 import io.legado.app.ui.rss.source.manage.RssSourceActivity
 import io.legado.app.ui.scene.SceneBookmarkActivity
+import io.legado.app.ui.source.recycle.RecycleBinActivity
 import io.legado.app.ui.widget.compose.ComposeActionListDialog
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.putPrefBoolean
-import io.legado.app.utils.putPrefString
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
@@ -77,18 +87,11 @@ internal fun buildSettingsSections(context: Context): List<MySettingsSectionMode
         MySettingsSectionModel(
             title = context.getString(R.string.config_category_appearance),
             rows = listOf(
-                MySettingsRowModel(
-                    key = PreferKey.themeMode,
-                    title = context.getString(R.string.theme_mode),
-                    summary = context.getString(R.string.theme_mode_desc),
-                    kind = MySettingsRowKind.ThemeMode
-                ),
-                MySettingsRowModel(
-                    key = "appearanceKit",
-                    title = context.getString(R.string.appearance_kit_manage),
-                    summary = context.getString(R.string.appearance_kit_summary)
-                ),
-                actionRow("theme_setting", R.string.theme_setting, R.string.theme_setting_s)
+                actionRow(
+                    "decorationCenter",
+                    R.string.decoration_center,
+                    R.string.decoration_center_summary
+                )
             )
         ),
         MySettingsSectionModel(
@@ -120,6 +123,12 @@ internal fun buildSettingsSections(context: Context): List<MySettingsSectionMode
                 // W8 9.4（REQ-32）：名场面书签库入口（防死页面：页面 + 本入口 + handleSettingsRowClick 三处齐备才算完成）
                 actionRow("sceneBookmark", R.string.scene_bookmark_library, R.string.scene_bookmark_summary),
                 actionRow("readRecord", R.string.read_record, R.string.read_record_summary),
+                // AD-02 / 1.5b：新增「阅读统计」行（原「阅读记录」改为记录列表页，消除两个落点歧义）
+                actionRow(
+                    "readStats",
+                    R.string.uiux_a_read_statistics,
+                    R.string.uiux_a_read_statistics_summary
+                ),
                 actionRow("setting", R.string.other_setting, R.string.other_setting_s)
             )
         ),
@@ -139,42 +148,26 @@ internal fun buildSettingsSections(context: Context): List<MySettingsSectionMode
     )
 }
 
-internal fun buildSettingsThemeOptions(context: Context): List<MySettingsThemeOption> {
-    val labels = context.resources.getStringArray(R.array.theme_mode)
-    val values = context.resources.getStringArray(R.array.theme_mode_v)
-    return labels.mapIndexed { index, label ->
-        MySettingsThemeOption(
-            value = values.getOrElse(index) { index.toString() },
-            label = label
-        )
-    }.ifEmpty {
-        listOf(MySettingsThemeOption("0", context.getString(R.string.theme_mode)))
-    }
-}
-
 internal fun buildSettingsSubSearchItems(context: Context): List<MySettingsSubSearchItem> {
-    return listOf(
-        Triple("theme_setting", R.xml.pref_config_theme, ConfigTag.THEME_CONFIG),
-        Triple("theme_setting", R.xml.pref_config_cover, ConfigTag.COVER_CONFIG),
-        Triple("theme_setting", R.xml.pref_config_welcome, ConfigTag.WELCOME_CONFIG),
+    // decoration-center-20261204 5.2：装扮相关搜索项唯一来源为 DecorationSearchRegistry，
+    // 不再解析 pref_config_theme/cover/welcome（死键与投影键不会出现在结果里）。
+    val decorationItems = DecorationSearchRegistry.entries().map { entry ->
+        MySettingsSubSearchItem(
+            ownerKey = "decorationCenter",
+            title = context.getString(entry.titleRes),
+            summary = entry.summaryRes?.let(context::getString).orEmpty(),
+            key = entry.key,
+            ownerConfigTag = ConfigTag.DECORATION_CENTER,
+            anchor = entry.anchor
+        )
+    }
+    return decorationItems + listOf(
         Triple("web_dav_setting", R.xml.pref_config_backup, ConfigTag.BACKUP_CONFIG),
         Triple("ai_setting", R.xml.pref_config_ai, ConfigTag.AI_CONFIG),
-        Triple("setting", R.xml.pref_config_other, ConfigTag.OTHER_CONFIG),
-        Triple(
-            "theme_setting",
-            R.xml.pref_config_discovery_subscription,
-            ConfigTag.DISCOVERY_SUBSCRIPTION_CONFIG
-        )
+        Triple("setting", R.xml.pref_config_other, ConfigTag.OTHER_CONFIG)
     ).flatMap { (ownerKey, xmlRes, ownerConfigTag) ->
         buildPreferenceXmlSearchItems(context, ownerKey, xmlRes, ownerConfigTag)
     } + listOf(
-        MySettingsSubSearchItem(
-            ownerKey = "theme_setting",
-            title = context.getString(R.string.welcome_style),
-            summary = context.getString(R.string.welcome_style_summary),
-            key = PreferKey.welcomeShowTime,
-            ownerConfigTag = ConfigTag.WELCOME_CONFIG
-        ),
         // video-player-dual-layout R11：视频播放器全局设置页搜索条目
         // （key 为 video_config 独立文件键名，仅作搜索跳转锚点；ownerConfigTag=VIDEO_PLAYER）
         MySettingsSubSearchItem(
@@ -222,6 +215,38 @@ internal fun buildSettingsSubSearchItems(context: Context): List<MySettingsSubSe
             key = "playerBufferStrategy",
             ownerConfigTag = ConfigTag.VIDEO_PLAYER
         )
+    ) + buildPreciseManageSearchItems(context)
+}
+
+/**
+ * 精准管理整页可搜索（AD-05）：
+ * 该页内容为 Compose 专属（无 preference XML），若不在此登记，全局搜索将完全搜不到
+ * （原始缺陷：搜索「回收站」命中 0 条）。9 项与 PreciseManageScreen 的行一一对应。
+ */
+private fun buildPreciseManageSearchItems(context: Context): List<MySettingsSubSearchItem> {
+    fun item(key: String, titleRes: Int, summaryRes: Int?): MySettingsSubSearchItem {
+        return MySettingsSubSearchItem(
+            ownerKey = "preciseManage",
+            title = context.getString(titleRes),
+            summary = summaryRes?.let(context::getString).orEmpty(),
+            key = key,
+            ownerConfigTag = ConfigTag.PRECISE_MANAGE
+        )
+    }
+    return listOf(
+        item("urlRecord", R.string.url_record, R.string.url_record_summary),
+        item("storageManage", R.string.storage_manage, R.string.storage_manage_summary),
+        item("cacheManage", R.string.cache_manage_title, R.string.cache_manage_summary),
+        item("downloadManage", R.string.download_manage, R.string.download_manage_summary),
+        item("fileManage", R.string.file_manage, R.string.file_manage_summary),
+        item("logManage", R.string.log_manage, null),
+        item(
+            "debugBall",
+            R.string.debug_log_floating_ball,
+            R.string.debug_log_floating_ball_s
+        ),
+        item("recycleBin", R.string.recycle_bin, R.string.recycle_bin_summary),
+        item("debugTools", R.string.debug_tools, R.string.debug_tools_desc)
     )
 }
 
@@ -295,6 +320,16 @@ internal fun Context.webServiceUiState(): MyWebServiceUiState {
 
 internal fun Activity.handleSettingsRowClick(key: String, searchTarget: MySettingsSubSearchItem?) {
     if (searchTarget != null) {
+        // decoration-center-20261204 5.2：先查装扮注册表；命中即按其 target 精确落点
+        DecorationSearchRegistry.findByKey(searchTarget.key)?.let { entry ->
+            openDecorationTarget(entry)
+            return
+        }
+        // AD-05：精准管理下的「回收站」子项直达回收站页面（其余子项打开精准管理页）
+        if (searchTarget.ownerConfigTag == ConfigTag.PRECISE_MANAGE && searchTarget.key == "recycleBin") {
+            startActivity<RecycleBinActivity>()
+            return
+        }
         startActivity<ConfigActivity> {
             putExtra("configTag", searchTarget.ownerConfigTag)
             putExtra("targetKey", searchTarget.key)
@@ -324,11 +359,10 @@ internal fun Activity.handleSettingsRowClick(key: String, searchTarget: MySettin
 
         "publicWebRelay" -> startActivity<RelaySettingsActivity>()
 
-        "theme_setting" -> startActivity<ConfigActivity> {
-            putExtra("configTag", ConfigTag.THEME_CONFIG)
+        // decoration-center-20261204 4.1：我的页唯一外观入口
+        "decorationCenter" -> startActivity<ConfigActivity> {
+            putExtra("configTag", ConfigTag.DECORATION_CENTER)
         }
-
-        "appearanceKit" -> startActivity<AppearanceKitActivity>()
 
         "ai_setting" -> startActivity<ConfigActivity> {
             putExtra("configTag", ConfigTag.AI_CONFIG)
@@ -341,7 +375,9 @@ internal fun Activity.handleSettingsRowClick(key: String, searchTarget: MySettin
 
         // W3.5 孤儿治理：fileManage 死分支删除（我的页无该入口行，FileManageActivity 活入口在精准管理/AI 设置页）
 
-        "readRecord" -> startActivity<ReadRecordStatsActivity>()
+        // AD-02 / 1.5b：「阅读记录」改指记录列表页；「阅读统计」指统计页
+        "readRecord" -> startActivity<ReadRecordActivity>()
+        "readStats" -> startActivity<ReadRecordStatsActivity>()
         // bugfix-0908 T3：featureBooks 分支删除（书架媒体入口移除）
         "highlightRule" -> startActivity<HighlightRuleActivity>()
         "about" -> startActivity<AboutActivity>()
@@ -349,48 +385,34 @@ internal fun Activity.handleSettingsRowClick(key: String, searchTarget: MySettin
     }
 }
 
-// ===================== 主题模式（AppCompatActivity 扩展） =====================
+/** 按注册表落点打开（Hub / 外观细节 / 原子管理页）。 */
+private fun Activity.openDecorationTarget(entry: DecorationSearchEntry) {
+    when (val target = entry.target) {
+        DecorationTarget.Hub -> startActivity<ConfigActivity> {
+            putExtra("configTag", ConfigTag.DECORATION_CENTER)
+            putExtra(ConfigActivity.EXTRA_DECORATION_ANCHOR, entry.anchor)
+        }
 
-internal fun currentThemeModeLabel(
-    context: Context,
-    themeOptions: List<MySettingsThemeOption>,
-    currentValue: String
-): String {
-    return themeOptions.firstOrNull { it.value == currentValue }?.label
-        ?: themeOptions.firstOrNull()?.label
-        ?: context.getString(R.string.theme_mode)
-}
+        DecorationTarget.Appearance -> startActivity<ConfigActivity> {
+            putExtra("configTag", ConfigTag.DECORATION_APPEARANCE)
+            putExtra(ConfigActivity.EXTRA_DECORATION_ANCHOR, entry.anchor)
+            putExtra(ConfigActivity.EXTRA_DECORATION_TARGET_KEY, entry.key)
+        }
 
-internal fun AppCompatActivity.showThemeModeActions(
-    themeOptions: List<MySettingsThemeOption>,
-    currentValue: String,
-    onModeSelected: (String) -> Unit
-) {
-    showDialogFragment(
-        ComposeActionListDialog.create(
-            title = getString(R.string.theme_mode),
-            labels = themeOptions.map { option ->
-                if (option.value == currentValue) {
-                    "${option.label}  ✓"
-                } else {
-                    option.label
-                }
-            },
-            negativeText = getString(R.string.cancel),
-            onSelected = { index ->
-                themeOptions.getOrNull(index)?.value?.let(onModeSelected)
-            }
-        )
-    )
-}
-
-fun AppCompatActivity.applyThemeMode(value: String, onStateChanged: (String) -> Unit) {
-    putPrefString(PreferKey.themeMode, value)
-    onStateChanged(value)
-    window?.decorView?.post {
-        ThemeConfig.applyDayNight(this)
+        is DecorationTarget.Activity -> when (target.activity) {
+            DecorationActivityTarget.THEME_MANAGE -> startActivity<ThemeManageActivity>()
+            DecorationActivityTarget.TOP_BAR -> startActivity<TopBarManageActivity>()
+            DecorationActivityTarget.NAV_BAR -> startActivity<NavigationBarManageActivity>()
+            DecorationActivityTarget.COVER -> startActivity<CoverCollectionManageActivity>()
+            DecorationActivityTarget.BUBBLE -> startActivity<BubbleManageActivity>()
+            DecorationActivityTarget.READER_TEMPLATE -> startActivity<ReaderTemplateManageActivity>()
+            DecorationActivityTarget.EPUB_LOADING ->
+                startActivity<EpubLoadingTemplateManageActivity>()
+        }
     }
 }
+
+// ===================== 主题模式（AppCompatActivity 扩展） =====================
 
 // ===================== Web 服务（AppCompatActivity 扩展） =====================
 

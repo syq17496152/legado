@@ -858,13 +858,13 @@ object AppearanceKitManager {
     }
 
     private fun loadIndex(): List<StoredAppearanceKit> {
-        if (!indexFile.isFile) return emptyList()
-        return GSON.fromJsonArray<StoredAppearanceKit>(indexFile.readText()).getOrDefault(emptyList())
+        val text = indexFile.readTextAfterAtomicRecovery() ?: return emptyList()
+        return GSON.fromJsonArray<StoredAppearanceKit>(text).getOrDefault(emptyList())
     }
 
     private fun saveIndex(kits: List<StoredAppearanceKit>) {
         indexFile.parentFile?.mkdirs()
-        indexFile.writeText(GSON.toJson(kits.sortedBy { it.name }))
+        indexFile.writeTextAtomically(GSON.toJson(kits.sortedBy { it.name }))
     }
 
     private fun saveOrReplaceKit(kit: StoredAppearanceKit): StoredAppearanceKit {

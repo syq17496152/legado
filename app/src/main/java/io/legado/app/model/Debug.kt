@@ -6,10 +6,13 @@ import io.legado.app.BuildConfig
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookSourceType
+import io.legado.app.constant.BookType
 import io.legado.app.data.entities.*
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.coroutine.CompositeCoroutine
 import io.legado.app.help.source.sortUrls
+import io.legado.app.help.ui.DebugRssDecision
+import io.legado.app.help.ui.DebugSummary
 import io.legado.app.model.rss.Rss
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.kernel.SourceStepTracer
@@ -27,6 +30,10 @@ import java.util.*
 object Debug {
     var callback: Callback? = null
     private var debugSource: String? = null
+
+    /** T1-20：当前调试会话的持有者（通常是发起调试的 WebSocket）。null 表示无会话。 */
+    private var sessionOwner: Any? = null
+
     private val tasks: CompositeCoroutine = CompositeCoroutine()
     val debugMessageMap = HashMap<String, String>()
     private val debugTimeMap = HashMap<String, Long>()
@@ -87,6 +94,10 @@ object Debug {
         val elapsedMillis: Long = timestamp - startTime,
         /** 阶段（`SourceStepTracer.STEP_*`）；旧事件/非调试链日志可为 null。 */
         val stage: String? = null,
+        /** AD-19：人读摘要（默认 null 兼容旧 UI/导出；普通 [log] 填入 message）。 */
+        val summary: String? = null,
+        /** AD-19：全文载荷（默认 null；仅 [logStructured] 携带，供卡片「查看全文」/单条复制）。 */
+        val payload: String? = null,
     )
 
     private const val MAX_EVENT_ENTRIES = 1000
@@ -117,9 +128,9 @@ object Debug {
         return debugRunning && sourceUrl != null && debugSource == sourceUrl
     }
 
-    /** 仅在调试开始时由本类内部切换阶段。 */
+    /** 仅在调试开始时由本类内部切换阶段（`internal` 供 [DebugVideoBridge] 推进探针阶段）。 */
     @Synchronized
-    private fun updateStage(value: String?) {
+    internal fun updateStage(value: String?) {
         stage = value
     }
 
@@ -159,6 +170,8 @@ object Debug {
                 kind = state,
                 message = bufferMsg,
                 stage = stage,
+                // AD-19：普通日志无结构化摘要时，摘要回落到消息本身（兼容旧 UI）
+                summary = bufferMsg,
             )
         )
         //调试信息始终要执行
@@ -208,16 +221,62 @@ object Debug {
     private fun appendEvent(event: DebugEvent) {
         val list = _events.value.toMutableList()
         list.add(event)
-        var totalChars = list.sumOf { it.message.length }
+        var totalChars = list.sumOf { eventCharCount(it) }
         while ((list.size > MAX_EVENT_ENTRIES || totalChars > EVENT_CHAR_BUDGET) && list.size > 1) {
-            totalChars -= list.removeAt(0).message.length
+            totalChars -= eventCharCount(list.removeAt(0))
         }
         _events.value = list
     }
 
+    /** AD-19：事件占用字符数 = message + summary + payload（payload 为大响应原文主占用）。 */
+    private fun eventCharCount(e: DebugEvent): Int =
+        e.message.length + (e.summary?.length ?: 0) + (e.payload?.length ?: 0)
+
     @Synchronized
     fun log(msg: String?) {
         log(debugSource, msg ?: "", true)
+    }
+
+    /**
+     * AD-19：结构化日志（摘要 + 全文分层，人读优先）。
+     *
+     * - **logcat 与会话文本缓冲只写 [summary]**：避免大 HTML/JSON 刷屏，也使 logcat 侧
+     *   不泄露响应原文（原文仍保留在事件流 [DebugEvent.payload]，仅本机可见）；
+     * - **事件流同时携带 [payload]**（原文），供卡片「查看全文」与单条复制；
+     * - 调用方用 `help/ui/DebugSummary` 生成 summary，避免两端口径漂移。
+     *
+     * @param kind 复用既有 state 码（10/20/30/40 响应类，-1 错误，1000 完成，1 过程）
+     * @param summary 人读摘要（一行结论）
+     * @param payload 全文原文（可为 null；大响应正文放这里）
+     */
+    @Synchronized
+    fun logStructured(
+        sourceUrl: String?,
+        kind: Int,
+        summary: String,
+        payload: String? = null,
+    ) {
+        // logcat：只写摘要（防刷屏 / 防敏感原文外泄到系统日志）
+        if (BuildConfig.BUILD_DEBUG || AppLog.recordLogEnabled()) {
+            Log.d("sourceDebug", AppLog.truncateSafely(summary, NORMAL_MESSAGE_MAX_CHARS))
+        }
+        // 会话缓冲：只写带时间戳的摘要行（供导出/分享，人读优先）
+        val time = debugTimeFormat.format(Date(System.currentTimeMillis() - startTime))
+        val line = "$time $summary"
+        sessionLines.addLast(line)
+        trimSessionLines()
+        appendEvent(
+            DebugEvent(
+                kind = kind,
+                message = line,
+                stage = stage,
+                summary = summary,
+                payload = payload,
+            )
+        )
+        if (kind == 1000 || kind == -1) {
+            debugRunning = false
+        }
     }
 
     @Synchronized
@@ -226,12 +285,26 @@ object Debug {
         // 调试会话结束：快速模式立即失效（避免试播/正常播放命中「只取首页首条」）
         debugRunning = false
         stage = null
+        sessionOwner = null
         // 批次E：会话结束（新调试开始或页面销毁）时清空缓冲，避免跨会话串日志（同锁防与 log()/getSessionLogs 并发）
         sessionLines.clear()
 
         if (destroy) {
             debugSource = null
             callback = null
+        }
+    }
+
+    /**
+     * T1-20：仅当 [owner] 就是当前会话持有者时才结束会话。
+     *
+     * 修复前每个 WebSocket 的 onClose/onException 都直接调用 [cancelDebug]，一条连接关闭就会把
+     * 另一条连接正在进行的调试（debugSource / callback / 日志缓冲）一起清空。
+     */
+    @Synchronized
+    fun cancelDebugIfOwner(owner: Any?, destroy: Boolean = false) {
+        if (DebugSessionOwner.shouldCancel(sessionOwner, owner)) {
+            cancelDebug(destroy)
         }
     }
 
@@ -277,9 +350,14 @@ object Debug {
         }
     }
 
-    suspend fun startDebug(scope: CoroutineScope, rssSource: RssSource) {
+    suspend fun startDebug(
+        scope: CoroutineScope,
+        rssSource: RssSource,
+        owner: Any? = scope
+    ) {
         cancelDebug()
         debugSource = rssSource.sourceUrl
+        sessionOwner = owner
         debugRunning = true
         stage = SourceStepTracer.STEP_RSS
         startTime = System.currentTimeMillis()
@@ -292,19 +370,8 @@ object Debug {
                     log(debugSource, "⇒列表页解析成功，为空")
                     log(debugSource, "︽解析完成", state = 1000)
                 } else {
-                    val ruleContent = rssSource.ruleContent
-                    if (!rssSource.ruleArticles.isNullOrBlank() && rssSource.ruleDescription.isNullOrBlank()) {
-                        log(debugSource, "︽列表页解析完成")
-                        log(debugSource, showTime = false)
-                        if (ruleContent.isNullOrEmpty()) {
-                            log(debugSource, "⇒内容规则为空，默认获取整个网页", state = 1000)
-                        } else {
-                            rssContentDebug(scope, it.first[0], ruleContent, rssSource)
-                        }
-                    } else {
-                        log(debugSource, "⇒存在描述规则，不解析内容页")
-                        log(debugSource, "︽解析完成", state = 1000)
-                    }
+                    log(debugSource, "︽列表页解析完成")
+                    continueRssToContent(scope, rssSource, it.first)
                 }
             }
             .onError {
@@ -312,14 +379,36 @@ object Debug {
             }
     }
 
-    fun startDebug(scope: CoroutineScope, rssSource: RssSource, key: String) {
+    fun startDebug(
+        scope: CoroutineScope,
+        rssSource: RssSource,
+        key: String,
+        owner: Any? = scope
+    ) {
         cancelDebug()
         debugSource = rssSource.sourceUrl
+        sessionOwner = owner
         debugRunning = true
         stage = SourceStepTracer.STEP_RSS
         startTime = System.currentTimeMillis()
         DebugFastMode.logFastMode(debugSource)
         when {
+            // WS-H / AD-16：登录态摘要目标（魔法前缀 @@login，与 ++/--/:: 同边界）
+            key.startsWith("@@login") -> {
+                DebugVideoBridge.emitLoginSummary(debugSource, rssSource)
+                log(debugSource, "︽登录态检查完成", state = 1000)
+            }
+
+            // WS-H / AD-16/18：强制内容页 + 视频探针（魔法前缀 @video:{url}，最高优先以免与 :: 冲突）
+            key.startsWith("@video:") -> {
+                val url = key.removePrefix("@video:")
+                val rssArticle = RssArticle()
+                rssArticle.origin = rssSource.sourceUrl
+                rssArticle.link = url
+                log(debugSource, "⇒开始访问内容页（视频探针）:$url")
+                rssContentDebug(scope, rssArticle, rssSource.ruleContent.orEmpty(), rssSource, forceVideoProbe = true)
+            }
+
             key.contains("::") -> {
                 val name = key.substringBefore("::")
                 val url = key.substringAfter("::")
@@ -329,21 +418,16 @@ object Debug {
             }
 
             key.isAbsUrl() -> {
+                // AD-17：提供了内容页 URL ⇒ 无论描述规则是否存在都进入内容页调试
                 val ruleContent = rssSource.ruleContent
-                if (!rssSource.ruleArticles.isNullOrBlank() && rssSource.ruleDescription.isNullOrBlank()) {
-                    if (ruleContent.isNullOrEmpty()) {
-                        log(debugSource, "⇒内容规则为空，默认获取整个网页", state = 1000)
-                    } else {
-                        val rssArticle = RssArticle()
-                        rssArticle.origin = rssSource.sourceUrl
-                        rssArticle.link = key
-                        log(debugSource, "⇒开始访问内容页:$key")
-                        rssContentDebug(scope, rssArticle, ruleContent, rssSource)
-                    }
-                } else {
-                    log(debugSource, "⇒存在描述规则，不解析内容页")
-                    log(debugSource, "︽解析完成", state = 1000)
+                val rssArticle = RssArticle()
+                rssArticle.origin = rssSource.sourceUrl
+                rssArticle.link = key
+                log(debugSource, "⇒开始访问内容页:$key")
+                if (ruleContent.isNullOrEmpty()) {
+                    log(debugSource, "⇒内容规则为空，抓取整页后继续")
                 }
+                rssContentDebug(scope, rssArticle, ruleContent.orEmpty(), rssSource)
             }
 
             else -> {
@@ -367,19 +451,8 @@ object Debug {
                     log(debugSource, "⇒列表页解析成功，为空")
                     log(debugSource, "︽解析完成", state = 1000)
                 } else {
-                    val ruleContent = rssSource.ruleContent
-                    if (!rssSource.ruleArticles.isNullOrBlank() && rssSource.ruleDescription.isNullOrBlank()) {
-                        log(debugSource, "︽列表页解析完成")
-                        log(debugSource, showTime = false)
-                        if (ruleContent.isNullOrEmpty()) {
-                            log(debugSource, "⇒内容规则为空，默认获取整个网页", state = 1000)
-                        } else {
-                            rssContentDebug(scope, it.first[0], ruleContent, rssSource)
-                        }
-                    } else {
-                        log(debugSource, "⇒存在描述规则，不解析内容页")
-                        log(debugSource, "︽解析完成", state = 1000)
-                    }
+                    log(debugSource, "︽列表页解析完成")
+                    continueRssToContent(scope, rssSource, it.first)
                 }
             }
             .onError {
@@ -387,17 +460,59 @@ object Debug {
             }
     }
 
+    /**
+     * AD-17：列表解析成功后进入内容页调试（三态决策，由 [DebugRssDecision] 单源）。
+     *
+     * 描述规则不再阻断内容页调试；只要拿到 article 就继续，便于看到内容/视频取流。
+     */
+    private fun continueRssToContent(
+        scope: CoroutineScope,
+        rssSource: RssSource,
+        articles: List<RssArticle>,
+    ) {
+        val decision = DebugRssDecision.resolve(
+            ruleArticlesBlank = rssSource.ruleArticles.isNullOrBlank(),
+            hasAbsUrl = false,
+            listCount = articles.size,
+            hasDescriptionRule = !rssSource.ruleDescription.isNullOrBlank(),
+        )
+        log(debugSource, decision.message, showTime = false)
+        when (decision.mode) {
+            DebugRssDecision.Mode.LIST_EMPTY,
+            DebugRssDecision.Mode.NEED_CONTENT_URL -> {
+                log(debugSource, "︽解析完成", state = 1000)
+            }
+            DebugRssDecision.Mode.ENTER_CONTENT -> {
+                val article = articles.firstOrNull() ?: run {
+                    log(debugSource, "︽解析完成", state = 1000)
+                    return
+                }
+                val ruleContent = rssSource.ruleContent
+                if (ruleContent.isNullOrEmpty()) {
+                    log(debugSource, "⇒内容规则为空，抓取整页后继续")
+                }
+                rssContentDebug(scope, article, ruleContent.orEmpty(), rssSource)
+            }
+        }
+    }
+
     private fun rssContentDebug(
         scope: CoroutineScope,
         rssArticle: RssArticle,
         ruleContent: String,
-        rssSource: RssSource
+        rssSource: RssSource,
+        forceVideoProbe: Boolean = false,
     ) {
         updateStage(SourceStepTracer.STEP_CONTENT)
         log(debugSource, "︾开始解析内容页")
         Rss.getContent(scope, rssArticle, ruleContent, rssSource)
-            .onSuccess {
-                log(debugSource, it)
+            .onSuccess { content ->
+                // AD-19：内容响应改为「摘要 + 全文」分层（logcat 只写摘要，原文进 payload）
+                logStructured(debugSource, 20, DebugSummary.contentResponse(content), payload = content)
+                // WS-H / AD-18：视频订阅源（或强制 @video 目标）取流探针
+                if (forceVideoProbe || rssSource.type == 2) {
+                    DebugVideoBridge.runRssVideoProbe(debugSource, rssSource, rssArticle, content)
+                }
                 log(debugSource, "︽内容页解析完成", state = 1000)
             }
             .onError {
@@ -405,14 +520,37 @@ object Debug {
             }
     }
 
-    fun startDebug(scope: CoroutineScope, bookSource: BookSource, key: String) {
+    fun startDebug(
+        scope: CoroutineScope,
+        bookSource: BookSource,
+        key: String,
+        owner: Any? = scope
+    ) {
         cancelDebug()
         debugSource = bookSource.bookSourceUrl
+        sessionOwner = owner
         debugRunning = true
         stage = SourceStepTracer.STEP_SOURCE
         startTime = System.currentTimeMillis()
         DebugFastMode.logFastMode(debugSource)
         when {
+            // WS-H / AD-16：登录态摘要目标（魔法前缀 @@login）
+            key.startsWith("@@login") -> {
+                DebugVideoBridge.emitLoginSummary(debugSource, bookSource)
+                log(debugSource, "︽登录态检查完成", state = 1000)
+            }
+
+            // WS-H / AD-16/18：强制内容页 + 视频探针（魔法前缀 @video:{url}）
+            key.startsWith("@video:") -> {
+                val url = key.removePrefix("@video:")
+                val book = buildVideoProbeBook(bookSource.bookSourceUrl)
+                log(debugSource, "⇒开始访正文页（视频探针）:$url")
+                val chapter = BookChapter()
+                chapter.title = "调试"
+                chapter.url = url
+                contentDebug(scope, bookSource, book, chapter, null, forceVideoProbe = true)
+            }
+
             key.isAbsUrl() -> {
                 val book = Book()
                 book.origin = bookSource.bookSourceUrl
@@ -530,7 +668,7 @@ object Debug {
                     return@onSuccess
                 }
                 val nextChapterUrl = toc.getOrNull(1)?.url ?: toc.first().url
-                contentDebug(scope, bookSource, book, toc.first(), nextChapterUrl)
+                contentDebug(scope, bookSource, book, toc.first(), nextChapterUrl, tocChapters = chapters)
             }
             .onError {
                 log(debugSource, it.stackTraceStr, state = -1)
@@ -543,7 +681,9 @@ object Debug {
         bookSource: BookSource,
         book: Book,
         bookChapter: BookChapter,
-        nextChapterUrl: String?
+        nextChapterUrl: String?,
+        tocChapters: List<BookChapter> = emptyList(),
+        forceVideoProbe: Boolean = false,
     ) {
         updateStage(SourceStepTracer.STEP_CONTENT)
         log(debugSource, "︾开始解析正文页")
@@ -555,15 +695,22 @@ object Debug {
             nextChapterUrl = nextChapterUrl,
             needSave = false
         ).onSuccess { contentText ->
+            val text = contentText as? String
+            // WS-H / AD-18：视频源（或强制 @video 目标）在正文后跑取流探针
+            if (forceVideoProbe || bookSource.bookSourceType == BookSourceType.video) {
+                DebugVideoBridge.runBookVideoProbe(
+                    debugSource, bookSource, book, bookChapter, text, tocChapters
+                )
+            }
             // 视频类源显式化取流结论（AD-02 / A-2）：三种结果可读，不再统一显示「解析完成」。
             // 浏览器模式从源变量读取（与线上播放判定同一来源），避免调试结论与线上行为不一致。
             val conclusion = DebugVideoConclusion.of(
                 sourceType = bookSource.bookSourceType,
-                contentText = if (contentText is String) contentText else null,
+                contentText = text,
                 browserMode = readBrowserPlayMode(bookSource),
             )
             if (bookSource.bookSourceType == BookSourceType.video) {
-                log(debugSource, "≡取流结论：${conclusion.message}", state = 1000)
+                log(debugSource, "≡取流结论：${conclusion.message}")
             }
             log(debugSource, "︽正文页解析完成", state = 1000)
         }.onError {
@@ -598,4 +745,16 @@ object Debug {
     interface Callback {
         fun printLog(state: Int, msg: String)
     }
+}
+
+/**
+ * WS-H / AD-18：视频探针（`@video:` 目标）使用的临时书。
+ *
+ * 必须标记为视频类型：否则 `WebBook` 会把纯 HTML（无可见文本）按富文本格式化清空，
+ * 导致 HTML 分支永远拿不到页面源码（真机实证：页面源码 length=156，但正文被清成空串，
+ * 最终误报「内容为空」）。抽成纯函数便于 JVM 单测直接断言类型位。
+ */
+internal fun buildVideoProbeBook(origin: String): Book = Book().apply {
+    this.origin = origin
+    type = BookType.video
 }

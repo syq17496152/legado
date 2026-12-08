@@ -177,7 +177,7 @@ open class RssJsExtensions(
                                 }
 
                                 it.startsWith("<js>") -> runScriptWithContext {
-                                    toSource.evalJS(it.substring(4, it.lastIndexOf("<"))).toString()
+                                    toSource.evalJS(jsRuleBody(it)).toString()
                                 }
 
                                 else -> it
@@ -323,4 +323,17 @@ open class RssJsExtensions(
         origin: String? = null
     ): Boolean = false
 
+}
+
+/**
+ * 提取 `<js>…</js>` 规则体（纯函数）。
+ *
+ * 缺陷背景：原实现 `substring(4, lastIndexOf("<"))` 在缺少 `</js>` 时 `lastIndexOf` 返回
+ * 开头 `<` 的下标 0，`substring(4, 0)` 抛 StringIndexOutOfBoundsException；该调用点位于
+ * `lifecycleScope.launch(IO)` 内且未捕获 ⇒ 直接崩溃。缺闭合标签时按「`<js>` 之后的全部内容」
+ * 执行，保持可用而不是崩溃；闭合标签存在时与旧行为逐字符等价。
+ */
+internal fun jsRuleBody(rule: String): String {
+    val body = rule.removePrefix("<js>")
+    return if (body.endsWith("</js>")) body.dropLast(5) else body
 }

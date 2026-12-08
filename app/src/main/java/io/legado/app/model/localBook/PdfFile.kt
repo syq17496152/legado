@@ -60,6 +60,13 @@ class PdfFile(var book: Book) {
             return getPFile(book).getImage(href)
         }
 
+        /** OOM v6.6：显式关闭当前 PDF 句柄（原实现只靠 finalize，换书不释放 fd/native 内存）。 */
+        @Synchronized
+        fun clear() {
+            runCatching { pFile?.closePdf() }
+            pFile = null
+        }
+
     }
 
     /**
@@ -105,8 +112,10 @@ class PdfFile(var book: Book) {
      *
      */
     private fun closePdf() {
-        pdfRenderer?.close()
-        fileDescriptor?.close()
+        runCatching { pdfRenderer?.close() }
+        runCatching { fileDescriptor?.close() }
+        pdfRenderer = null
+        fileDescriptor = null
     }
 
 
@@ -118,15 +127,25 @@ class PdfFile(var book: Book) {
      * @param index
      * @return
      */
+    @Synchronized
     private fun openPdfPage(renderer: PdfRenderer, index: Int): Bitmap? {
         if (index >= renderer.pageCount) {
             return null
         }
         return renderer.openPage(index).use { page ->
-            createBitmap(
-                SystemUtils.screenWidthPx,
-                (SystemUtils.screenWidthPx.toDouble() * page.height / page.width).toInt()
-            ).apply {
+            val screenW = SystemUtils.screenWidthPx.coerceAtLeast(1)
+            val rawH = (screenW.toDouble() * page.height / page.width).toInt().coerceAtLeast(1)
+            val maxH = screenW * 3
+            val outW: Int
+            val outH: Int
+            if (rawH <= maxH) {
+                outW = screenW
+                outH = rawH
+            } else {
+                outH = maxH
+                outW = (screenW.toDouble() * maxH / rawH).toInt().coerceAtLeast(1)
+            }
+            createBitmap(outW, outH).apply {
                 this.eraseColor(Color.WHITE)
                 page.render(this, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             }
@@ -162,7 +181,8 @@ class PdfFile(var book: Book) {
             val index = href.toInt()
             val bitmap = openPdfPage(pdfRenderer!!, index)
             if (bitmap != null) {
-                BitmapUtils.toInputStream(bitmap)
+                // toInputStream 为内存流：转换完成即可释放位图，避免等 GC。
+                BitmapUtils.toInputStream(bitmap).also { bitmap.recycle() }
             } else {
                 null
             }

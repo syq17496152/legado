@@ -29,19 +29,21 @@ object ColorUtils {
     }
 
     /**
-     * 前景对比色单源（R31，2026-09-23）：亮底取黑、暗底取白。
+     * 前景对比色单源（R31，2026-09-23；U60 修复 2026-12-07）：按**实际 WCAG 对比度**在黑/白中择优。
+     *
+     * 原实现 `if (isColorLight) BLACK else WHITE` 的亮度阈值 0.5 对浅强调色（如 `#FF8A65`）
+     * 会误判为暗底 → 白字仅 2.31，违反 AA。现改为比较黑白两色的真实对比度取高者，
+     * 纯数学部分由 [ContrastMath] 承担（可单测）。
      *
      * View 侧与 Compose 侧**必须共用本函数**：Compose 的 `contrastOn`（ThemeSpec）与
-     * View 的 `RoundedTagBarView.readableTagTextColor` 均转发此处，禁止各自实现——
-     * 改造前曾三套并存（`readableTagTextColor` / `badgeTextBright` / `contrastOn`），
-     * 导致同主题下不同控件的兜底文字色分叉。
+     * View 的 `RoundedTagBarView.readableTagTextColor` 均转发此处，禁止各自实现。
      *
      * 本函数是 `theme-consistency-iron-rule` §四 S3 的**登记豁免点**（对比度兜底真值单源，
      * 见 `ai_tests/config/theme_token_allowlist.json`）。
      */
     @ColorInt
     fun contrastOnColor(@ColorInt background: Int): Int =
-        if (isColorLight(background)) Color.BLACK else Color.WHITE
+        ContrastMath.bestForeground(stripAlpha(background))
 
     fun intToString(intColor: Int): String {
         return String.format("#%06X", 0xFFFFFF and intColor)

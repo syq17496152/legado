@@ -10,9 +10,9 @@ import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedCallback
 import androidx.fragment.app.DialogFragment
 import io.legado.app.R
+import io.legado.app.constant.AppLog
 import io.legado.app.help.config.AppConfig
 import io.legado.app.utils.dpToPx
-import io.legado.app.utils.LogUtils
 import io.legado.app.utils.setBackgroundKeepPadding
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.windowSize
@@ -130,8 +130,24 @@ abstract class ComposeDialogFragment : DialogFragment() {
         kotlin.runCatching {
             manager.beginTransaction().remove(this).commit()
             super.show(manager, tag)
-        }.onFailure {
-            LogUtils.e("ComposeDialogFragment", "show failed: ${it.stackTraceToString()}")
+        }.onFailure { e ->
+            // super.show() 在 FragmentManager 状态已保存（onSaveInstanceState 之后）时会抛
+            // IllegalStateException；原实现只写 logcat ⇒ 用户侧表现为「点图标/按钮毫无反应」
+            // （2026-11-18 订阅源管理「分组」图标报障）。此处补允许状态丢失的提交路径兜底，
+            // 兜底也失败才落 AppLog（App 内「日志管理」可见），不允许静默失败。
+            val retry = if (manager.isStateSaved && !manager.isDestroyed) {
+                kotlin.runCatching {
+                    manager.beginTransaction()
+                        .setReorderingAllowed(true)
+                        .add(this, tag)
+                        .commitAllowingStateLoss()
+                }
+            } else {
+                null
+            }
+            if (retry == null || retry.isFailure) {
+                AppLog.put("弹窗展示失败(${this::class.java.simpleName})", retry?.exceptionOrNull() ?: e)
+            }
         }
     }
 }

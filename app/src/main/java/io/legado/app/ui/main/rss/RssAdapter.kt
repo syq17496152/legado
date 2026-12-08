@@ -94,6 +94,7 @@ class RssAdapter(
                 R.id.menu_edit -> callBack.edit(rssSource)
                 R.id.menu_top -> callBack.toTop(rssSource)
                 R.id.menu_login -> callBack.login(rssSource)
+                R.id.menu_move_recycle -> callBack.moveToRecycleBin(rssSource)
                 R.id.menu_del -> callBack.del(rssSource)
                 R.id.menu_disable -> callBack.disable(rssSource)
             }
@@ -107,6 +108,7 @@ class RssAdapter(
         fun toTop(rssSource: RssSource)
         fun login(rssSource: RssSource)
         fun del(rssSource: RssSource)
+        fun moveToRecycleBin(rssSource: RssSource)
         fun disable(rssSource: RssSource)
     }
 }

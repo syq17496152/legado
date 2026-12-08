@@ -23,6 +23,7 @@ import io.legado.app.base.adapter.RecyclerAdapter.Companion.TYPE_FOOTER_VIEW
 import io.legado.app.databinding.ItemBookMangaEdgeBinding
 import io.legado.app.databinding.ItemBookMangaPageBinding
 import io.legado.app.help.glide.progress.ProgressManager
+import io.legado.app.help.manga.MangaTilePlanner
 import io.legado.app.model.BookCover
 import io.legado.app.model.ReadManga
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
@@ -44,6 +45,9 @@ class MangaAdapter(private val context: Context) :
     companion object {
         private const val LOADING_VIEW = 0
         private const val CONTENT_VIEW = 1
+
+        /** T1-36：切条规划表上限（超出后清理，防极端会话膨胀） */
+        private const val MAX_TILE_PLAN_ENTRIES = 64
     }
 
     var isHorizontal = false
@@ -53,7 +57,11 @@ class MangaAdapter(private val context: Context) :
             return if (oldItem is ReaderLoading && newItem is ReaderLoading) {
                 newItem.mMessage == oldItem.mMessage
             } else if (oldItem is MangaPage && newItem is MangaPage) {
-                oldItem.mImageUrl == newItem.mImageUrl
+                // T1-36：同一页切条后 URL 相同，必须叠加条序号才能区分（否则各条被判定为同一项）
+                oldItem.mImageUrl == newItem.mImageUrl &&
+                        oldItem.chapterIndex == newItem.chapterIndex &&
+                        oldItem.index == newItem.index &&
+                        oldItem.tileIndex == newItem.tileIndex
             } else false
         }
 
@@ -78,7 +86,90 @@ class MangaAdapter(private val context: Context) :
 
     //全部替换数据
     fun submitList(contents: List<Any>, runnable: Runnable? = null) {
-        mDiffer.submitList(contents, runnable)
+        // T1-36：只保留「当前章节」的长图切条规划（跨章保留会让 pos→列表位置换算失真，导致跳页）
+        pruneTilePlans()
+        mDiffer.submitList(applyTiles(contents), runnable)
+    }
+
+    /** T1-36 长图切条规划：key=(chapterIndex|index|url) → 各条区域 */
+    private val tilePlans = HashMap<String, List<MangaTilePlanner.TileRegion>>()
+
+    private fun tileKey(item: MangaPage): String =
+        "${item.chapterIndex}|${item.index}|${item.mImageUrl}"
+
+    /** 只保留当前章节的规划（其它章节的项已不在当前阅读位置附近） */
+    private fun pruneTilePlans() {
+        val chapterIndex = ReadManga.durChapterIndex
+        val iterator = tilePlans.keys.iterator()
+        while (iterator.hasNext()) {
+            val key = iterator.next()
+            if (!key.startsWith("$chapterIndex|")) iterator.remove()
+        }
+    }
+
+    /**
+     * 探测到长图：登记切条规划并把 1 页展开为 N 条（回调来自 MangaVH）。
+     */
+    /** OOM v6.6：最近一次切条预算对应的压力档；档位变化时清空旧规划并按新预算重算。 */
+    private var tilePlanLevel: io.legado.app.help.MemoryPressure.PressureLevel? = null
+
+    internal fun onLongImageDetected(item: MangaPage, imgWidth: Int, imgHeight: Int) {
+        val level = io.legado.app.help.MemoryPressure.currentLevel
+        if (level != tilePlanLevel) {
+            tilePlanLevel = level
+            tilePlans.clear()
+        }
+        val key = tileKey(item)
+        if (tilePlans.containsKey(key)) return
+        val metrics = context.resources.displayMetrics
+        // 弹性预算：宽裕 6MB / 正常 4MB / 紧张 2.2MB / 危急 1.2MB（下限 512KB）。
+        val tileBudget = io.legado.app.help.memory.MemoryBudget.scaleBytesInt(
+            MangaTilePlanner.DEFAULT_MAX_TILE_BYTES,
+            level
+        ).coerceAtLeast(512 * 1024)
+        val plan = MangaTilePlanner.plan(
+            imgWidth = imgWidth,
+            imgHeight = imgHeight,
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+            maxTileBytes = tileBudget,
+        )
+        if (plan.size <= 1) return
+        tilePlans[key] = plan
+        if (tilePlans.size > MAX_TILE_PLAN_ENTRIES) {
+            // 极端会话兜底：规划表不无限增长
+            pruneTilePlans()
+            if (tilePlans.size > MAX_TILE_PLAN_ENTRIES) tilePlans.clear()
+        }
+        mDiffer.submitList(applyTiles(mDiffer.currentList))
+    }
+
+    /** 关闭长图分条：清空规划并折叠回整图 */
+    fun clearLongImageSplit() {
+        if (tilePlans.isEmpty()) return
+        tilePlans.clear()
+        mDiffer.submitList(applyTiles(mDiffer.currentList))
+    }
+
+    /** 按规划展开长图页（保持页码 index 不变，仅增加条项） */
+    private fun applyTiles(list: List<Any>): List<Any> = list.flatMap { item ->
+        if (item !is MangaPage || item.tileCount > 1) {
+            listOf(item)
+        } else {
+            val plan = tilePlans[tileKey(item)]
+            if (plan == null || plan.size <= 1) {
+                listOf(item)
+            } else {
+                plan.mapIndexed { index, region ->
+                    item.copy(
+                        tileIndex = index,
+                        tileCount = plan.size,
+                        tileTop = region.top,
+                        tileHeight = region.height,
+                    )
+                }
+            }
+        }
     }
 
     inner class PageViewHolder(binding: ItemBookMangaPageBinding) :
@@ -96,9 +187,13 @@ class MangaAdapter(private val context: Context) :
                 val item = mDiffer.currentList[layoutPosition]
                 if (item is MangaPage) {
                     val isLastImage = item.imageCount > 0 && item.index == item.imageCount - 1
-                    loadImageWithRetry(
-                        item.mImageUrl, isHorizontal, isLastImage, mTransformation
-                    )
+                    if (item.tileCount > 1) {
+                        loadTile(item, isLastImage, mTransformation)
+                    } else {
+                        loadImageWithRetry(
+                            item.mImageUrl, isHorizontal, isLastImage, mTransformation
+                        )
+                    }
                 }
             }
         }
@@ -106,7 +201,14 @@ class MangaAdapter(private val context: Context) :
         fun onBind(item: MangaPage) {
             setImageColorFilter()
             val isLastImage = item.imageCount > 0 && item.index == item.imageCount - 1
-            loadImageWithRetry(item.mImageUrl, isHorizontal, isLastImage, mTransformation)
+            if (item.tileCount > 1) {
+                // T1-36：长图分条（区域解码 + 离屏回收）
+                loadTile(item, isLastImage, mTransformation)
+            } else {
+                loadImageWithRetry(item.mImageUrl, isHorizontal, isLastImage, mTransformation)
+                // 与整图加载并行探测：确为长图时由 adapter 展开为 N 条
+                probeLongImageIfNeeded(item, isHorizontal)
+            }
         }
 
         fun setImageColorFilter() {
@@ -155,7 +257,12 @@ class MangaAdapter(private val context: Context) :
             }
 
             viewType == CONTENT_VIEW -> {
-                PageViewHolder(ItemBookMangaPageBinding.inflate(inflater, parent, false))
+                PageViewHolder(ItemBookMangaPageBinding.inflate(inflater, parent, false)).also { vh ->
+                    // T1-36：探测到长图后展开为多条（回调发生在主线程）
+                    vh.onLongImageDetected = { page, imgWidth, imgHeight ->
+                        onLongImageDetected(page, imgWidth, imgHeight)
+                    }
+                }
             }
 
             else -> error("Unknown view type!")
@@ -181,6 +288,7 @@ class MangaAdapter(private val context: Context) :
         super.onViewRecycled(vh)
         when (vh) {
             is PageViewHolder -> {
+                vh.cancelLoad()
                 vh.itemView.updateLayoutParams<ViewGroup.LayoutParams> {
                     height = MATCH_PARENT
                 }
@@ -231,7 +339,10 @@ class MangaAdapter(private val context: Context) :
         if (isEmpty() || position >= getItems().size) {
             return emptyList()
         }
-        return getItems().subList(position, position + 1)
+        val item = getItems()[position]
+        // T1-36：长图分条的整图预载会重新全量解码（正是要消除的内存峰值），跳过
+        if (item is MangaPage && item.tileCount > 1) return emptyList()
+        return listOf(item)
     }
 
     override fun getPreloadRequestBuilder(item: Any): RequestBuilder<*>? {

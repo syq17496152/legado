@@ -449,6 +449,8 @@ private fun CastControlPanel(
 private fun errorText(error: CastError): String = when (error) {
     CastError.NO_WIFI -> stringResource(R.string.dlna_error_no_wifi)
     CastError.NO_LAN_IP -> stringResource(R.string.dlna_error_no_ip)
+    CastError.LOCAL_NETWORK_DENIED -> stringResource(R.string.dlna_error_local_network)
+    CastError.SNIFF_FAILED -> stringResource(R.string.dlna_error_sniff_failed)
     CastError.NO_DEVICE_FOUND -> stringResource(R.string.dlna_no_device_found)
     CastError.CONNECT_FAILED -> stringResource(R.string.dlna_error_connect_failed)
     CastError.DEVICE_REJECTED -> stringResource(R.string.dlna_error_device_rejected)

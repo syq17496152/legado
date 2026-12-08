@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 窗口 A 专属字符串（前缀 uiux_a_）。禁重定义既有 key；values 与 values-zh 必须成对维护。 -->
+    <string name="uiux_a_read_statistics">阅读统计</string>
+    <string name="uiux_a_read_statistics_summary">阅读时长与趋势</string>
+    <string name="uiux_a_help_index_title">帮助目录</string>
+    <string name="uiux_a_help_index_summary">按主题浏览全部帮助文档</string>
+    <string name="uiux_a_image_load_policy">正文插图超时/重试</string>
+    <string name="uiux_a_image_load_policy_summary">单图 10 秒超时，失败重试 1 次；避免慢图拖住整页。默认关闭。</string>
+    <string name="uiux_a_oled_pure_black">OLED 纯黑背景</string>
+    <string name="uiux_a_oled_pure_black_summary">夜间模式使用纯黑背景（无底图时），OLED 屏更省电更黑。</string>
+    <string name="uiux_a_advanced_settings">高级设置</string>
+    <string name="uiux_a_advanced_settings_count">高级设置（%1$d 项）</string>
+    <string name="uiux_a_ai_sec_assistant">助手与工具</string>
+    <string name="uiux_a_ai_sec_model">模型与供应商</string>
+    <string name="uiux_a_ai_sec_search">联网搜索</string>
+    <string name="uiux_a_ai_sec_image">生图</string>
+    <string name="uiux_a_ai_sec_mcp">MCP</string>
+    <string name="uiux_a_ai_sec_budget">预算与用量</string>
+</resources>

@@ -2,6 +2,7 @@ package io.legado.app.model.rss
 
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.model.Debug
+import io.legado.app.utils.NetworkUtils
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserException
 import org.xmlpull.v1.XmlPullParserFactory
@@ -45,15 +46,17 @@ object RssParserDefault {
                     xmlPullParser.name.equals(RSS_ITEM_LINK, true) ->
                         if (insideItem) currentArticle.link = xmlPullParser.nextText().trim()
                     xmlPullParser.name.equals(RSS_ITEM_THUMBNAIL, true) ->
-                        if (insideItem) currentArticle.image =
-                            xmlPullParser.getAttributeValue(null, RSS_ITEM_URL)
+                        if (insideItem) currentArticle.image = absoluteImageUrl(
+                            sourceUrl, xmlPullParser.getAttributeValue(null, RSS_ITEM_URL)
+                        )
                     xmlPullParser.name.equals(RSS_ITEM_ENCLOSURE, true) ->
                         if (insideItem) {
                             val type =
                                 xmlPullParser.getAttributeValue(null, RSS_ITEM_TYPE)
                             if (type != null && type.contains("image/")) {
-                                currentArticle.image =
-                                    xmlPullParser.getAttributeValue(null, RSS_ITEM_URL)
+                                currentArticle.image = absoluteImageUrl(
+                                    sourceUrl, xmlPullParser.getAttributeValue(null, RSS_ITEM_URL)
+                                )
                             }
                         }
                     xmlPullParser.name
@@ -62,7 +65,8 @@ object RssParserDefault {
                             val description = xmlPullParser.nextText()
                             currentArticle.description = description.trim()
                             if (currentArticle.image == null) {
-                                currentArticle.image = getImageUrl(description)
+                                currentArticle.image =
+                                    absoluteImageUrl(sourceUrl, getImageUrl(description))
                             }
                         }
                     xmlPullParser.name.equals(RSS_ITEM_CONTENT, true) ->
@@ -70,7 +74,8 @@ object RssParserDefault {
                             val content = xmlPullParser.nextText().trim()
                             currentArticle.content = content
                             if (currentArticle.image == null) {
-                                currentArticle.image = getImageUrl(content)
+                                currentArticle.image =
+                                    absoluteImageUrl(sourceUrl, getImageUrl(content))
                             }
                         }
                     xmlPullParser.name
@@ -112,6 +117,18 @@ object RssParserDefault {
         }
         return Pair(articleList, null)
     }
+
+    /**
+     * 封面地址补全为绝对地址（纯内存操作）。
+     *
+     * 缺陷背景：默认解析器此前把 `<media:thumbnail url>`、`<enclosure url>`、正文首个
+     * `<img src>` 的原始值**直接**写入 `RssArticle.image`。订阅源给相对路径
+     * （如 `/upload/cover.jpg`、`cover.png`）时该值原样入库，图片加载器按 URI 解析失败，
+     * 表现为「封面全空」且无任何异常日志。绝对地址原样返回，故对既有源零影响。
+     */
+    private fun absoluteImageUrl(sourceUrl: String, raw: String?): String? =
+        raw?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { NetworkUtils.getAbsoluteURL(sourceUrl, it) }
 
     /**
      * Finds the first img tag and get the src as featured image

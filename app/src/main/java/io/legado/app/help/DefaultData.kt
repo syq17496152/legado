@@ -27,22 +27,39 @@ object DefaultData {
     fun upVersion() {
         if (LocalConfig.versionCode < AppConst.appInfo.versionCode) {
             Coroutine.async {
-                if (LocalConfig.needUpHttpTTS) {
-                    importDefaultHttpTTS()
-                }
-                if (LocalConfig.needUpTxtTocRule) {
-                    importDefaultTocRules()
-                }
-                if (LocalConfig.needUpRssSources) {
-                    importDefaultRssSources()
-                }
-                if (LocalConfig.needUpDictRule) {
-                    importDefaultDictRules()
-                }
+                // T0-17：每个导入「成功后」才写旗标（原 isLastVersion 读即写，进程被杀会永久丢导入机会）；
+                // 单项失败不影响其余项，下次启动重试该项
+                runCatching {
+                    if (LocalConfig.needUpHttpTTS) {
+                        importDefaultHttpTTS()
+                        LocalConfig.markHttpTtsDone()
+                    }
+                }.onFailure { it.printOnDebug() }
+                runCatching {
+                    if (LocalConfig.needUpTxtTocRule) {
+                        importDefaultTocRules()
+                        LocalConfig.markTxtTocRuleDone()
+                    }
+                }.onFailure { it.printOnDebug() }
+                runCatching {
+                    if (LocalConfig.needUpRssSources) {
+                        importDefaultRssSources()
+                        LocalConfig.markRssSourcesDone()
+                    }
+                }.onFailure { it.printOnDebug() }
+                runCatching {
+                    if (LocalConfig.needUpDictRule) {
+                        importDefaultDictRules()
+                        LocalConfig.markDictRuleDone()
+                    }
+                }.onFailure { it.printOnDebug() }
                 // E4/F-2：选角模板首装/升级导入（importBuiltinTemplates 自带 id 幂等，无需 delete）
-                if (LocalConfig.needUpTtsCastingTemplates) {
-                    importDefaultTtsCastingTemplates()
-                }
+                runCatching {
+                    if (LocalConfig.needUpTtsCastingTemplates) {
+                        importDefaultTtsCastingTemplates()
+                        LocalConfig.markTtsCastingTemplatesDone()
+                    }
+                }.onFailure { it.printOnDebug() }
             }.onError {
                 it.printOnDebug()
             }
@@ -130,8 +147,8 @@ object DefaultData {
 
     fun importDefaultHttpTTS() {
         runBlocking(IO) {
-            appDb.httpTTSDao.deleteDefault()
-            appDb.httpTTSDao.insert(*httpTTS.toTypedArray())
+            // T0-17：insertIfAbsent（原 deleteDefault+insert 会重置用户对内置项的修改，且中断后内置项缺失）
+            appDb.httpTTSDao.insertIfAbsent(*httpTTS.toTypedArray())
         }
     }
 
@@ -160,14 +177,15 @@ object DefaultData {
 
     fun importDefaultRssSources() {
         runBlocking(IO) {
-            appDb.rssSourceDao.deleteDefault()
-            appDb.rssSourceDao.insert(*rssSources.toTypedArray())
+            // T0-17：幂等追加，保留用户对内置源的修改
+            appDb.rssSourceDao.insertIfAbsent(*rssSources.toTypedArray())
         }
     }
 
     fun importDefaultDictRules() {
         runBlocking(IO) {
-            appDb.dictRuleDao.insert(*dictRules.toTypedArray())
+            // T0-17：幂等追加，保留用户对内置词典的修改
+            appDb.dictRuleDao.insertIfAbsent(*dictRules.toTypedArray())
         }
     }
 

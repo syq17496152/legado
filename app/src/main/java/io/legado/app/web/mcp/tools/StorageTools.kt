@@ -77,6 +77,9 @@ object StorageTools {
                 "**批量删除超过 3 项需在端侧二次确认**。",
             domain = MCP_DOMAIN_STORAGE,
             level = TokenManager.Level.MANAGE,
+            // 规格（phase-2 tasks 2.20 / spec §4.2⑯）：批量删除 > 3 项才需端侧确认。
+            // 注意此前只写了描述、没有接线 ⇒ 任意批量删除都未经人工确认（文档契约落空）。
+            confirmWhen = { args -> args.strList("paths").size > 3 },
             inputSchema = McpJsonSchema.of(
                 required = mapOf("paths" to TYPE_ARRAY),
                 descriptions = mapOf("paths" to "相对根目录的路径数组（须非空）"),

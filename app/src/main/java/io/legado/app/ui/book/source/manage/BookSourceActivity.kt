@@ -110,6 +110,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.startActivity
+import io.legado.app.ui.source.recycle.showRecycleMoveUndo
 import io.legado.app.utils.toastOnUi
 import java.io.File
 import kotlinx.coroutines.Dispatchers.IO
@@ -218,15 +219,12 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
                     searchHint = getString(R.string.search_book_source),
                     onSearchChange = ::updateSearchQuery,
                     topActions = listOf(
+                        // U16：原「排序」「分组」两个一级动作合并为单个「过滤」下拉，
+                        // 顶栏一级图标由 4 个收敛为 3 个（过滤 / 新建 / 更多），降低超载。
                         AppManagementAction(
-                            text = getString(R.string.sort),
+                            text = getString(R.string.filter),
                             iconRes = R.drawable.ic_sort,
-                            onClick = ::showSortMenu
-                        ),
-                        AppManagementAction(
-                            text = getString(R.string.menu_action_group),
-                            iconRes = R.drawable.ic_groups,
-                            onClick = ::showFilterMenu
+                            menuActions = ::filterMenuActions
                         ),
                         AppManagementAction(
                             text = getString(R.string.add_book_source),
@@ -291,6 +289,10 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
                             onClick = ::checkSelectedInterval
                         ),
                         AppManagementAction(
+                            text = getString(R.string.move_selected_to_recycle_bin),
+                            onClick = ::selectionMoveToRecycleBin
+                        ),
+                        AppManagementAction(
                             text = getString(R.string.delete),
                             danger = true,
                             onClick = ::onClickSelectBarMainAction
@@ -322,7 +324,9 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
                             onImportLocal = {
                                 importDoc.launch {
                                     mode = HandleFileContract.FILE
-                                    allowExtensions = arrayOf("txt", "json")
+                                    // 含 js：单文件 JS 书源也是「书源」，只认 txt/json 会让 .js 在
+                                    // 内置选择器里不可点（isFileEnabled 按扩展名白名单过滤）
+                                    allowExtensions = arrayOf("txt", "json", "js")
                                 }
                             },
                             onImportOnline = ::showImportDialog,
@@ -445,6 +449,14 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
     }
 
     /** 「添加书源」下拉：新建规则书源 / 新建 JS 书源（对齐 NG `book_source_add_rules|javascript`）。 */
+    /** U16：排序与分组的合并入口（原为两个一级动作，收敛后由本方法提供下拉菜单项）。 */
+    private fun filterMenuActions(): List<AppManagementMenuAction> {
+        return listOf(
+            AppManagementMenuAction(getString(R.string.sort)) { showSortMenu() },
+            AppManagementMenuAction(getString(R.string.menu_action_group)) { showFilterMenu() },
+        )
+    }
+
     private fun addSourceMenuActions(): List<AppManagementMenuAction> {
         return listOf(
             AppManagementMenuAction(getString(R.string.book_source_add_rules)) {
@@ -461,7 +473,9 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
             AppManagementMenuAction(getString(R.string.import_local)) {
                 importDoc.launch {
                     mode = HandleFileContract.FILE
-                    allowExtensions = arrayOf("txt", "json")
+                    // 含 js：单文件 JS 书源同样是书源；下游 ImportBookSourceViewModel 会按脚本嗅探
+                    // 并弹「执行前确认」，此处只需放开选择器，否则 .js 永远选不中
+                    allowExtensions = arrayOf("txt", "json", "js")
                 }
             },
             AppManagementMenuAction(getString(R.string.import_on_line)) {
@@ -1028,6 +1042,47 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
         return sourcesState.filter { it.bookSourceUrl in urls }
     }
 
+    /** 批量移入回收站：带「被引用书籍」风险提示。 */
+    private fun selectionMoveToRecycleBin() {
+        val selection = getSelectedSources()
+        if (selection.isEmpty()) return
+        val urls = selection.map { it.bookSourceUrl }
+        lifecycleScope.launch {
+            val stats = withContext(IO) {
+                io.legado.app.help.source.SourceRecycleBinHelp.bookReferenceStats(urls)
+            }
+            val message = buildString {
+                append(getString(R.string.move_to_recycle_bin_msg))
+                if (stats.second > 0) {
+                    append("\n")
+                    append(
+                        getString(
+                            R.string.recycle_bin_move_book_referenced,
+                            stats.first,
+                            stats.second
+                        )
+                    )
+                }
+            }
+            showComposeConfirmDialog(
+                title = getString(R.string.draw),
+                message = message,
+                positiveText = getString(R.string.yes),
+                negativeText = getString(R.string.no),
+                onPositive = {
+                    viewModel.moveToRecycleBin(selection)
+                    selectAll(false)
+                    showRecycleMoveUndo(
+                        binding.root,
+                        io.legado.app.help.source.SourceRecycleBinHelp.TYPE_BOOK_SOURCE,
+                        urls,
+                        selection.size
+                    )
+                }
+            )
+        }
+    }
+
     private fun toggleSourceSelection(source: BookSourcePart) {
         val current = selectedUrls.value.toMutableSet()
         if (source.bookSourceUrl in current) {
@@ -1201,6 +1256,12 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
             add(AppManagementMenuAction(getString(R.string.debug)) { debug(bookSource) })
             add(
                 AppManagementMenuAction(
+                    text = getString(R.string.move_to_recycle_bin),
+                    onClick = { moveToRecycleBin(bookSource) }
+                )
+            )
+            add(
+                AppManagementMenuAction(
                     text = getString(R.string.delete),
                     danger = true,
                     onClick = { del(bookSource) }
@@ -1230,6 +1291,16 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
             negativeText = getString(R.string.no),
             dangerPositive = true,
             onPositive = { viewModel.del(listOf(bookSource)) }
+        )
+    }
+
+    private fun moveToRecycleBin(bookSource: BookSourcePart) {
+        showComposeConfirmDialog(
+            title = getString(R.string.draw),
+            message = getString(R.string.move_to_recycle_bin_msg) + "\n" + bookSource.bookSourceName,
+            positiveText = getString(R.string.yes),
+            negativeText = getString(R.string.no),
+            onPositive = { viewModel.moveToRecycleBin(listOf(bookSource)) }
         )
     }
 

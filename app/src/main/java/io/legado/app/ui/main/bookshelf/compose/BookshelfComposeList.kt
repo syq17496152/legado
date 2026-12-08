@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -55,6 +56,10 @@ import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.widget.image.CoverImageView
 import io.legado.app.utils.BookIntroUtils
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.platform.testTag
+import io.legado.app.ui.widget.components.AppShapes
 import io.legado.app.ui.theme.labelXSmall
 import io.legado.app.ui.theme.bodyTertiary
 
@@ -166,36 +171,79 @@ fun BookshelfListItem(
     fragment: Fragment? = null,
     lifecycle: Lifecycle? = null,
     onClick: (BookshelfItemUi) -> Unit,
-    onLongClick: (BookshelfItemUi) -> Unit
+    onLongClick: (BookshelfItemUi) -> Unit,
+    selected: Boolean = false,
+    selectionEnabled: Boolean = false
 ) {
     val compact = listLayout == 1
     val normalizedIntroMaxLines = introMaxLines.coerceIn(0, 3)
-    when (cardStyle) {
-        BookshelfListItemStyle.RoundedCard -> BookshelfRoundedCardListItem(
-            item = item,
-            compact = compact,
-            introMaxLines = normalizedIntroMaxLines,
-            renderConfig = renderConfig,
-            modifier = modifier,
-            fragment = fragment,
-            lifecycle = lifecycle,
-            onClick = onClick,
-            onLongClick = onLongClick
-        )
+    // CT-F-07：选中态以「外层 Box + 叠加层」实现，默认参数下与改前逐像素一致
+    Box(modifier = modifier) {
+        when (cardStyle) {
+            BookshelfListItemStyle.RoundedCard -> BookshelfRoundedCardListItem(
+                item = item,
+                compact = compact,
+                introMaxLines = normalizedIntroMaxLines,
+                renderConfig = renderConfig,
+                modifier = Modifier,
+                fragment = fragment,
+                lifecycle = lifecycle,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
 
-        else -> BookshelfClassicListItem(
-            item = item,
-            compact = compact,
-            introMaxLines = normalizedIntroMaxLines,
-            renderConfig = renderConfig,
-            modifier = modifier,
-            fragment = fragment,
-            lifecycle = lifecycle,
-            onClick = onClick,
-            onLongClick = onLongClick
+            else -> BookshelfClassicListItem(
+                item = item,
+                compact = compact,
+                introMaxLines = normalizedIntroMaxLines,
+                renderConfig = renderConfig,
+                modifier = Modifier,
+                fragment = fragment,
+                lifecycle = lifecycle,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+        }
+        if (selectionEnabled && selected) {
+            BookshelfSelectionOverlay()
+        }
+    }
+}
+
+/** 选中态覆盖层：蒙层 accent 18% + 22dp 圆形选择框（左上 5dp）。 */
+@Composable
+private fun BoxScope.BookshelfSelectionOverlay() {
+    val accent = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = Modifier
+            .matchParentSize()
+            .background(accent.copy(alpha = 0.18f), AppShapes.Card)
+            .testTag(BookshelfSelectionOverlayTag)
+    )
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(5.dp)
+            .size(22.dp)
+            .background(accent, CircleShape)
+            .testTag(BookshelfSelectionCheckTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(15.dp)
         )
     }
 }
+
+/**
+ * 选中态测试锚点：叠加层/选择框。`matchParentSize` 只能在 BoxScope 内使用，
+ * 故覆盖层拆成独立 @Composable 并由 [BookshelfListItem] 的 Box 承载。
+ */
+const val BookshelfSelectionOverlayTag = "bookshelf_selection_overlay"
+const val BookshelfSelectionCheckTag = "bookshelf_selection_check"
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

@@ -46,6 +46,12 @@ internal object CencFmp4Decryptor {
     }
 
     /**
+     * 仅重写盒结构、不做样本解密（供流式 DataSource 处理 init 段：moov 去掉加密信令盒）。
+     * 与 [decrypt] 共用同一套重写逻辑，保证离线/流式产物结构一致。
+     */
+    internal fun rewritePlain(data: ByteArray): ByteArray = rewriteWithoutEncryptionBoxes(data)
+
+    /**
      * 原地解密 [data]（长度与盒布局保持不变）。
      *
      * @param key 16 字节内容密钥

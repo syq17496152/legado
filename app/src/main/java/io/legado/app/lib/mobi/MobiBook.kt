@@ -90,8 +90,10 @@ abstract class MobiBook(
     }
 
     fun getTextRecord(index: Int): ByteArray {
-        if (index < 0 && index >= palmdoc.numTextRecords) {
-            throw IndexOutOfBoundsException("Text record index out of bounds")
+        // 2026-12-02 修复：原判断写成 `index < 0 && index >= num`（恒 false），越界下标会继续
+        // 取到图片/索引记录并按正文解压，产出乱码而非明确报错。
+        if (!isValidTextRecordIndex(index, palmdoc.numTextRecords)) {
+            throw IndexOutOfBoundsException("Text record index out of bounds: $index")
         }
         var content = getRecord(index + 1).array()
         content = removeTrailingEntries(content)
@@ -129,7 +131,17 @@ abstract class MobiBook(
             override fun skip(n: Long): Long {
                 if (n == 0L) return 0L
 
-                val n1 = min(available, n.toInt())
+                val n1 = clampSkipBytes(available, n)
+
+                // 修复：跳转到/越过数据末尾时不得再取记录。原逻辑会得到 index == numTextRecords，
+                // 被 getTextRecord 的越界守卫拒绝（IndexOutOfBoundsException）；EOF 语义应为后续 read 返回 -1。
+                if (n1 >= available) {
+                    available = 0
+                    pos = textRecordOffsets.last()
+                    index = palmdoc.numTextRecords
+                    bis = emptyByteArrayInputStream
+                    return n1.toLong()
+                }
 
                 if (n1 < bis.available()) {
                     bis.skip(n1.toLong())
@@ -441,6 +453,19 @@ abstract class MobiBook(
 
     companion object {
         private val emptyByteArrayInputStream = ByteArrayInputStream(ByteArray(0))
+
+        /** 文本记录下标是否合法（0 基，`[0, numTextRecords)`）。抽成纯函数以便 JVM 直接断言。 */
+        internal fun isValidTextRecordIndex(index: Int, numTextRecords: Int): Boolean =
+            index >= 0 && index < numTextRecords
+
+        /**
+         * InputStream.skip 的剩余量钳制（纯函数，便于 JVM 断言）。
+         *
+         * 修复：原实现 `min(available, n.toInt())` 在 n > Int.MAX_VALUE 时溢出成负数；
+         * 这里先按 Long 取小再转 Int，保证大 n 只跳到数据末尾。
+         */
+        internal fun clampSkipBytes(remaining: Int, n: Long): Int =
+            min(remaining.toLong(), n).toInt()
     }
 
 }

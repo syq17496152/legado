@@ -22,6 +22,8 @@ import io.legado.app.help.book.update
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.globalExecutor
+import io.legado.app.help.player.PlaybackSnapshot
+import io.legado.app.help.player.PlaybackSnapshotStore
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.AudioPlayService
 import io.legado.app.model.SourceCallBack
@@ -35,6 +37,20 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.runBlocking
 import splitties.init.appCtx
 import kotlin.text.trim
+
+/**
+ * 听书正文回填的接受判定（纯函数）。
+ *
+ * 判定口径：**书籍归属一致**（防切书串链接）且 **章节下标等于内存当前章**
+ * （不与异步落库中的 `book.durChapterIndex` 比较 —— 后者在 IO 协程里才回写，
+ * 正文快速返回时会被误判为过期而丢弃，表现为切章后不播放）。
+ */
+internal fun shouldAcceptLoadedChapter(
+    chapterBookUrl: String?,
+    currentBookUrl: String?,
+    chapterIndex: Int,
+    currentIndex: Int,
+): Boolean = !isCrossBookChapter(chapterBookUrl, currentBookUrl) && chapterIndex == currentIndex
 
 @SuppressLint("StaticFieldLeak")
 @Suppress("unused")
@@ -113,6 +129,21 @@ object AudioPlay : CoroutineScope by MainScope() {
     }
 
     fun resetData(book: Book) {
+        // W4-5.11（R-NS-13）：切书前先停放旧书快照（同书重进走 upData，不经过这里）
+        val previous = AudioPlay.book
+        if (previous != null && previous.bookUrl != book.bookUrl && durPlayUrl.isNotBlank()) {
+            PlaybackSnapshotStore.save(
+                PlaybackSnapshot(
+                    bookUrl = previous.bookUrl,
+                    chapterIndex = durChapterIndex,
+                    chapterPos = durChapterPos,
+                    playUrl = durPlayUrl,
+                    speed = AudioPlayService.playSpeed,
+                    playedMs = durChapterPos * 1000L,
+                    savedAt = System.currentTimeMillis()
+                )
+            )
+        }
         // 诊断埋点（2026-09-15 日志盲区审计 P1）：听书会话起播入口原为黑盒
         //（AudioPlayService 服务侧有日志，model 层入口无），"点了听书没反应"类问题无从定位
         AppLog.put("AudioDiag resetData: chapterSize=${book.totalChapterNum}, durIdx=${book.durChapterIndex}, sourceNull=${book.getBookSource() == null}")
@@ -139,6 +170,17 @@ object AudioPlay : CoroutineScope by MainScope() {
         durPlayUrl = ""
         durLyric = null
         durAudioSize = 0
+        // W4-5.11（R-NS-13）：回到原书同章时按快照恢复（直链复用 + 位置取较新者 + 速度）
+        PlaybackSnapshotStore.take(book.bookUrl, durChapterIndex)?.let { snap ->
+            val restorePos = maxOf(snap.chapterPos, durChapterPos)
+            durChapterPos = restorePos
+            book.durChapterPos = restorePos
+            durPlayUrl = snap.playUrl
+            if (snap.speed > 0f) {
+                AudioPlayService.playSpeed = snap.speed
+                postEvent(EventBus.AUDIO_SPEED, snap.speed)
+            }
+        }
         upDurChapter()
         SourceCallBack.callBackBook(SourceCallBack.START_READ, bookSource, book, durChapter)
         postEvent(EventBus.AUDIO_BUFFER_PROGRESS, 0)
@@ -262,11 +304,22 @@ object AudioPlay : CoroutineScope by MainScope() {
      * 加载完成
      */
     private fun contentLoadFinish(chapter: BookChapter, content: String) {
-        if (chapter.index == book?.durChapterIndex) {
-            durPlayUrl = content
-            durLyric = chapter.getVariable("lyric")
-            upPlayUrl()
+        // 必须用「内存当前章 + 书籍归属」判定，不能比 `book.durChapterIndex`：
+        // ① saveRead 在 IO 协程里才回写 book.durChapterIndex ⇒ 正文快速返回（缓存命中）会被误丢，
+        //    表现为切章后不播放/卡住；
+        // ② 切书瞬间同号章节不得把旧书的链接写进新书。
+        if (!shouldAcceptLoadedChapter(
+                chapterBookUrl = chapter.bookUrl,
+                currentBookUrl = book?.bookUrl,
+                chapterIndex = chapter.index,
+                currentIndex = durChapterIndex
+            )
+        ) {
+            return
         }
+        durPlayUrl = content
+        durLyric = chapter.getVariable("lyric")
+        upPlayUrl()
     }
 
     private fun upPlayUrl() {
@@ -405,43 +458,37 @@ object AudioPlay : CoroutineScope by MainScope() {
         stopPlay()
         // W3 / REQ-15：章节切换必须**结清**本段时长（force 绕过节流，否则切章会丢账）
         upReadTime(force = true)
-        when (playMode) {
-            PlayMode.LIST_END_STOP -> {
-                if (durChapterIndex + 1 < simulatedChapterSize) {
-                    durChapterIndex += 1
-                    durChapterPos = 0
-                    durPlayUrl = ""
-                    durLyric = null
-                    saveRead()
-                    loadPlayUrl()
-                }
-            }
+        // 目标索引由纯函数计算：空目录时原实现 `% 0` 抛 ArithmeticException、
+        // `(0 until 0).random()` 抛 NoSuchElementException（目录尚未加载/书被清空即可触发）。
+        val target = nextChapterIndexOf(playMode, durChapterIndex, simulatedChapterSize)
+            ?: return
+        durChapterIndex = target
+        durChapterPos = 0
+        durPlayUrl = ""
+        durLyric = null
+        saveRead()
+        loadPlayUrl()
+    }
 
-            PlayMode.SINGLE_LOOP -> {
-                durChapterPos = 0
-                durPlayUrl = ""
-                durLyric = null
-                saveRead()
-                loadPlayUrl()
-            }
-
-            PlayMode.RANDOM -> {
-                durChapterIndex = (0 until simulatedChapterSize).random()
-                durChapterPos = 0
-                durPlayUrl = ""
-                durLyric = null
-                saveRead()
-                loadPlayUrl()
-            }
-
-            PlayMode.LIST_LOOP -> {
-                durChapterIndex = (durChapterIndex + 1) % simulatedChapterSize
-                durChapterPos = 0
-                durPlayUrl = ""
-                durLyric = null
-                saveRead()
-                loadPlayUrl()
-            }
+    /**
+     * 计算「下一章」索引（纯函数：空目录/列表末尾返回 null ⇒ 不切章）。
+     *
+     * @param current 当前章节索引
+     * @param size    可播放章节总数（含模拟章节）
+     * @param randomInt 便于单测注入确定性随机源
+     */
+    internal fun nextChapterIndexOf(
+        mode: PlayMode,
+        current: Int,
+        size: Int,
+        randomInt: (IntRange) -> Int = { it.random() }
+    ): Int? {
+        if (size <= 0) return null
+        return when (mode) {
+            PlayMode.LIST_END_STOP -> (current + 1).takeIf { it < size }
+            PlayMode.SINGLE_LOOP -> current.coerceIn(0, size - 1)
+            PlayMode.RANDOM -> randomInt(0 until size).coerceIn(0, size - 1)
+            PlayMode.LIST_LOOP -> (current + 1) % size
         }
     }
 
@@ -473,21 +520,31 @@ object AudioPlay : CoroutineScope by MainScope() {
 
     fun saveRead(first: Boolean = false) {
         val book = book ?: return
+        // 进度快照：异步落库期间可能切书/切章（resetData），协程内再读全局会把新进度写进旧书；
+        // 同时做边界钳制（负数/越界进度不得落库，空目录时至少不为负）。
+        val chapterIndex = if (simulatedChapterSize > 0) {
+            ChapterProgressBounds.clamp(durChapterIndex, simulatedChapterSize)
+        } else {
+            durChapterIndex.coerceAtLeast(0)
+        }
+        val chapterPos = durChapterPos.coerceAtLeast(0)
+        // 书源同样快照：切书后异步回调里再读全局会拿到新书源
+        val source = bookSource
         Coroutine.async(executeContext = IO) {
             book.lastCheckCount = 0
             val durTime = System.currentTimeMillis()
             book.durChapterTime = durTime
-            val chapterChanged = book.durChapterIndex != durChapterIndex
-            book.durChapterIndex = durChapterIndex
-            book.durChapterPos = durChapterPos
+            val chapterChanged = book.durChapterIndex != chapterIndex
+            book.durChapterIndex = chapterIndex
+            book.durChapterPos = chapterPos
             if (first || chapterChanged) {
                 appDb.bookChapterDao.getChapter(book.bookUrl, book.durChapterIndex)?.let {
                     book.durChapterTitle = it.getDisplayTitle(
-                        ContentProcessor.get(book.name, book.origin).getTitleReplaceRules(),
+                        ContentProcessor.get(book).getTitleReplaceRules(),
                         book.getUseReplaceRule(),
                         replaceBook = book.toReplaceBook()
                     )
-                    SourceCallBack.callBackBook(SourceCallBack.SAVE_READ, bookSource, book, it,durTime.toString())
+                    SourceCallBack.callBackBook(SourceCallBack.SAVE_READ, source, book, it,durTime.toString())
                 }
             }
             book.update()

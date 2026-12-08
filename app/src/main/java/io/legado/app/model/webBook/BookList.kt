@@ -63,7 +63,10 @@ object BookList {
         }
         if (isSearch) bookSource.bookUrlPattern?.let {
             currentCoroutineContext().ensureActive()
-            if (baseUrl.matches(it.toRegex())) {
+            // T1-22：复用 AnalyzeRule 的正则 LRU 缓存，避免书架刷新/搜索时每次重新编译
+            // （非法正则返回 null ⇒ 按「不是详情页」继续走列表解析，避免误判）
+            val pattern = AnalyzeRule.getOrCompileRegex(it) ?: return@let
+            if (baseUrl.matches(pattern)) {
                 Debug.log(bookSource.bookSourceUrl, "≡链接为详情页")
                 getInfoItem(
                     bookSource,

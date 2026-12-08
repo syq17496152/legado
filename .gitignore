@@ -30,7 +30,7 @@ tools/legado-jvm/build/
 tools/legado-jvm/.gradle/
 
 # 临时目录和输出
-temp/
+/temp/*
 .temp/
 output/
 .zcode/
@@ -82,11 +82,12 @@ build_temp.bat
 !DIST_DIR!/legado_miss_app_3.26.071910.apk
 
 # === AI 独立记忆系统（memory-mechanism-redesign AD-20）===
-# .trae/memory/ 纳入 Git 管理（可追溯、可回滚），但排除临时文件和缓存
+# 项目记忆：本地权威源，**不入库**（D-02）。主文件 + .bak 轮转 + archived 快照均为本地；
+# 需要跨机追溯时用 output/ 下的脱敏快照（output/ 本身也被忽略）。
 .trae/memory/cache/
 .trae/memory/_raw_migration.md
 .trae/memory/*.bak
-# 注：ai_memory_main.md + archived/ 纳入 Git（项目记忆需可追溯）
+# 注：ai_memory_main.md 与 archived/ 均为本地（不入库），详见上方 D-02 说明。
 .trae/memory/archived/feedback/legacy_20260727.md
 .trae/memory/ai_memory_main.md
 
@@ -116,6 +117,7 @@ scripts/publish_config.json
 /.trae/skills/legado-source-creator/references/source-analysis/*.md
 /.trae/skills/legado-source-creator/references/special-scenarios/*.md
 /ai_tests/scripts/*.py
+!/ai_tests/scripts/pick_verified_source.py
 !/ai_tests/scripts/l2_verify_precise_manage.py
 !/ai_tests/scripts/verify_no_crash.py
 !/ai_tests/scripts/l2_verify_image_enhance_governance.py
@@ -129,6 +131,7 @@ scripts/publish_config.json
 !/ai_tests/scripts/l2_verify_compose_cache.py
 !/ai_tests/scripts/import_book_source.py
 !/ai_tests/scripts/seed_b2_bookshelf.py
+!/ai_tests/scripts/verify_forks_batch.py
 !/ai_tests/scripts/l2_verify_ui_batch_fix_0905.py
 !/ai_tests/scripts/l2_verify_fix_0906.py
 !/ai_tests/scripts/l2_verify_bugfix_0908.py
@@ -140,6 +143,8 @@ scripts/publish_config.json
 !/ai_tests/scripts/l2_verify_m1_rest_pages.py
 !/ai_tests/scripts/l2_verify_b1_tts_casting.py
 !/ai_tests/scripts/l2_verify_book_info_modern.py
+# G-48 device 档的实际巡检底座（audit_device_patrol.py 以子进程调用）⇒ 必须入库，否则换机/新克隆 G-48 恒 FAIL
+!/ai_tests/scripts/patrol_source_engine_census.py
 # opencode 运行时产物
 .opencode/goals/
 /docs/specs/rss-image-decrypt-optimization/*.md
@@ -276,7 +281,7 @@ git_log.txt
 # === 临时目录与本地产物（2026-10-28 用户裁定；2026-11-12 修订）===
 # 变更：.trae/ 与 app/src/test/ 改为「本地与私仓全量跟踪」，仅公仓快照排除（见 dual-remote-sync v2）。
 # 仍需忽略：临时目录、Hook 运行态、缓存与本地调试产物。
-/temp/
+/temp/*
 /.temp/
 /.trae/.hook-state/
 /app/src/test/**/build/
@@ -289,5 +294,133 @@ git_log.txt
 
 # 本地研究素材（第三方 TTS 仓库克隆，仅本地参考，不入库；2026-10-29）
 /tts/
+# 用户提交的问题证据（截图/日志/临时解包，仅本地排查用，不入库；2026-11-22）
+/docs/issues/user/
 desktop.ini
 
+# === 文档治理工具链（docs-governance-restructure，2026-11-21）===
+# 默认 /ai_tests/scripts/*.py 被忽略；以下为 G-57/G-58 与归档工具，必须入库以保证门禁可复现
+!/ai_tests/scripts/gen_facts.py
+!/ai_tests/scripts/gen_docs_index.py
+!/ai_tests/scripts/docs_lint.py
+!/ai_tests/scripts/facts_check.py
+!/ai_tests/scripts/spec_triage.py
+!/ai_tests/scripts/archive_specs.py
+!/ai_tests/scripts/spec_status.py
+!/ai_tests/scripts/sync_gate_rules.py
+
+
+# 门禁 G-59：注册表引用的脚本必须入库（AD-03 可复现性）
+!ai_tests/scripts/audit_api_registry.py
+!ai_tests/scripts/audit_apk_size.py
+!ai_tests/scripts/audit_asset_size.py
+!ai_tests/scripts/audit_changed_pkg_smoke.py
+!ai_tests/scripts/audit_cmdmap_coverage.py
+!ai_tests/scripts/audit_code_change_has_test.py
+!ai_tests/scripts/audit_compose_theme_scope.py
+!ai_tests/scripts/audit_console_install_verify.py
+!ai_tests/scripts/audit_console_ux.py
+!ai_tests/scripts/audit_db_migration.py
+!ai_tests/scripts/audit_dead_code.py
+!ai_tests/scripts/audit_dead_private_fun.py
+!ai_tests/scripts/audit_delivery_smoke.py
+!ai_tests/scripts/audit_device_patrol.py
+!ai_tests/scripts/audit_empty_test.py
+!ai_tests/scripts/audit_file_size.py
+!ai_tests/scripts/audit_frida_output_safe.py
+!ai_tests/scripts/audit_gate_selfcheck.py
+!ai_tests/scripts/audit_gson_generic_signature.py
+!ai_tests/scripts/audit_host_refresh_coverage.py
+!ai_tests/scripts/audit_independent_spotcheck.py
+!ai_tests/scripts/audit_kernel_dependency.py
+!ai_tests/scripts/audit_main_thread_db.py
+!ai_tests/scripts/audit_mcp_l3_not_in_release.py
+!ai_tests/scripts/audit_mcp_no_controller_import.py
+!ai_tests/scripts/audit_module_layering.py
+!ai_tests/scripts/audit_prefer_key_consumption.py
+!ai_tests/scripts/audit_reader_content_readability.py
+!ai_tests/scripts/audit_regression_samples.py
+!ai_tests/scripts/audit_skill_version.py
+!ai_tests/scripts/audit_source_cookie_cleanup.py
+!ai_tests/scripts/audit_spec_gate_drift.py
+!ai_tests/scripts/audit_subrule_loading.py
+!ai_tests/scripts/audit_temp_debug_log.py
+!ai_tests/scripts/audit_theme_token_violation.py
+!ai_tests/scripts/audit_topbar_hardcode.py
+!ai_tests/scripts/audit_web_change_has_test.py
+!ai_tests/scripts/audit_zero_ref_fun.py
+!ai_tests/scripts/docs_lint.py
+!ai_tests/scripts/facts_check.py
+!ai_tests/scripts/l2_verify_template_page_frame.py
+!ai_tests/scripts/l2_verify_template_paging_both_way.py
+!ai_tests/scripts/run_unit_tests.py
+!ai_tests/scripts/run_web_unit_tests.py
+!ai_tests/scripts/sync_prototype_nav.py
+!ai_tests/scripts/verify_doc_refs.py
+!docs/UI/_audit/a5_tokens.py
+!scripts/check_dev_baseline.py
+!scripts/publish_release.py
+
+# 门禁 G-59 补充：注册表引用脚本入库（AD-03）
+!ai_tests/scripts/audit_gate_scripts_tracked.py
+!ai_tests/scripts/run_gates.py
+
+# 回收站（AD-23）：本地可恢复区，不入库
+/.trash/
+
+!ai_tests/scripts/archive_memory_main.py
+!ai_tests/scripts/audit_critical_assets.py
+!ai_tests/scripts/audit_waiver_ledger.py
+
+# === Git 追踪三级分类（AD-20）：必须入库 / 本地保留 / 禁止入库 ===
+# 本地保留（不入库，由 retention.json + artifact_gc.py 管生命周期）
+/output/
+/temp/*
+/.temp/
+/.trash/
+# 顶层目录拓扑治理（2026-11-22）：草稿根可整删，README 例外入库；研究资产根不入库
+!/temp/README.md
+/research/*
+!/research/README.md
+# 第三方与本地产物（原 .git/info/exclude 迁入，保证换机生效）
+/third_party/
+/app/libs/
+/build-android-x86/
+
+!ai_tests/scripts/audit_artifact_paths.py
+!ai_tests/scripts/audit_ignore.py
+!ai_tests/scripts/audit_repo_clean.py
+!ai_tests/scripts/gate_health.py
+!ai_tests/testsets/selfcheck/artifact_clean/probe.py
+!ai_tests/testsets/selfcheck/artifact_violation/probe.py
+# 事故沉淀台账（AD-24）：可入库（不含隐私）
+!.trae/memory/lessons.jsonl
+!ai_tests/scripts/audit_spec_conflict.py
+!ai_tests/scripts/task_state.py
+.screenshots/
+!ai_tests/scripts/audit_adb_usage.py
+# 顶层拓扑治理（G-73/G-74）：门禁脚本必须入库以保证换机可复现
+!ai_tests/scripts/audit_root_topology.py
+!ai_tests/scripts/audit_temp_disposable.py
+# 治理合并（G-75/G-76）：注册表一致性 + 删除/密钥卫生，脚本与自检固件必须入库
+!ai_tests/scripts/audit_gate_registry_consistency.py
+!ai_tests/scripts/audit_direct_delete.py
+# 测试设备资源池（test-device-pool-20261208）：统一诊断/启停脚本必须入库
+!ai_tests/scripts/device_pool.py
+# 架构演进 AE-01（G-77）：内核旁路门禁脚本 + 基线/豁免台账 + 自检样本必须入库（G-59）
+!ai_tests/scripts/audit_ui_kernel_bypass.py
+!ai_tests/config/kernel_bypass_baseline.json
+!ai_tests/config/kernel_bypass_allowlist.json
+# 架构演进 AE-02（G-78）：错误契约门禁脚本 + 契约快照必须入库（G-59）
+!ai_tests/scripts/audit_error_contract.py
+!ai_tests/config/error_contract_golden.json
+# 架构演进 AE-03（AE3-06）：设备取消探针脚本入库（可复现）
+!ai_tests/scripts/l3_kernel_cancel_probe.py
+!ai_tests/testsets/selfcheck/gate_consistency_dup/registry.json
+!ai_tests/testsets/selfcheck/gate_consistency_dup/rules.md
+!ai_tests/testsets/selfcheck/gate_consistency_clean/registry.json
+!ai_tests/testsets/selfcheck/gate_consistency_clean/rules.md
+!ai_tests/testsets/selfcheck/direct_delete_violation/probe.py
+!ai_tests/testsets/selfcheck/direct_delete_clean/probe.py
+# ai_tests 内部草稿目录（历史调试残留，已归位 temp/legacy-20261122）
+/ai_tests/temp/

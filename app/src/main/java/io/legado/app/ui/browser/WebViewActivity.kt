@@ -138,6 +138,9 @@ class WebViewActivity : VMBaseActivity<ViewBinding, WebViewModel>() {
     private var isCloudflareChallenge = false
     private var isFullScreen = false
     private var isfullscreen = false
+
+    /** T1-24：网页全屏前记录的方向（0 = 未记录），退出全屏按此恢复。 */
+    private var orientationBeforeFullscreen = 0
     private var wasScreenOff = false
     private var needClearHistory = true
     private var menuExpanded by mutableStateOf(false)
@@ -757,6 +760,9 @@ class WebViewActivity : VMBaseActivity<ViewBinding, WebViewModel>() {
 
         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
             isfullscreen = true
+            // T1-24：进入全屏前记录原方向并申请横屏（修复前从不申请，网页视频全屏仍是竖屏）
+            orientationBeforeFullscreen = requestedOrientation
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             // 原 `binding.llView.invisible()`：收起页面骨架（顶栏/通知条随组合移除，
             // 网页区容器保留挂载 ⇒ WebView 不被 detach；自定义视图为不透明全屏、覆盖其上方）
             customFullscreen = true
@@ -770,7 +776,12 @@ class WebViewActivity : VMBaseActivity<ViewBinding, WebViewModel>() {
             isfullscreen = false
             customWebViewContainer?.removeAllViews()
             customFullscreen = false
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            // T1-24：恢复到进入全屏前的方向（修复前一律复位 UNSPECIFIED，会丢掉用户原有方向锁定）
+            requestedOrientation = FullscreenOrientationPolicy.restore(
+                orientationBeforeFullscreen,
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            )
+            orientationBeforeFullscreen = 0
             keepScreenOn(false)
             toggleSystemBar(true)
         }

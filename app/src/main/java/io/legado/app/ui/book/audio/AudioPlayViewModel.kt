@@ -12,6 +12,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.help.book.addType
 import io.legado.app.help.book.getBookSource
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.simulatedTotalChapterNum
@@ -31,7 +32,13 @@ class AudioPlayViewModel(application: Application) : BaseViewModel(application) 
             val bookUrl = intent.getStringExtra("bookUrl") ?: book?.bookUrl ?: return@execute
             val targetBook = appDb.bookDao.getBook(bookUrl) ?: run {
                 inBookshelf = false
-                book?.also { appDb.bookDao.insert(it) } ?: return@execute
+                book?.also {
+                    // T0-18：与视频临时书同口径 —— 必须入库（chapters 对 books 有外键，章节要落库），
+                    // 但打上 notShelf 位，否则仅「打开播放页」就会把书塞进书架。
+                    // 用户点「加入书架」时由 AudioPlayActivity 负责 removeType(notShelf)。
+                    it.addType(BookType.notShelf)
+                    appDb.bookDao.insert(it)
+                } ?: return@execute
             }
             initBook(targetBook)
         }.onSuccess {

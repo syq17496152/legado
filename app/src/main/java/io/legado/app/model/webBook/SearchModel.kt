@@ -37,7 +37,12 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
     private var searchPage = 1
     private var searchKey: String = ""
     private var bookSourceParts = emptyList<BookSourcePart>()
-    private var searchBooks = arrayListOf<SearchBook>()
+    /**
+     * T1-10：不可变快照语义。
+     * 修复前是 `ArrayList` 且被工作线程 `clear()`/追加，UI 持同一引用遍历 ⇒ 并发修改异常/丢条；
+     * 现在清空为 `emptyList()`、合并后整体赋值（每次都是新列表），已发布的列表不会再被改写。
+     */
+    private var searchBooks: List<SearchBook> = emptyList()
     private var searchJob: Job? = null
     private var workingState = MutableStateFlow(true)
 
@@ -74,7 +79,7 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
             if (mSearchId != 0L) {
                 close()
             }
-            searchBooks.clear()
+            searchBooks = emptyList()
             bookSourceParts = callBack.getSearchScope().getBookSourceParts()
             if (bookSourceParts.isEmpty()) {
                 callBack.onSearchCancel(NoStackTraceException("启用书源为空"))

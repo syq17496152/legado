@@ -1,12 +1,17 @@
 package io.legado.app.help.gsyVideo
 
 import android.os.Message
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import com.shuyu.gsyvideoplayer.GSYVideoBaseManager
 import io.legado.app.R
 import io.legado.app.constant.AppLog
-import io.legado.app.help.exoplayer.ImageEnhanceEffects
+import androidx.media3.effect.Presentation
+import io.legado.app.help.exoplayer.PlayerInstancePool
+import io.legado.app.help.exoplayer.sr.SrSessionRegistry
+import io.legado.app.help.exoplayer.sr.SrSizeStabilizer
+import io.legado.app.help.exoplayer.sr.VideoEffectChainBuilder
 import io.legado.app.model.VideoPlay
 
 /**
@@ -121,34 +126,87 @@ class ExoVideoManager: GSYVideoBaseManager() {
         }
     }
 
+    private var lastSignature: String? = null
+    private var lastInjectedHadSr: Boolean = false
+    /** HLS 自适应码率防抖（§14.11 第 4 条）：同目标档位桶 2 次/3s 才重建。 */
+    private val sizeStabilizer = SrSizeStabilizer()
+
     /**
-     * video-player-image-enhance B2.1: 应用画质增强效果链（锐化/降噪 media3-effect）
-     * playerManager 为 protected，访问链（playerManager→getMediaPlayer→exoPlayerInstance）
-     * 必须在管理器内部完成（同 getAudioTracks/releaseSniffResources 先例）。
-     * 非空效果链才允许 setVideoEffects——空列表调用会在 media3 1.10.1 激活 GL VideoGraph 管线，
-     * 禁止以"显式清空"名义注入空列表（video-play-7001-videograph-fix 2.1.3/AD-01）。
+     * video-player-image-enhance B2.1 + video-super-resolution P1：唯一 setVideoEffects 注入点。
+     *
+     * 效果链由 [VideoEffectChainBuilder] 统一构建：
+     * - 超分开启：`降噪(可选) → Anime4KEffect`（不注入锐化，避免双锐化）；
+     * - 超分关闭：沿用画质增强链（降噪 + 锐化）；
+     * - 空链不注入（media3 1.10.1 空列表会激活 GL VideoGraph → 7001）。
+     *
+     * 关闭超分时的残留清理：若此前注入过超分（[lastInjectedHadSr]），用当前源尺寸的身份
+     * `Presentation` 覆盖整条效果链（非空），使管线回到原解码分辨率；不调用 setVideoEffects(空列表)。
      */
     @OptIn(UnstableApi::class)
-    fun applyImageEnhanceEffects() {
+    fun applyVideoEffects(force: Boolean = true) {
         try {
             val exoManager = playerManager as? ExoPlayerManager ?: return
             val mediaPlayer = exoManager.getMediaPlayer() as? Exo2MediaPlayer ?: return
             val player = mediaPlayer.exoPlayerInstance ?: return
-            val effects = ImageEnhanceEffects.buildEffects(
+            val srSpec = SrSessionRegistry.activeSpec()
+            // HLS 防抖：非强制注入时，目标档位桶需稳定（2 次/3s）才允许重建；首次(lastSignature=null)放行
+            val bucket = srSpec?.targetW ?: 0
+            if (force) {
+                sizeStabilizer.reset()
+            } else if (lastSignature != null) {
+                val stable = sizeStabilizer.feed(bucket, SystemClock.elapsedRealtime())
+                if (stable != bucket) return
+            }
+            var effects = VideoEffectChainBuilder.build(
+                VideoPlay.enhanceEnabled,
                 VideoPlay.enhanceSharpenLevel,
-                VideoPlay.enhanceDenoiseLevel
+                VideoPlay.enhanceDenoiseLevel,
+                srSpec
             )
-            // video-play-7001-videograph-fix 2.1/AD-01：增强关闭时必须零注入。
-            // 根因：media3 1.10.1 中 setVideoEffects(空列表) 也是非 null → 激活 GL VideoGraph 管线，
-            // 叠加 GSY Surface(-1,-1) 负分辨率哨兵 → 切集首帧后 Presentation.createForWidthAndHeight(-1,-1) 抛 7001。
-            // 原"空列表显式清空(K4)"的注入动作本身就是激活 GL 管线的操作，改为守卫不注入。
-            if (effects.isEmpty()) return
+            if (effects.isEmpty()) {
+                if (lastInjectedHadSr) {
+                    val v = player.videoSize
+                    if (v.width > 0 && v.height > 0) {
+                        effects = listOf(
+                            Presentation.createForWidthAndHeight(
+                                v.width, v.height, Presentation.LAYOUT_SCALE_TO_FIT
+                            )
+                        )
+                    }
+                }
+                if (effects.isEmpty()) {
+                    lastInjectedHadSr = false
+                    lastSignature = null
+                    return
+                }
+            }
+            val signature = "$srSpec|${VideoPlay.enhanceEnabled}|" +
+                "${VideoPlay.enhanceSharpenLevel}|${VideoPlay.enhanceDenoiseLevel}"
+            if (!force && signature == lastSignature) return
             player.setVideoEffects(effects)
-            // video-play-7001-videograph-fix 2.2/AD-02：标记实例已注入 effects → 用完即毁不入池（池污染隔离）
-            io.legado.app.help.exoplayer.PlayerInstancePool.markTainted(player)
+            AppLog.put("VideoSr: setVideoEffects ok sr=$srSpec count=${effects.size}")
+            PlayerInstancePool.markTainted(player)
+            lastSignature = signature
+            lastInjectedHadSr = srSpec != null
         } catch (t: Throwable) {
             // 效果链注入失败不影响播放（media3 管线异常兜底）
-            AppLog.put("ImageEnhance: setVideoEffects failed: ${t.message}")
+            AppLog.put("VideoSr: setVideoEffects failed: ${t.message}")
+        }
+    }
+
+    /** 播放器尺寸/轨道变化后调用：签名不变则跳过，避免重复重建效果管线。 */
+    fun applyVideoEffectsIfNeeded() = applyVideoEffects(force = false)
+
+    /** 兼容画质增强既有调用点（设置面板滑条变更等），强制重新注入。 */
+    fun applyImageEnhanceEffects() = applyVideoEffects(force = true)
+
+    /** video-super-resolution R12：透传渲染表面类型（TextureView 才允许超分）。 */
+    fun updateSrRenderType(isTexture: Boolean) {
+        try {
+            val exoManager = playerManager as? ExoPlayerManager ?: return
+            (exoManager.getMediaPlayer() as? Exo2MediaPlayer)?.updateSrRenderType(isTexture)
+        } catch (t: Throwable) {
+            AppLog.put("VideoSr: updateRenderType failed: ${t.message}")
         }
     }
 

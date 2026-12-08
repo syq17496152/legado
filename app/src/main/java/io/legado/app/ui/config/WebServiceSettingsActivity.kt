@@ -14,6 +14,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.service.WebService
+import io.legado.app.service.kernel.AppSettingsKernel
 import io.legado.app.service.kernel.RelayKernel
 import io.legado.app.service.relay.RelayConfig
 import io.legado.app.service.relay.RelayConnectionState
@@ -77,6 +78,7 @@ class WebServiceSettingsActivity : BaseActivity<ViewBinding>() {
                 onEditPort = ::editPort,
                 onWakeLockToggle = ::setWakeLock,
                 onStrictToggle = ::setStrictMode,
+                onAuthDisabledToggle = ::setAuthDisabled,
                 onCopyAddress = ::copyAddress,
                 onOpenBrowser = ::openAddressInBrowser,
                 onGenerateToken = ::generateToken,
@@ -127,6 +129,7 @@ class WebServiceSettingsActivity : BaseActivity<ViewBinding>() {
             port = AppConfig.webPort,
             wakeLock = getPrefBoolean(PreferKey.webServiceWakeLock, false),
             strict = TokenManager.strict,
+            authDisabled = TokenManager.authDisabled,
             showFirstLaunchGuide = guideVisible,
             tokenStatuses = TokenManager.listStatus(),
             // 四期 §3.2：中继状态真源 = PreferKey + RelayState（本页只读，不写第二份配置）
@@ -235,6 +238,8 @@ class WebServiceSettingsActivity : BaseActivity<ViewBinding>() {
                 lifecycleScope.launch {
                     // 断电①：先吊销三级全部令牌（TokenManager 属 web 鉴权层，Kernel 不得反向依赖 ⇒ 由本层执行）
                     TokenManager.revokeAll()
+                    // 断电①.5：免鉴权直连开关一并复位（一键断电必须回到安全默认，否则重启服务即无鉴权）
+                    AppSettingsKernel.webAuthDisabledSave(false)
                     // 断电②③④：停 Web 服务 → 中继远端吊销 → 停中继服务并清本机身份
                     RelayKernel.shutdown()
                     refresh()
@@ -297,6 +302,31 @@ class WebServiceSettingsActivity : BaseActivity<ViewBinding>() {
     private fun setStrictMode(enabled: Boolean) {
         putPrefBoolean(PreferKey.webAuthStrict, enabled)
         refresh()
+    }
+
+    /**
+     * 免鉴权直连开关（AUTHOFF-07）。
+     *
+     * 开启 = 关闭全部访问控制（任意可达来源按 ADMIN 读写，且危险工具不再要求手机确认）⇒
+     * 必须先红色危险二次确认；关闭是恢复安全方向，无需确认。
+     * 偏好每次请求实时读取 ⇒ 切换即时生效，无需重启服务。
+     */
+    private fun setAuthDisabled(enabled: Boolean) {
+        if (!enabled) {
+            AppSettingsKernel.webAuthDisabledSave(false)
+            refresh()
+            return
+        }
+        showComposeConfirmDialog(
+            title = getString(R.string.web_auth_off_confirm_title),
+            message = getString(R.string.web_auth_off_confirm_message),
+            positiveText = getString(R.string.web_auth_off_confirm_positive),
+            dangerPositive = true,
+            onPositive = {
+                AppSettingsKernel.webAuthDisabledSave(true)
+                refresh()
+            }
+        )
     }
 
     private fun copyAddress() {

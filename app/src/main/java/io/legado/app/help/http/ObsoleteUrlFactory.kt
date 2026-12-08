@@ -1116,9 +1116,10 @@ class ObsoleteUrlFactory(private var client: OkHttpClient) : URLStreamHandlerFac
                 var j = i + Character.charCount(c)
                 while (j < length) {
                     c = s.codePointAt(j)
-                    buffer.writeUtf8CodePoint(
-                        (if (c > '\u001f'.code && c < '\u007f'.code) c else '?') as Int
-                    )
+                    // 注意：这里必须显式取 Char 的 code（Int）——Java 原版三元表达式依赖数值提升，
+                    // Kotlin 直接 `else '?'` 会让分支类型变成 Any，非 ASCII 分支强转 Int 时抛
+                    // ClassCastException（UA 含两个以上非 ASCII 字符即崩溃，见 ObsoleteUrlFactoryHelpersTest）。
+                    buffer.writeUtf8CodePoint(if (c > '\u001f'.code && c < '\u007f'.code) c else '?'.code)
                     j += Character.charCount(c)
                 }
                 return buffer.readUtf8()

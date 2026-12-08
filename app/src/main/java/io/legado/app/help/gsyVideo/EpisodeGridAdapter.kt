@@ -22,6 +22,7 @@ import io.legado.app.lib.theme.accentColor
  * @param currentSelection 组内当前集下标（-1 表示当前集不在本组）
  * @param cachedFlags 组内每格是否已缓存（与 `titles` 同序；默认空 = 不显示角标）
  * @param onItemClick 回调参数为**组内下标**（调用方负责叠加分组起点得到全集下标）
+ * @param unsupportedFlags 组内每格是否为**已知不可播集**（与 `titles` 同序；默认空 = 不置灰）
  */
 class EpisodeGridAdapter(
     private val context: Context,
@@ -29,6 +30,7 @@ class EpisodeGridAdapter(
     private val currentSelection: Int,
     private val cachedFlags: List<Boolean> = emptyList(),
     private val onItemClick: (Int) -> Unit,
+    private val unsupportedFlags: List<Boolean> = emptyList(),
 ) : RecyclerView.Adapter<EpisodeGridAdapter.Holder>() {
 
     class Holder(val root: View, val textView: TextView, val badge: TextView) :
@@ -48,6 +50,9 @@ class EpisodeGridAdapter(
         val cached = cachedFlags.getOrNull(position) == true
         holder.badge.visibility = if (cached) View.VISIBLE else View.GONE
         if (cached) holder.badge.setTextColor(context.accentColor)
+        // P-04 / 9.6.4：已知不可播集降透明度（不硬拦截点击——线路切换后可能恢复可播）
+        val unsupported = unsupportedFlags.getOrNull(position) == true
+        holder.textView.alpha = if (unsupported && position != currentSelection) 0.4f else 1f
         holder.textView.setOnClickListener { onItemClick(position) }
         holder.root.setOnClickListener { onItemClick(position) }
     }

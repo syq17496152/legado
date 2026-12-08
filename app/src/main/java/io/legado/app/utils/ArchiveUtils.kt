@@ -58,7 +58,7 @@ object ArchiveUtils {
         if (archiveFileDoc.isDir) throw IllegalArgumentException("Unexpected Folder input")
         val name = archiveFileDoc.name
         checkAchieve(name)
-        val workPathFileDoc = getCacheFolderFileDoc(name, path)
+        val workPathFileDoc = getCacheFolderFileDoc(archiveFileDoc, path)
         val workPath = workPathFileDoc.toString()
 
         return archiveFileDoc.openReadPfd().getOrThrow().use {
@@ -100,11 +100,26 @@ object ArchiveUtils {
             throw IllegalArgumentException("Unexpected file suffix: Only 7z rar zip Accepted")
     }
 
+    /**
+     * 临时解压目录名 = 文件名 + 大小 + 修改时间的 MD5。
+     *
+     * 修复：原实现只用文件名（`md5Encode16(archiveName)`）作为 key，同名不同内容的压缩包
+     * （覆盖导入/同名替换）会复用同一临时目录 ⇒ 上一包的残留条目与半截写入被当成新包内容，
+     * 导致导入章节错乱。SAF 流取不到大小/时间时退化为 0，与修复前等价（不劣化）。
+     */
+    internal fun cacheFolderKey(archiveName: String, size: Long, lastModified: Long): String =
+        MD5Utils.md5Encode16("$archiveName|$size|$lastModified")
+
     private fun getCacheFolderFileDoc(
-        archiveName: String,
+        archiveFileDoc: FileDoc,
         workPath: String
     ): FileDoc {
+        val key = cacheFolderKey(
+            archiveFileDoc.name,
+            archiveFileDoc.size,
+            archiveFileDoc.lastModified
+        )
         return FileDoc.fromUri(Uri.parse(workPath), true)
-            .createFolderIfNotExist(MD5Utils.md5Encode16(archiveName))
+            .createFolderIfNotExist(key)
     }
 }

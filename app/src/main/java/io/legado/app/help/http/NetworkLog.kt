@@ -39,8 +39,17 @@ object NetworkLog {
         "x-csrf-token",
         "csrf-token"
     )
+    /**
+     * URL query 中的凭证参数（保留参数名，仅打码值）。
+     *
+     * ⚠️ 与 `service/kernel/DiagKernel` 的诊断打码**同一口径**（Kernel 侧为人工镜像）：
+     * 此前本表缺 `key` / `signature` / `sig` / `cookie` / `credential` / `app_key` /
+     * `client_secret` / `session_id` 等 ⇒ 网络日志页与 AI 导出的 URL 会泄露这些凭证。
+     */
     private val credentialQueryPattern = Regex(
-        "([?&](?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|auth|authorization|token|secret|password|passwd|pwd|session(?:id)?)=)[^&#\\s]*",
+        "([?&](?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|app[_-]?key" +
+            "|client[_-]?secret|secret[_-]?key|credential(?:s)?|authorization|signature" +
+            "|session(?:[_-]?id)?|token|secret|password|passwd|pwd|auth|sign|sig|cookie|key)=)[^&#\\s]*",
         setOf(RegexOption.IGNORE_CASE)
     )
     private val quotedCredentialPattern = Regex(

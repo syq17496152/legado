@@ -3,9 +3,9 @@
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <item
-        android:id="@+id/menu_group"
-        android:title="@string/group"
-        android:icon="@drawable/ic_groups"
+        android:id="@+id/menu_view_toggle"
+        android:title="@string/explore_view_toggle"
+        android:icon="@drawable/ic_explore_view_grid"
         app:showAsAction="always" />
 
 </menu>

@@ -36,11 +36,7 @@ object EpubFontFaceParser {
             val statementEnd = cleanCss.findCssStatementEnd(statementStart)
             cleanCss.substring(statementStart, statementEnd)
                 .extractImportUrl()
-                ?.takeIf { href ->
-                    !href.startsWith("data:", ignoreCase = true) &&
-                        !href.startsWith("http://", ignoreCase = true) &&
-                        !href.startsWith("https://", ignoreCase = true)
-                }
+                ?.takeIf { href -> !href.isRemoteOrInline() }
                 ?.let { href -> imports += EpubPath.resolve(cssHref, href) }
             index = if (statementEnd < cleanCss.length) statementEnd + 1 else cleanCss.length
         }
@@ -64,10 +60,7 @@ object EpubFontFaceParser {
         return splitCommaList()
             .mapNotNull { source ->
                 val href = source.extractUrl() ?: return@mapNotNull null
-                if (href.startsWith("data:", ignoreCase = true)) return@mapNotNull null
-                if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) {
-                    return@mapNotNull null
-                }
+                if (href.isRemoteOrInline()) return@mapNotNull null
                 EpubFontSource(
                     href = EpubPath.stripFragment(EpubPath.resolve(cssHref, href)),
                     format = source.extractFormat()
@@ -212,6 +205,17 @@ object EpubFontFaceParser {
         }
         substring(start).trim().takeIf { it.isNotBlank() }?.let(result::add)
         return result
+    }
+
+    /**
+     * 2026-12-02：协议相对地址（`//host/...`）与原 http(s)/data 同等对待 —— 都不属于 EPUB 包内资源。
+     * 原实现漏掉 `//`，会被 EpubPath.resolve 原样返回并当作包内路径去加载（静默失败）。
+     */
+    private fun String.isRemoteOrInline(): Boolean {
+        return startsWith("data:", ignoreCase = true) ||
+            startsWith("http://", ignoreCase = true) ||
+            startsWith("https://", ignoreCase = true) ||
+            startsWith("//")
     }
 
     private val cssCommentRegex = Regex("/\\*[\\s\\S]*?\\*/")

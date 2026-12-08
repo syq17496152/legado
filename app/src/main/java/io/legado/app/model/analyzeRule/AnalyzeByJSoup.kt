@@ -89,16 +89,21 @@ class AnalyzeByJSoup(doc: Any) {
 
             val results = ArrayList<List<String>>()
             for (ruleStrX in ruleStrS) {
+                // 2026-12-02：RuleAnalyzer 只按分隔符切片，片段会带着分隔符两侧的空白
+                // （`a@text && b@text` ⇒ "a@text " / " b@text"）。尾部空白会让末段 `@text`
+                // 变成 `@text `（getResultLast 走属性分支取空）⇒ 多段合并只剩最后一个命中段。
+                val ruleX = ruleStrX.trim { it <= ' ' }
+                if (ruleX.isEmpty()) continue
 
                 val temp: ArrayList<String>? =
                     if (sourceRule.isCss) {
-                        val lastIndex = ruleStrX.lastIndexOf('@')
+                        val lastIndex = ruleX.lastIndexOf('@')
                         getResultLast(
-                            element.select(ruleStrX.take(lastIndex)),
-                            ruleStrX.substring(lastIndex + 1)
+                            element.select(ruleX.take(lastIndex)),
+                            ruleX.substring(lastIndex + 1)
                         )
                     } else {
-                        getResultList(ruleStrX)
+                        getResultList(ruleX)
                     }
 
                 if (!temp.isNullOrEmpty()) {
@@ -141,7 +146,10 @@ class AnalyzeByJSoup(doc: Any) {
         val elementsList = ArrayList<Elements>()
         if (sourceRule.isCss) {
             for (ruleStr in ruleStrS) {
-                val tempS = temp.select(ruleStr)
+                // 同上（getStringList）：切片段带分隔符两侧空白，尾部空白会污染选择器/末段 @ 规则
+                val ruleX = ruleStr.trim { it <= ' ' }
+                if (ruleX.isEmpty()) continue
+                val tempS = temp.select(ruleX)
                 elementsList.add(tempS)
                 if (tempS.isNotEmpty() && ruleAnalyzes.elementsType == "||") {
                     break
@@ -150,7 +158,10 @@ class AnalyzeByJSoup(doc: Any) {
         } else {
             for (ruleStr in ruleStrS) {
 
-                val rsRule = RuleAnalyzer(ruleStr)
+                val ruleX = ruleStr.trim { it <= ' ' }
+                if (ruleX.isEmpty()) continue
+
+                val rsRule = RuleAnalyzer(ruleX)
 
                 rsRule.trim()  // 修剪当前规则之前的"@"或者空白符
 
@@ -168,7 +179,7 @@ class AnalyzeByJSoup(doc: Any) {
                         el.addAll(es)
                     }
                     el
-                } else ElementsSingle().getElementsSingle(temp, ruleStr)
+                } else ElementsSingle().getElementsSingle(temp, ruleX)
 
                 elementsList.add(el)
                 if (el.size > 0 && ruleAnalyzes.elementsType == "||") {
@@ -213,6 +224,8 @@ class AnalyzeByJSoup(doc: Any) {
 
         val last = rules.size - 1
         for (i in 0 until last) {
+            // `@@` 会产生空段：直接丢给 findIndexSet 会触发 rus.last() 越界；空段按「无操作」处理
+            if (rules[i].isBlank()) continue
             val es = Elements()
             for (elt in elements) {
                 es.addAll(ElementsSingle().getElementsSingle(elt, rules[i]))
@@ -363,8 +376,9 @@ class AnalyzeByJSoup(doc: Any) {
 
                     }
 
-                    val step =
-                        if (stepX > 0) stepX else if (-stepX < len) stepX + len else 1 //最小正数间隔为1
+                    // 2026-12-02：显式负间隔表示反向步长，应取绝对值。原实现按 `stepX + len`
+                    // 计算（如 -1 视作 len-1），元素 ≥3 时区间会漏掉中间元素；0/溢出统一收敛为 1。
+                    val step = (if (stepX >= 0) stepX else -stepX).coerceAtLeast(1)
 
                     //将区间展开到集合中,允许列表反向。
                     indexSet.addAll(if (end > start) start..end step step else start downTo end step step)
@@ -406,6 +420,11 @@ class AnalyzeByJSoup(doc: Any) {
         private fun findIndexSet(rule: String) {
 
             val rus = rule.trim { it <= ' ' }
+            // 空规则（含 `@@` 拆分出的空段）没有索引语义：按「无前置规则」处理，不能取 last() 崩
+            if (rus.isEmpty()) {
+                split = ' '
+                return
+            }
 
             var len = rus.length
             var curInt: Int? //当前数字
@@ -489,6 +508,16 @@ class AnalyzeByJSoup(doc: Any) {
                 else {
 
                     if (rl == '!' || rl == '.' || rl == ':') { //分隔符或起始符
+
+                        // 尾部分隔符后没有数字（如 `tag.li.`）⇒ 不是索引写法：
+                        // 按普通选择器结束，避免 `"".toInt()` 抛 NumberFormatException
+                        if (l.isEmpty()) {
+                            if (rl != ':') {
+                                split = rl
+                                beforeRule = rus.take(len)
+                            }
+                            return
+                        }
 
                         indexDefault.add(if (curMinus) -l.toInt() else l.toInt()) // 当前数字追加到列表
 

@@ -327,7 +327,7 @@ object NavigationBarIconConfig {
             updatedAt = System.currentTimeMillis(),
             icons = source.icons.toMutableMap()
         )
-        File(dir, packageFileName).writeText(GSON.toJson(normalized))
+        File(dir, packageFileName).writeTextAtomically(GSON.toJson(normalized))
         clearRuntimeCache()
         return Entry(normalized, Source.LOCAL, dirName, localDir = dir)
     }
@@ -466,7 +466,7 @@ object NavigationBarIconConfig {
             FileUtils.delete(targetDir, deleteRootDir = true)
         }
         sourceDir.copyRecursively(targetDir, overwrite = true)
-        File(targetDir, packageFileName).writeText(GSON.toJson(config))
+        File(targetDir, packageFileName).writeTextAtomically(GSON.toJson(config))
         clearRuntimeCache()
         return Entry(config, Source.LOCAL, dirName, localDir = targetDir)
     }
@@ -833,6 +833,7 @@ object NavigationBarIconConfig {
 
     private fun readConfig(dir: File): Config? {
         val file = File(dir, packageFileName)
+        file.recoverAtomicWrite()
         if (!file.exists()) return null
         return GSON.fromJsonObject<Config>(file.readText()).getOrNull()?.let(::normalizeConfig)
     }
@@ -861,7 +862,7 @@ object NavigationBarIconConfig {
             }
             targetDir.mkdirs()
             packageFile.parentFile?.copyRecursively(targetDir, overwrite = true)
-            File(targetDir, packageFileName).writeText(GSON.toJson(config))
+            File(targetDir, packageFileName).writeTextAtomically(GSON.toJson(config))
             clearRuntimeCache()
             Entry(config, Source.LOCAL, dirName, localDir = targetDir, remoteUpdatedAt = remoteUpdatedAt)
         } finally {

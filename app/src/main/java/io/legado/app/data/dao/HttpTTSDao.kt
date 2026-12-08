@@ -25,6 +25,10 @@ interface HttpTTSDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(vararg httpTTS: HttpTTS)
 
+    /** T0-17：幂等追加（保留用户对内置项的修改；已存在则跳过） */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertIfAbsent(vararg httpTTS: HttpTTS): List<Long>
+
     @Delete
     fun delete(vararg httpTTS: HttpTTS)
 

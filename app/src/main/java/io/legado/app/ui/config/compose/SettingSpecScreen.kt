@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -364,7 +366,9 @@ private fun SettingRow(
                     checked = item.checked,
                     onCheckedChange = item.onCheckedChange,
                     palette = palette,
-                    enabled = item.enabled
+                    enabled = item.enabled,
+                    // U62/U64：行已承载 toggleable 语义，开关本体只做展示，避免双重播报/双重点击
+                    modifier = Modifier.clearAndSetSemantics { }
                 )
             }
 
@@ -438,6 +442,19 @@ private fun Modifier.settingRowClick(
     interactionSource: MutableInteractionSource,
     onItemClick: (SettingItemSpec) -> Unit
 ): Modifier {
+    // U62/U64：开关行用 toggleable（整行可点 + 语义为开关 + 名称取自行标题），
+    // 而不是普通 clickable——读屏才能播报「标题，开关，开/关」。
+    val switch = item as? SettingSwitchSpec
+    if (switch != null) {
+        return toggleable(
+            value = switch.checked,
+            enabled = item.enabled,
+            role = Role.Switch,
+            interactionSource = interactionSource,
+            indication = null,
+            onValueChange = { switch.onCheckedChange(it) }
+        )
+    }
     val action = item as? SettingActionSpec
     val onLongClick = action?.onLongClick
     return if (onLongClick != null) {

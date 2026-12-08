@@ -7,13 +7,11 @@ import io.legado.app.model.VideoPlay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -59,7 +57,8 @@ val MIME_VIDEO_EXT = mapOf(
  *
  * 门禁（E6）：200 响应（不支持 Range）或 206 但 Content-Range 无有效总长（total<=0）一律回退单流且不写 .seg；
  * 切分前置门禁保证 min(maxConnections, total/MIN_SEGMENT_SIZE) >= 1。
- * 单流路径保留 A2 完整性校验（total>0 时 downloaded==total，提前 EOF 报 INCOMPLETE）。
+ * 单流路径保留 A2 完整性校验（total>0 时 downloaded==total，提前 EOF 报 INCOMPLETE），
+ * 并同样先写 `.part`、完整后原子提升为最终文件（防取消/强杀留下的半截文件被误判成功）。
  *
  * A3 续传一致性：expectedTotal（DB totalSize 真源）与 probe total 均>0 且不一致时，清空 .part/.seg/存量 .partN 按新 total 重下。
  * 存量兼容（E6）：存在 .partN 且无有效 .seg → 删全部 .partN 全新下载；存在 .part 但 .seg 缺失/损坏 → 删 .part+.seg 重下。
@@ -74,7 +73,6 @@ object ChunkDownloader {
     private const val MIN_SEGMENT_SIZE = 1024L * 1024L
     private const val BUFFER_SIZE = 64 * 1024
     private const val SEG_SAVE_INTERVAL_MS = 5000L
-    private const val CLAIM_POLL_MS = 20L
 
     /** 逻辑分段（三字段均为 Long，>2GB 偏移安全） */
     private class Segment(val start: Long, var end: Long, var downloaded: Long) {
@@ -103,9 +101,14 @@ object ChunkDownloader {
         onProgress: (downloaded: Long, total: Long) -> Unit
     ): ChunkResult {
         val target = localFile
-        // 若目标最终文件已存在（上次合并完成但任务未结算），直接视为成功
+        // 若目标最终文件已存在（上次合并完成但任务未结算），直接视为成功。
+        // 修复：已知预期总长时必须校验长度——单流旧实现直接写最终文件，取消/进程被杀会留下
+        // 半截文件，原逻辑「存在且非空即成功」会把损坏产物当完成；长度不符则清理重下。
         if (target.exists() && target.length() > 0) {
-            return ChunkResult.SUCCESS
+            if (isCompletedTarget(target.length(), expectedTotal)) {
+                return ChunkResult.SUCCESS
+            }
+            runCatching { target.delete() }
         }
         val (total, range, mime) = probe(url, headers)
         // A3 续传一致性：DB totalSize 与 probe total 不一致 → CDN 内容已变，清空产物重下
@@ -120,6 +123,15 @@ object ChunkDownloader {
         cleanupArtifacts(target)
         return downloadSingle(url, target, headers, onProgress).copy(mime = mime)
     }
+
+    /**
+     * 已存在的最终产物是否可直接视为完成。
+     *
+     * [expectedTotal]<=0（无 DB 记录）时保持历史行为「非空即成功」；
+     * 已知总长时必须长度一致，否则视为旧版本/中断留下的半截文件。
+     */
+    internal fun isCompletedTarget(existingLength: Long, expectedTotal: Long): Boolean =
+        existingLength > 0 && (expectedTotal <= 0 || existingLength == expectedTotal)
 
     private fun classify(e: Throwable, fallbackIo: Boolean): DownloadError = when (e) {
         is DownloadException -> e.code
@@ -149,8 +161,9 @@ object ChunkDownloader {
 
     /** 清理全部临时产物：新引擎 .part/.seg + 存量 .partN */
     private fun cleanupArtifacts(target: File) {
-        File(target.path + ".part").delete()
+        // 先删日志再删数据：反序时进程若死在两步之间会留下「.seg 完好、.part 已删」的危险状态
         File(target.path + ".part.seg").delete()
+        File(target.path + ".part").delete()
         for (i in 0 until DEFAULT_CHUNKS) {
             File(target.path + ".part$i").delete()
         }
@@ -181,50 +194,44 @@ object ChunkDownloader {
             if (!force && now - savedAt < SEG_SAVE_INTERVAL_MS) return
             savedAt = now
             runCatching {
-                val json = JSONObject().put("total", total)
-                val arr = synchronized(lock) {
-                    org.json.JSONArray().apply {
-                        segments.forEach { s ->
-                            put(JSONObject().put("s", s.start).put("e", s.end).put("d", s.downloaded))
-                        }
+                // completed 与 segments 必须在同一把锁内取快照：完成段会从 segments 移除并累加进
+                // completedBytes，分开读取会丢掉两者之间的差额（断点续传读数偏小 ⇒ 永远 INCOMPLETE）。
+                val (completedSnapshot, listSnapshot) = synchronized(lock) {
+                    completedBytes to segments.map {
+                        ChunkSegmentJournal.SegmentSnapshot(it.start, it.end, it.downloaded)
                     }
                 }
-                json.put("segments", arr)
-                val tmp = File(segFile.path + ".tmp")
-                tmp.writeText(json.toString())
-                if (!tmp.renameTo(segFile)) {
-                    tmp.copyTo(segFile, overwrite = true)
-                    tmp.delete()
-                }
+                val text = ChunkSegmentJournal.encode(total, completedSnapshot, listSnapshot)
+                // 并发保护下沉到日志写入器：多个分段线程同时保存时不得互相截断 .tmp
+                ChunkSegmentJournal.writeAtomic(segFile, text)
             }
         }
 
         fun loadSeg(): Boolean {
             if (!segFile.exists()) return false
-            return runCatching {
-                val json = JSONObject(segFile.readText())
-                if (json.optLong("total") != total) return false
-                val arr = json.optJSONArray("segments") ?: return false
-                val list = ArrayList<Segment>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val s = Segment(o.getLong("s"), o.getLong("e"), o.getLong("d"))
-                    if (s.start < 0 || s.end < s.start || s.end >= total || s.downloaded < 0
-                        || s.downloaded > s.end - s.start + 1
-                    ) return false
-                    list.add(s)
+            val snapshot = runCatching {
+                ChunkSegmentJournal.decode(segFile.readText(), total)
+            }.getOrNull() ?: return false
+            // 日志可能先于数据块落盘：.part 丢失/被截断时按日志续写会留下零洞，
+            // 而 sum==total 的自洽校验仍会通过 ⇒ 必须先校验物理文件覆盖续写起点。
+            val resumeEnd = snapshot.segments.maxOfOrNull { it.start + it.downloaded } ?: 0L
+            if (!ChunkResumeGuard.canResume(partFile.exists(), partFile.length(), resumeEnd)) {
+                return false
+            }
+            synchronized(lock) {
+                completedBytes = snapshot.completed
+                segments.clear()
+                snapshot.segments.forEach {
+                    segments.add(Segment(it.start, it.end, it.downloaded))
                 }
-                if (list.isEmpty()) return false
-                synchronized(lock) {
-                    segments.clear()
-                    segments.addAll(list)
-                }
-                true
-            }.getOrDefault(false)
+            }
+            return true
         }
 
         // 断点恢复 / 存量兼容（E6）
         if (!loadSeg()) {
+            // 日志无效（含 .part 缺失/截断）⇒ 连日志一起清掉，避免下一轮误用陈旧偏移
+            segFile.delete()
             if (partFile.exists()) partFile.delete()
             for (i in 0 until DEFAULT_CHUNKS) File(target.path + ".part$i").delete()
             // E2 初始切分：门禁保证 total>0；段数 = min(连接数, total/最小段长)，至少 1 段
@@ -244,9 +251,23 @@ object ChunkDownloader {
         /** 认领工作：优先整段认领剩余最大者，进行中段剩余对半取后半；无可认领返回 null（调用方区分空队列与等待） */
         fun claim(): Segment? {
             synchronized(lock) {
+                // 清理「已下满但仍留在队列」的段：不计入会让 sum 偏小（续传后永远 INCOMPLETE），
+                // 且 remain<=0 会让 maxBy 恒小于 MIN ⇒ 工作线程空转不退出。
+                val finished = segments.filter { it.remain <= 0L }
+                if (finished.isNotEmpty()) {
+                    finished.forEach {
+                        segments.remove(it)
+                        completedBytes += it.end - it.start + 1
+                    }
+                }
                 if (segments.isEmpty()) return null
                 val target1 = segments.maxByOrNull { it.remain } ?: return null
-                if (target1.remain < MIN_SEGMENT_SIZE) return null
+                if (target1.remain < MIN_SEGMENT_SIZE) {
+                    // 尾局小段：必须整段交给一个线程收尾。旧实现返回 null 让工作线程「等待别人完成」，
+                    // 但队列里已没有任何进行中的段（进行中的段不在队列），会永远等不到 ⇒ 续传挂死。
+                    segments.remove(target1)
+                    return target1
+                }
                 return if (target1.downloaded == 0L) {
                     segments.remove(target1)
                     target1
@@ -258,7 +279,9 @@ object ChunkDownloader {
                         0L
                     )
                     target1.end = target1.start + target1.downloaded + half - 1
-                    segments.add(newSeg)
+                    // 注意：newSeg 交给调用方独占，**不能**同时留在队列里 ——
+                    // 否则会被另一线程再次 claim（downloaded==0 分支移除并返回同一对象），
+                    // 两个线程重复写同一段并各自 finishSegment ⇒ completedBytes 重复累加 ⇒ 假 INCOMPLETE。
                     newSeg
                 }
             }
@@ -276,16 +299,15 @@ object ChunkDownloader {
                 repeat(MAX_CONNECTIONS) {
                     launch(Dispatchers.IO) {
                         var raf: RandomAccessFile? = null
+                        // 在途分段：claim 时可能把 split 出的后半段交给本线程（该段不在队列里），
+                        // 若本线程取消/异常退出而不归还，这段区间就既不在队列也不在 completed 里，
+                        // 断点日志出现覆盖缺口 ⇒ 后续每轮都判 INCOMPLETE（永久无法下完）。
+                        var inFlight: Segment? = null
                         try {
                             while (isActive) {
-                                val seg = claim()
-                                if (seg == null) {
-                                    // 段队列空 → 退出；仅剩 <MIN 小段（尾局）→ 等待认领者完成后重试
-                                    val empty = synchronized(lock) { segments.isEmpty() }
-                                    if (empty) break
-                                    delay(CLAIM_POLL_MS)
-                                    continue
-                                }
+                                // claim 只在队列为空时返回 null（尾局小段会整段交给单线程收尾）
+                                val seg = claim() ?: break
+                                inFlight = seg
                                 if (raf == null) {
                                     raf = RandomAccessFile(partFile, "rw")
                                 }
@@ -293,9 +315,24 @@ object ChunkDownloader {
                                     onProgress(snapshotSum(), total)
                                 }
                                 finishSegment(seg)
+                                inFlight = null
                                 saveSeg(false)
                             }
                         } finally {
+                            // 未 finish 的在途分段：已下满的必须计入完成（取消恰好落在
+                            // 「写完最后一字节、尚未 finishSegment」窗口时，原实现既不完成也不归还
+                            // ⇒ 断点日志出现覆盖缺口 ⇒ 下次整包重下）；未下满的归还队列。
+                            inFlight?.let { seg ->
+                                synchronized(lock) {
+                                    if (segments.none { it === seg }) {
+                                        if (seg.remain <= 0L) {
+                                            completedBytes += seg.end - seg.start + 1
+                                        } else {
+                                            segments.add(seg)
+                                        }
+                                    }
+                                }
+                            }
                             runCatching { raf?.close() }
                         }
                     }
@@ -373,6 +410,9 @@ object ChunkDownloader {
         onProgress: (Long, Long) -> Unit
     ): ChunkResult = withContext(Dispatchers.IO) {
         localFile.parentFile?.mkdirs()
+        // 修复：单流也必须先写 .part，完整后再原子提升为最终文件。
+        // 原实现直接写 localFile，取消/进程被杀留下半截文件，重试时会被「存在且非空即成功」误判。
+        val partFile = File(localFile.path + ".part")
         runCatching {
             val request = Request.Builder().url(url)
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
@@ -385,7 +425,7 @@ object ChunkDownloader {
                 val body = resp.body ?: throw DownloadException(DownloadError.IO, "响应体为空")
                 total = resp.header("Content-Length")?.toLongOrNull()
                     ?: body.contentLength().takeIf { it >= 0 } ?: 0L
-                localFile.outputStream().use { out ->
+                partFile.outputStream().use { out ->
                     val input = body.byteStream()
                     val buf = ByteArray(BUFFER_SIZE)
                     while (true) {
@@ -402,11 +442,16 @@ object ChunkDownloader {
             if (total > 0 && downloaded < total) {
                 throw DownloadException(DownloadError.INCOMPLETE, "下载不完整: $downloaded/$total")
             }
+            // 原子提升：只有完整落盘才出现最终文件（重试的「已存在即成功」判断才可靠）
+            if (!partFile.renameTo(localFile)) {
+                partFile.copyTo(localFile, overwrite = true)
+                partFile.delete()
+            }
             ChunkResult.SUCCESS
         }.getOrElse { e ->
-            // B2：取消必须传播，不得吞为失败
+            // B2：取消必须传播，不得吞为失败；残留 .part 一并清理（单流无断点信息）
+            runCatching { partFile.delete() }
             if (e is CancellationException) throw e
-            localFile.delete()
             ChunkResult(false, classify(e, fallbackIo = false))
         }
     }

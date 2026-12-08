@@ -37,7 +37,9 @@ data class RssStar(
     @delegate:Ignore
     @IgnoredOnParcel
     override val variableMap by lazy {
-        GSON.fromJsonObject<HashMap<String, String>>(variable).getOrNull() ?: hashMapOf()
+        java.util.concurrent.ConcurrentHashMap(
+            GSON.fromJsonObject<HashMap<String, String>>(variable).getOrNull() ?: hashMapOf()
+        )
     }
 
     fun toRssArticle() = RssArticle(

@@ -16,6 +16,7 @@ import io.legado.app.R
 import io.legado.app.constant.PageAnim
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.eink.EinkRefreshController
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
@@ -571,6 +572,8 @@ class ReadView(context: Context, attrs: AttributeSet) :
      * 更新翻页动画
      */
     fun upPageAnim(upRecorder: Boolean = false) {
+        // AD-24 / 9.2：墨水屏模式下翻页后触发一次全刷（控制器自身不判模式，须调用方守卫）
+        if (AppConfig.isEInkMode) EinkRefreshController.requestFullRefresh(this)
         isScroll = ReadBook.pageAnim() == 3
         ChapterProvider.upLayout()
         when (ReadBook.pageAnim()) {

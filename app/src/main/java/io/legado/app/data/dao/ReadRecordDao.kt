@@ -27,7 +27,7 @@ interface ReadRecordDao {
         """
         select bookName, sum(readTime) as readTime, max(lastRead) as lastRead 
         from readRecord 
-        where bookName like '%' || :searchKey || '%'
+        where instr(lower(bookName), lower(:searchKey)) > 0
         group by bookName 
         order by bookName collate localized"""
     )

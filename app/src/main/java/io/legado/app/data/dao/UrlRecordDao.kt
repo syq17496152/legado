@@ -16,9 +16,9 @@ interface UrlRecordDao {
 
     @Query(
         """select * from url_records
-        where url like '%' || :keyword || '%'
-           or domain like '%' || :keyword || '%'
-           or sourceName like '%' || :keyword || '%'
+        where instr(lower(url), lower(:keyword)) > 0
+           or instr(lower(domain), lower(:keyword)) > 0
+           or instr(lower(sourceName), lower(:keyword)) > 0
         order by timestamp desc limit 2000"""
     )
     fun flowSearch(keyword: String): Flow<List<UrlRecord>>
@@ -42,7 +42,7 @@ interface UrlRecordDao {
           and (:sourceName is null or sourceName = :sourceName)
           and (:method is null or method = :method)
           and (:success is null or (:success = 1 and responseCode between 200 and 299) or (:success = 0 and (responseCode < 200 or responseCode >= 300)))
-          and (:keyword is null or url like '%' || :keyword || '%' or domain like '%' || :keyword || '%' or sourceName like '%' || :keyword || '%')
+          and (:keyword is null or instr(lower(url), lower(:keyword)) > 0 or instr(lower(domain), lower(:keyword)) > 0 or instr(lower(sourceName), lower(:keyword)) > 0)
         order by timestamp desc limit 2000"""
     )
     fun flowFilter(
@@ -61,7 +61,7 @@ interface UrlRecordDao {
 
     @Query(
         """select * from url_records
-        where url like '%' || :keyword || '%' or domain like '%' || :keyword || '%' or sourceName like '%' || :keyword || '%'
+        where instr(lower(url), lower(:keyword)) > 0 or instr(lower(domain), lower(:keyword)) > 0 or instr(lower(sourceName), lower(:keyword)) > 0
         order by timestamp desc"""
     )
     fun search(keyword: String): List<UrlRecord>

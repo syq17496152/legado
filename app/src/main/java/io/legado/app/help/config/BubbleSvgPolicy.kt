@@ -3,7 +3,9 @@ package io.legado.app.help.config
 import java.util.Locale
 
 internal object BubbleSvgPolicy {
-    private val eventHandlerPattern = Regex("""\son[a-z]+\s*=""", RegexOption.IGNORE_CASE)
+    // 事件处理器可能用空白或 `/` 分隔属性名（`<svg/onload=...>` 在浏览器 HTML 解析下同样可执行），
+    // 旧正则只认空白 ⇒ `/` 写法可绕过校验。
+    private val eventHandlerPattern = Regex("""[\s/]on[a-z]+\s*=""", RegexOption.IGNORE_CASE)
     private val hrefPattern = Regex(
         """(?:href|xlink:href)\s*=\s*(["'])(.*?)\1""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)

@@ -115,11 +115,17 @@ class CoverConfigFragment : ComposeSettingFragment() {
                                 updateBooleanSetting("useDefaultCover", it)
                             }
                         ),
+                        // AD-23 / 6.8a：图集管理入口并入「界面组件管理」的封面 Tab（旧 CoverCollectionManageActivity 保留深链）
                         SettingActionSpec(
                             key = KEY_COVER_COLLECTION_MANAGE,
-                            title = getString(R.string.cover_collection_manage),
+                            title = getString(R.string.uiux_b_interface_component_manage),
+                            summary = getString(R.string.uiux_b_interface_component_manage_summary),
+                            searchKeys = listOf("封面管理", "图集", "封面图集", "界面组件"),
                             onClick = {
-                                startActivity<CoverCollectionManageActivity>()
+                                startActivity<ConfigActivity> {
+                                    putExtra("configTag", ConfigTag.INTERFACE_COMPONENT)
+                                    putExtra(ConfigActivity.EXTRA_INTERFACE_COMPONENT_TAB, ConfigActivity.TAB_COVER)
+                                }
                             }
                         )
                     )

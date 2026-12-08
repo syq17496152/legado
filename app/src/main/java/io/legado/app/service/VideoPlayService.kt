@@ -44,6 +44,7 @@ import io.legado.app.help.MediaHelp
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.gsyVideo.FloatingPlayer
+import io.legado.app.help.media.MediaTextResolver
 import io.legado.app.help.video.VideoTrace
 import io.legado.app.model.VideoPlay
 import io.legado.app.receiver.MediaButtonReceiver
@@ -578,11 +579,26 @@ class VideoPlayService : BaseService() {
 
 
     private fun upMediaMetadata() {
+        // T1-09：原 `?: "null"` 会把 null 写成字面量 "null" 显示在通知/锁屏/蓝牙
+        val playFallback = "视频播放"
         val metadata = MediaMetadataCompat.Builder()
             .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, cover)
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, VideoPlay.videoTitle ?: "null")
-            .putText(MediaMetadataCompat.METADATA_KEY_ARTIST, VideoPlay.book?.name ?: "视频播放")
-            .putText(MediaMetadataCompat.METADATA_KEY_ALBUM, VideoPlay.book?.author ?: "null")
+            .putString(
+                MediaMetadataCompat.METADATA_KEY_TITLE,
+                MediaTextResolver.firstNonBlank(
+                    playFallback, VideoPlay.videoTitle, VideoPlay.book?.name
+                )
+            )
+            .putText(
+                MediaMetadataCompat.METADATA_KEY_ARTIST,
+                MediaTextResolver.firstNonBlank(playFallback, VideoPlay.book?.name)
+            )
+            .putText(
+                MediaMetadataCompat.METADATA_KEY_ALBUM,
+                MediaTextResolver.firstNonBlank(
+                    getString(R.string.video_unknown_route), VideoPlay.book?.author
+                )
+            )
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, playerView.getDuration())
             .build()
         mediaSessionCompat.setMetadata(metadata)
@@ -595,9 +611,11 @@ class VideoPlayService : BaseService() {
             if (::windowManager.isInitialized && floatingView.parent != null) {
                 windowManager.removeView(floatingView)
             }
+            // 终态必须在释放会话之前下发：否则 AndroidX 丢弃已销毁会话的 setState，
+            // 锁屏/蓝牙控制器停留在旧状态（与听书服务同口径）。
+            upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
             mediaSessionCompat.release()
             unregisterReceiver(broadcastReceiver)
-            upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
             upNotificationJob?.invokeOnCompletion {
                 notificationManager.cancel(NotificationId.VideoPlayService)
             }

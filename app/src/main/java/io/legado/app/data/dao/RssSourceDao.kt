@@ -42,10 +42,10 @@ interface RssSourceDao {
 
     @Query(
         """SELECT * FROM rssSources
-        where sourceName like '%' || :key || '%' 
-        or sourceUrl like '%' || :key || '%' 
-        or sourceGroup like '%' || :key || '%'
-        or sourceComment like '%' || :key || '%'
+        where instr(lower(sourceName), lower(:key)) > 0
+        or instr(lower(sourceUrl), lower(:key)) > 0
+        or instr(lower(sourceGroup), lower(:key)) > 0
+        or instr(lower(sourceComment), lower(:key)) > 0
         order by customOrder"""
     )
     fun flowSearch(key: String): Flow<List<RssSource>>
@@ -78,10 +78,10 @@ interface RssSourceDao {
     @Query(
         """SELECT * FROM rssSources
         where type = :type
-        and (sourceName like '%' || :searchKey || '%'
-            or sourceGroup like '%' || :searchKey || '%'
-            or sourceUrl like '%' || :searchKey || '%'
-            or sourceComment like '%' || :searchKey || '%')
+        and (instr(lower(sourceName), lower(:searchKey)) > 0
+            or instr(lower(sourceGroup), lower(:searchKey)) > 0
+            or instr(lower(sourceUrl), lower(:searchKey)) > 0
+            or instr(lower(sourceComment), lower(:searchKey)) > 0)
         order by customOrder"""
     )
     fun flowByTypeSearch(type: Int, searchKey: String): Flow<List<RssSource>>
@@ -92,10 +92,10 @@ interface RssSourceDao {
         or sourceGroup like :group || ',%'
         or sourceGroup like  '%,' || :group
         or sourceGroup like  '%,' || :group || ',%')
-        and (sourceName like '%' || :searchKey || '%'
-            or sourceGroup like '%' || :searchKey || '%'
-            or sourceUrl like '%' || :searchKey || '%'
-            or sourceComment like '%' || :searchKey || '%')
+        and (instr(lower(sourceName), lower(:searchKey)) > 0
+            or instr(lower(sourceGroup), lower(:searchKey)) > 0
+            or instr(lower(sourceUrl), lower(:searchKey)) > 0
+            or instr(lower(sourceComment), lower(:searchKey)) > 0)
         order by customOrder"""
     )
     fun flowGroupSearchExact(group: String, searchKey: String): Flow<List<RssSource>>
@@ -108,10 +108,10 @@ interface RssSourceDao {
         """SELECT * FROM rssSources
         where enabled = 1
         and (sourceGroup is null or sourceGroup = '' or sourceGroup like '%未分组%')
-        and (sourceName like '%' || :searchKey || '%'
-            or sourceGroup like '%' || :searchKey || '%'
-            or sourceUrl like '%' || :searchKey || '%'
-            or sourceComment like '%' || :searchKey || '%')
+        and (instr(lower(sourceName), lower(:searchKey)) > 0
+            or instr(lower(sourceGroup), lower(:searchKey)) > 0
+            or instr(lower(sourceUrl), lower(:searchKey)) > 0
+            or instr(lower(sourceComment), lower(:searchKey)) > 0)
         order by customOrder"""
     )
     fun flowNoGroupSearch(searchKey: String): Flow<List<RssSource>>
@@ -119,10 +119,10 @@ interface RssSourceDao {
     @Query(
         """SELECT * FROM rssSources 
         where enabled = 1 
-        and (sourceName like '%' || :searchKey || '%' 
-            or sourceGroup like '%' || :searchKey || '%' 
-            or sourceUrl like '%' || :searchKey || '%'
-            or sourceComment like '%' || :searchKey || '%') 
+        and (instr(lower(sourceName), lower(:searchKey)) > 0
+            or instr(lower(sourceGroup), lower(:searchKey)) > 0
+            or instr(lower(sourceUrl), lower(:searchKey)) > 0
+            or instr(lower(sourceComment), lower(:searchKey)) > 0)
         order by customOrder"""
     )
     fun flowEnabled(searchKey: String): Flow<List<RssSource>>
@@ -154,6 +154,10 @@ interface RssSourceDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(vararg rssSource: RssSource)
+
+    /** T0-17：幂等追加（保留用户对内置项的修改；已存在则跳过） */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertIfAbsent(vararg rssSource: RssSource): List<Long>
 
     @Update
     fun update(vararg rssSource: RssSource)

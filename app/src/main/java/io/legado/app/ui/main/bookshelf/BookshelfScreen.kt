@@ -29,6 +29,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.theme.UiStyleSpacing
+import io.legado.app.ui.theme.UiStyleStore
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Error
@@ -76,8 +78,19 @@ import io.legado.app.base.mainBottomBarActualHeight
 import io.legado.app.base.mainBottomBarContentPadding
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
+import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isOnLineTxt
+import io.legado.app.help.book.isUpError
+import io.legado.app.help.book.isVideo
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopGrid
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopItem
+import io.legado.app.ui.feature.folderdesktop.FolderDropOperation
+import io.legado.app.ui.feature.folderdesktop.FolderMosaicItem
+import io.legado.app.ui.feature.folderdesktop.FolderReorderRequest
+import io.legado.app.ui.feature.folderdesktop.folderGroupAccepts
 import io.legado.app.help.book.readProgress
+import androidx.compose.runtime.remember
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.NavigationBarIconConfig
 import io.legado.app.ui.main.bookshelf.compose.BookshelfUnreadEmphasis
@@ -139,6 +152,10 @@ fun BookshelfScreen(
     onGroupLongClick: (BookGroup) -> Unit = {},
     onBookClick: (Book) -> Unit,
     onBookLongClick: (Book) -> Unit,
+    /** 落点操作：宿主写库成功后通过回调交回「撤销」动作（null=不可撤销/失败）。 */
+    onBookDrop: (FolderDropOperation, (undo: (() -> Unit)?) -> Unit) -> Unit = { _, onUndo -> onUndo(null) },
+    /** 拖拽排序（边缘落点）：文件夹自身用 `BookGroup.order`，成员/散落书用 `Book.order`；写库成功回传撤销。 */
+    onBookReorder: ((FolderReorderRequest, (undo: (() -> Unit)?) -> Unit) -> Unit)? = null,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         // F5：更新目录任务条置顶栏下（Idle 零占位；原 upToc 直发后台无页内反馈）
@@ -148,12 +165,17 @@ fun BookshelfScreen(
                 Box(modifier = Modifier.fillMaxSize()) {
                     FolderGroupList(
                         bookGroups = bookGroups,
+                        books = books,
                         layout = layout,
                         showBookname = showBookname,
                         listItemStyle = listItemStyle,
                         margin = margin,
                         onGroupSelected = onGroupSelected,
                         onGroupLongClick = onGroupLongClick,
+                        onBookClick = onBookClick,
+                        onBookLongClick = onBookLongClick,
+                        onBookDrop = onBookDrop,
+                        onBookReorder = onBookReorder,
                     )
                 }
                 return
@@ -288,6 +310,8 @@ private fun ContinueReadingBar(
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberAppSettingPalette()
+    // CT-F-02：页面级留白走风格档位（Classic 与改前逐像素一致）
+    val uiStyle = remember { UiStyleStore.read() }
     // 「跟底栏一样的配色样式方案」（2026-10-02 用户第四轮要求）：底色/文字色/透明度/边框/圆角/左右内缩
     // 全部取底栏既有单源，与 MainActivity.createSolidBottomShellDrawable 同口径，零硬编码色。
     val bottomBarConfig = remember(AppConfig.isNightTheme) {
@@ -312,7 +336,7 @@ private fun ContinueReadingBar(
             .background(Color(palette.bottomBar).copy(alpha = barAlpha))
             .then(barBorderColor?.let { Modifier.border(1.dp, it, barShape) } ?: Modifier)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = UiStyleSpacing.page(uiStyle), vertical = 6.dp),
     ) {
         Icon(
             imageVector = Icons.Filled.History,
@@ -416,6 +440,47 @@ internal fun List<Book>.sortedByBook(sortType: Int): List<Book> {
     }
 }
 
+/** 全部用户分组 id 的位或（与 `BookGroupDao.idsSum` 同口径）。 */
+internal fun userGroupMask(bookGroups: List<BookGroup>): Long =
+    bookGroups.fold(0L) { acc, group -> if (group.groupId > 0) acc or group.groupId else acc }
+
+/**
+ * 文件夹自身的展示顺序：内置分组固定置前（保持 DB 原序、不可拖拽），用户分组按 `BookGroup.order`。
+ */
+internal fun orderedBookGroups(bookGroups: List<BookGroup>): List<BookGroup> =
+    bookGroups.filter { it.groupId <= 0 } + bookGroups.filter { it.groupId > 0 }.sortedBy { it.order }
+
+/**
+ * 根页散落书：不属于任何用户分组的在线 TXT 书（网络未分组文件夹可见时不散落，与原版一致）。
+ * 保持调用方传入顺序（`currentBooks` 已按书架排序策略排序，默认最近阅读在前）。
+ */
+internal fun rootScatteredBooks(books: List<Book>, bookGroups: List<BookGroup>): List<Book> {
+    if (bookGroups.any { it.groupId == BookGroup.IdNetNone }) return emptyList()
+    val userMask = userGroupMask(bookGroups)
+    return books.filter { it.group and userMask == 0L && it.isOnLineTxt }
+        .distinctBy { it.bookUrl }
+}
+
+/**
+ * 某文件夹成员书（判定口径同 `folderGroupAccepts`），保持调用方传入顺序。
+ * 书架书籍沿用书架排序策略（默认最近阅读在前），不做文件夹内手动排序。
+ */
+internal fun folderMemberBooks(
+    books: List<Book>,
+    group: BookGroup,
+    userMask: Long,
+): List<Book> = books.filter { book ->
+    folderGroupAccepts(
+        groupId = group.groupId,
+        bookGroupMask = book.group,
+        userMask = userMask,
+        isLocal = book.isLocal,
+        isAudio = book.isAudio,
+        isVideo = book.isVideo,
+        isUpdateError = book.isUpError,
+    )
+}.distinctBy { it.bookUrl }
+
 // ===== 卡片样式分档（对齐 archive listItemStyle Classic/RoundedCard，AD-05/K1）=====
 
 /** 列表行最小高度（compact/normal），archive：Classic 82/112、RoundedCard 112/154 */
@@ -437,21 +502,31 @@ private fun shelfCoverWidth(compact: Boolean, rounded: Boolean): Int = when {
 @Composable
 private fun FolderGroupList(
     bookGroups: List<BookGroup>,
+    books: List<Book>,
     layout: Int,
     showBookname: Int,
     listItemStyle: Int,
     margin: Int,
     onGroupSelected: (Long) -> Unit,
     onGroupLongClick: (BookGroup) -> Unit,
+    onBookClick: (Book) -> Unit,
+    onBookLongClick: (Book) -> Unit,
+    onBookDrop: (FolderDropOperation, (undo: (() -> Unit)?) -> Unit) -> Unit,
+    onBookReorder: ((FolderReorderRequest, (undo: (() -> Unit)?) -> Unit) -> Unit)? = null,
 ) {
     if (layout >= 2) {
         FolderGroupGridContent(
-            bookGroups,
-            showBookname,
-            margin,
-            onGroupSelected,
-            onGroupLongClick,
-            layout
+            bookGroups = bookGroups,
+            books = books,
+            showBookname = showBookname,
+            margin = margin,
+            onGroupSelected = onGroupSelected,
+            onGroupLongClick = onGroupLongClick,
+            onBookClick = onBookClick,
+            onBookLongClick = onBookLongClick,
+            onBookDrop = onBookDrop,
+            onBookReorder = onBookReorder,
+            spanCount = layout,
         )
     } else {
         FolderGroupListContent(
@@ -471,68 +546,74 @@ private fun FolderGroupList(
 @Composable
 private fun FolderGroupGridContent(
     bookGroups: List<BookGroup>,
+    books: List<Book>,
     showBookname: Int,
     margin: Int,
     onGroupSelected: (Long) -> Unit,
     onGroupLongClick: (BookGroup) -> Unit,
+    onBookClick: (Book) -> Unit,
+    onBookLongClick: (Book) -> Unit,
+    onBookDrop: (FolderDropOperation, (undo: (() -> Unit)?) -> Unit) -> Unit,
+    onBookReorder: ((FolderReorderRequest, (undo: (() -> Unit)?) -> Unit) -> Unit)? = null,
     spanCount: Int,
 ) {
-    val context = LocalContext.current
-    val themeUiPalette = rememberThemeUiPalette()
-    val palette = rememberAppSettingPalette()
-    val coverBg = Color(UiCorner.surfaceColor(themeUiPalette.cardColor))
-    val m = margin.coerceAtLeast(2).dp
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(spanCount),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = mainBottomBarContentPadding(start = m, top = m, end = m, extraBottom = m),
-        horizontalArrangement = Arrangement.spacedBy(m),
-        verticalArrangement = Arrangement.spacedBy(m),
-    ) {
-        items(bookGroups, key = { it.groupId }) { group ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .combinedClickable(
-                        onClick = { onGroupSelected(group.groupId) },
-                        onLongClick = { onGroupLongClick(group) },
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.75f)
-                        .clip(AppShapes.Chip)
-                        .background(coverBg),
-                ) {
-                    GroupCover(
-                        group = group,
-                        coverBg = coverBg,
-                        secondaryText = palette.secondaryText,
-                        modifier = Modifier.fillMaxSize(),
+    val userMask = remember(bookGroups) { userGroupMask(bookGroups) }
+    val items = remember(bookGroups, books, userMask) {
+        // 内置分组固定置前、不可排序；用户分组按 BookGroup.order 排列（可拖拽换位）。
+        // 网格与右上角「分组管理」同源，成员按 BookDao.flowByGroup 的口径判定。
+        val folders = orderedBookGroups(bookGroups).map { group ->
+            FolderDesktopItem.Folder(
+                // 桌面文件夹 key 必须用 groupId：分组名允许重名（空分组不在顶栏 LiveData 里，
+                // 自动命名可能撞名），用名字做 key 会让 LazyGrid 丢弃重复项、拖拽落点错组。
+                groupKey = group.groupId.toString(),
+                label = group.groupName,
+                members = folderMemberBooks(books, group, userMask).map { book ->
+                    FolderMosaicItem(
+                        key = book.bookUrl,
+                        cover = book.coverUrl,
+                        tileText = book.name,
                     )
-                }
-                // showBookname 语义（K7 修正后）：1=显示书名，与书籍条目一致
-                if (showBookname == 1) {
-                    Text(
-                        text = group.groupName,
-                        maxLines = 2,
-                        minLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily(context.titleTypeface()),
-                        color = palette.primaryText,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                    )
-                }
-            }
+                },
+                customCover = group.cover,
+            )
         }
+        // 原版 IdRoot 口径：网络未分组文件夹可见时，根页不再重复散落同一批书
+        val scattered = rootScatteredBooks(books, bookGroups).map { book ->
+            FolderDesktopItem.Source(
+                id = book.bookUrl,
+                label = book.name,
+                cover = book.coverUrl,
+                tileText = book.name,
+            )
+        }
+        folders + scattered
     }
+    FolderDesktopGrid(
+        items = items,
+        gridSize = AppConfig.folderMosaicSize,
+        columns = spanCount,
+        spacing = margin.coerceAtLeast(2).dp,
+        dragEnabled = true,
+        // 边缘插入排序：仅文件夹自身可换位；书籍保持书架排序（最近阅读在前），
+        // 但拖入文件夹/新建/合并的落点能力保留（reorderScattered=false 只关“排序”）。
+        reorderEnabled = onBookReorder != null,
+        reorderMembers = false,
+        reorderScattered = false,
+        onReorder = onBookReorder,
+        onOpenSource = { source ->
+            books.firstOrNull { it.bookUrl == source.id }?.let(onBookClick)
+        },
+        // 长按书籍（网格条目与文件夹面板成员）恢复原「书籍信息」功能
+        onLongPressSource = { source ->
+            books.firstOrNull { it.bookUrl == source.id }?.let(onBookLongClick)
+        },
+        onEditFolder = { folder ->
+            // key 是 groupId 字符串（不是分组名）；内置分组不可编辑
+            bookGroups.firstOrNull { it.groupId.toString() == folder.groupKey && it.groupId > 0 }
+                ?.let(onGroupLongClick)
+        },
+        onDrop = onBookDrop,
+    )
 }
 
 /**
@@ -550,6 +631,7 @@ private fun FolderGroupListContent(
     val context = LocalContext.current
     val themeUiPalette = rememberThemeUiPalette()
     val palette = rememberAppSettingPalette()
+    val uiStyle = remember { UiStyleStore.read() }
     val coverBg = Color(UiCorner.surfaceColor(themeUiPalette.cardColor))
     val rounded = listItemStyle == 1
     val coverWidth = shelfCoverWidth(compact = false, rounded = rounded).dp
@@ -568,9 +650,10 @@ private fun FolderGroupListContent(
                     .heightIn(min = rowMinHeight)
                     .combinedClickable(
                         onClick = { onGroupSelected(group.groupId) },
-                        onLongClick = { onGroupLongClick(group) },
+                        // 内置分组（负 id）不可编辑，只有用户分组能进编辑弹框
+                        onLongClick = { if (group.groupId > 0) onGroupLongClick(group) },
                     )
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = UiStyleSpacing.page(uiStyle), vertical = UiStyleSpacing.entry(uiStyle)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 GroupCover(
@@ -881,6 +964,7 @@ private fun BookListItem(
     val palette = rememberAppSettingPalette()
     val coverBg = Color(UiCorner.surfaceColor(themeUiPalette.cardColor))
     val accent = palette.accent
+    val uiStyle = remember { UiStyleStore.read() }
     val coverWidth = shelfCoverWidth(compact = compact, rounded = rounded).dp
     val rowMinHeight = shelfRowMinHeight(compact = compact, rounded = rounded).dp
     val innerHorizontal = if (rounded) {
@@ -909,7 +993,7 @@ private fun BookListItem(
             .heightIn(min = rowMinHeight)
             .clip(RoundedCornerShape(2.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 16.dp, vertical = innerVertical)
+            .padding(horizontal = UiStyleSpacing.page(uiStyle), vertical = innerVertical)
     }
     Row(
         modifier = rowModifier,

@@ -64,6 +64,7 @@ import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.lib.theme.accentColor
@@ -99,6 +100,7 @@ import io.legado.app.utils.share
 import io.legado.app.utils.shareWithQr
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
+import io.legado.app.model.jsSource.isJsRssSource
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.lib.theme.view.ThemeCheckBox
@@ -167,9 +169,10 @@ class RssSourceEditActivity :
     private val lyType: AppCompatSpinner by lazy { spinner(R.array.layout_type) }
     private val editParseConcurrency: EditText by lazy { createParseConcurrencyEdit() }
 
-    private val softKeyboardTool by lazy {
+    private val softKeyboardToolDelegate = lazy {
         KeyboardToolPop(this, lifecycleScope, binding.root, this)
     }
+    private val softKeyboardTool by softKeyboardToolDelegate
     private val adapter by lazy { RssSourceEditAdapter() }
 
     /** 全屏编辑目标字段（key + 视图引用）；返回时以 key/EditEntity 为权威，避免复用视图盲写。 */
@@ -203,7 +206,33 @@ class RssSourceEditActivity :
         initView()
         initComposeContent()
         viewModel.initData(intent) {
-            upSourceView(viewModel.rssSource)
+            val loaded = viewModel.rssSource
+            if (viewModel.fromRecycleBinId > 0) {
+                // 回收站来源：条目可能已被其他入口还原/彻底删除，或 payload 损坏
+                if (loaded == null) {
+                    toastOnUi(getString(R.string.recycle_bin_edit_missing))
+                    finish()
+                    return@initData
+                }
+                toastOnUi(getString(R.string.recycle_bin_edit_from_bin_hint))
+                lifecycleScope.launch {
+                    val exists = withContext(Dispatchers.IO) {
+                        SourceRecycleBinHelp.hasRssSource(loaded.sourceUrl)
+                    }
+                    if (exists) {
+                        toastOnUi(getString(R.string.recycle_bin_edit_overwrite_hint))
+                    }
+                }
+            }
+            if (loaded?.isJsRssSource() == true) {
+                // 单文件 JS 订阅源：声明式规则编辑器不适用，转脚本编排页（js-rss-source AD-08）
+                startActivity<RssJsSourceEditActivity> {
+                    putExtra("sourceUrl", loaded.sourceUrl)
+                }
+                finish()
+                return@initData
+            }
+            upSourceView(loaded)
         }
     }
 
@@ -237,7 +266,10 @@ class RssSourceEditActivity :
 
     override fun onDestroy() {
         super.onDestroy()
-        softKeyboardTool.dismiss()
+        // T1-33：摘除全局布局监听（原仅 dismiss，监听仍持有本 Popup/rootView）
+        if (softKeyboardToolDelegate.isInitialized()) {
+            softKeyboardTool.detach()
+        }
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {

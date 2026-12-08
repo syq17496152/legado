@@ -30,6 +30,8 @@ class MobiFile(var book: Book) {
         @Synchronized
         private fun getMFile(book: Book): MobiFile {
             if (mFile == null || mFile?.book?.bookUrl != book.bookUrl) {
+                // T1-13：换书前必须关掉旧实例的 ParcelFileDescriptor，否则每切一本 MOBI 泄漏一个 fd
+                mFile?.close()
                 mFile = MobiFile(book)
                 return mFile!!
             }
@@ -57,7 +59,9 @@ class MobiFile(var book: Book) {
             return getMFile(book).upBookInfo()
         }
 
+        @Synchronized
         fun clear() {
+            mFile?.close()
             mFile = null
         }
     }
@@ -75,11 +79,30 @@ class MobiFile(var book: Book) {
         upBookCover(true)
     }
 
+    /**
+     * T1-13：释放 ParcelFileDescriptor 与解析结果，可重复调用。
+     * 必须在持有 [Companion] 锁时调用（所有公开入口都在锁内），避免并发读遇到 Bad file descriptor。
+     */
+    @Synchronized
+    fun close() {
+        mobiBook = null
+        fileDescriptor?.let { pfd ->
+            kotlin.runCatching { pfd.close() }.onFailure {
+                AppLog.put("关闭Mobi文件句柄失败\n${it.localizedMessage}", it)
+            }
+        }
+        fileDescriptor = null
+    }
+
     private fun readMobi(): MobiBook? {
         return kotlin.runCatching {
-            BookHelp.getBookPFD(book)?.let {
-                fileDescriptor = it
-                MobiReader().readMobi(it)
+            BookHelp.getBookPFD(book)?.let { pfd ->
+                fileDescriptor = pfd
+                kotlin.runCatching { MobiReader().readMobi(pfd) }.getOrElse { e ->
+                    // T1-13：解析失败立即释放句柄，否则失败重试/换书都会叠加泄漏
+                    close()
+                    throw e
+                }
             }
         }.onFailure {
             AppLog.put("读取Mobi文件失败\n${it.localizedMessage}", it)
@@ -297,6 +320,8 @@ class MobiFile(var book: Book) {
 
     private fun upBookInfo() {
         if (mobiBook == null) {
+            // T1-13：丢弃实例前先释放句柄（原实现只置 null，fd 泄漏）
+            close()
             mFile = null
             book.intro = "书籍导入异常"
         } else {

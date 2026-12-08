@@ -51,6 +51,15 @@ class McpDebugService : BaseService() {
         super.onDestroy()
     }
 
+    /**
+     * 启动内腿服务。
+     *
+     * **必须 @Synchronized**（2026-12-01 真机取证）：`onCreate` 与 `onStartCommand` 都会投递
+     * 一个 IO 协程进来，`isRun` 要到 `start()` 成功后才置位 ⇒ 两个协程可同时通过 `if (isRun) return`
+     * 并各自 bind 同一回环端口。实测日志 1ms 内出现「已启动」+「EADDRINUSE」成对记录，
+     * 属自竞争而非跨进程冲突。串行化后第二次进入直接命中 `isRun` 短路。
+     */
+    @Synchronized
     private fun startDebugServer() {
         if (isRun) return
         try {
@@ -68,11 +77,24 @@ class McpDebugService : BaseService() {
                 level = AppLog.Level.INFO,
             )
         } catch (e: Throwable) {
-            AppLog.putError("MCP 内腿服务 $PORT 启动失败", e)
+            // 端口冲突（EADDRINUSE）在**同设备装有两套变体**（如正式包也在跑）或上一次实例
+            // 未完全释放时属预期场景：给一行可行动提示，不打印堆栈（避免被误判为启动崩溃）。
+            val bindConflict = generateSequence(e) { it.cause }.any { it is java.net.BindException }
+            if (bindConflict) {
+                AppLog.putDebugWithTag(
+                    TAG,
+                    "MCP 内腿服务 $PORT 未启动：端口被占用（检查是否有其他变体在同一设备运行）",
+                    level = AppLog.Level.WARN,
+                )
+            } else {
+                AppLog.putError("MCP 内腿服务 $PORT 启动失败", e)
+            }
             isRun = false
         }
     }
 
+    /** 停止内腿服务（与 [startDebugServer] 同锁，避免 stop/start 交错导致端口归属错乱）。 */
+    @Synchronized
     private fun stopDebugServer() {
         runCatching { httpServer?.stop() }
         httpServer = null

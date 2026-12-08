@@ -1,6 +1,5 @@
 package io.legado.app.ui.association
 
-import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -27,10 +26,13 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.constant.AppLog
+import io.legado.app.help.log.DiagEvent
+import io.legado.app.help.net.SourceRequestGuard
+import io.legado.app.ui.browser.WebViewActivity
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
@@ -39,8 +41,14 @@ import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.utils.sendToClip
+import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import splitties.init.appCtx
+import java.net.InetAddress
 
 class OpenUrlConfirmDialog() : ComposeDialogFragment() {
 
@@ -183,37 +191,36 @@ class OpenUrlConfirmDialog() : ComposeDialogFragment() {
     }
 
     /**
-     * 尝试打开目标链接。
+     * A2 / R-MD3-03：**内链默认不跳出应用**。
      *
-     * 优化 5（F168 伴生）：原实现在"无应用可处理"时只 toast 且弹窗已被关闭，
-     * 用户既看不到失败原因也没有补救出口；现改为**不关闭弹窗**、回调宿主置失败态，
-     * 由弹窗渲染错误行并提供「复制链接」。仅在真正成功启动时关闭。
+     * 顺序：字面量预检（scheme/内网）→ DNS 复核（1.5s 超时，解析失败放行）→ 通过则进**内置 WebView**。
+     * 拒绝时只 toast + 记日志（URL 仅记 `hash8` 指纹，不落原文），弹窗保持打开，用户仍可复制链接。
      */
     private fun openUrl(onFailed: () -> Unit) {
-        try {
-            val uri = viewModel.uri.toUri()
-            val mimeType = viewModel.mimeType
-            // 创建目标 Intent 并设置类型
-            val targetIntent = Intent(Intent.ACTION_VIEW).apply {
-                // 同时设置 Data 和 Type
-                if (!mimeType.isNullOrBlank()) {
-                    setDataAndType(uri, mimeType)
-                } else {
-                    data = uri
+        val rawUrl = viewModel.uri
+        lifecycleScope.launch {
+            val reason = SourceRequestGuard.checkResolved(rawUrl) { host ->
+                withContext(Dispatchers.IO) {
+                    withTimeoutOrNull(SourceRequestGuard.DNS_TIMEOUT_MS) {
+                        InetAddress.getAllByName(host).mapNotNull { it.hostAddress }
+                    } ?: emptyList()
                 }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-
-            // 验证是否有应用可以处理
-            if (targetIntent.resolveActivity(appCtx.packageManager) != null) {
-                startActivity(targetIntent)
+            if (reason != null) {
+                AppLog.put("内链已拦截（${reason.label}）：${DiagEvent.hash8(rawUrl)}")
+                toastOnUi(getString(R.string.open_url_blocked, reason.label))
+                return@launch
+            }
+            kotlin.runCatching {
+                startActivity<WebViewActivity> {
+                    putExtra("url", rawUrl)
+                    putExtra("title", SourceRequestGuard.displayHost(rawUrl))
+                }
                 dismissAllowingStateLoss()
-            } else {
+            }.onFailure {
+                AppLog.put("内置浏览器打开失败", it, true)
                 onFailed()
             }
-        } catch (e: Exception) {
-            AppLog.put("打开链接失败", e, true)
-            onFailed()
         }
     }
 

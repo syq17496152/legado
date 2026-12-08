@@ -9,7 +9,6 @@ import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
@@ -17,14 +16,21 @@ import io.legado.app.help.http.decompressed
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.plainImportClient
+import io.legado.app.help.source.BookSourceScriptImport
+import io.legado.app.help.source.JsImportConfirmPolicy
+import io.legado.app.help.source.JsImportConfirmRequest
+import io.legado.app.help.source.RssImportParser
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.help.source.SourceTrustStore
 import io.legado.app.model.ImportCheck
+import io.legado.app.model.jsSource.RssJsSourceConfig
 import io.legado.app.model.QualityCheckSession
 import io.legado.app.model.RuleUpdate
 import io.legado.app.model.SourceQualityChecker
 import io.legado.app.model.SourceQualityReport
 import io.legado.app.model.SourceQualityScorer
 import io.legado.app.model.SourceQualitySession
+import io.legado.app.service.kernel.RssSourceKernel
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
@@ -38,15 +44,30 @@ import io.legado.app.utils.splitNotBlank
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import splitties.init.appCtx
+
+private const val JS_IMPORT_TIMEOUT = 30_000L
+
+/** 用户拒绝执行来料 JS 脚本（与书源导入同语义：静默终止，不当作导入错误） */
+private class RssJsImportCancelledException : NoStackTraceException("js rss import cancelled by user")
 
 class ImportRssSourceViewModel(app: Application) : BaseViewModel(app) {
     var isAddGroup = false
     var groupName: String? = null
     val errorLiveData = MutableLiveData<String>()
     val successLiveData = MutableLiveData<Int>()
+
+    /** 单文件 JS 订阅源执行前确认（来料脚本不得无提示执行；js-rss-source AD-07） */
+    val jsConfirmLiveData = MutableLiveData<JsImportConfirmRequest?>(null)
+    private val confirmedScripts = mutableSetOf<String>()
+
+    /** 用户拒绝执行脚本：UI 据此静默关闭导入弹框 */
+    val jsCancelledLiveData = MutableLiveData<Boolean>(false)
 
     /** 合集子链接下载进度（已完成/总数），驱动导入弹框 loading 文案（spinner-fix delta 2026-09-05 同型修复） */
     val progressLiveData = MutableLiveData<Pair<Int, Int>>()
@@ -135,10 +156,36 @@ class ImportRssSourceViewModel(app: Application) : BaseViewModel(app) {
         }
     }
 
+    /**
+     * 单文件 JS 脚本执行前确认（来料脚本不得无提示执行）。
+     * 与书源导入同口径：同一脚本会话内只确认一次，5 分钟无应答视为拒绝。
+     */
+    private suspend fun awaitJsConfirm(script: String): Boolean {
+        if (!JsImportConfirmPolicy.needsConfirm(script)) return true
+        if (confirmedScripts.contains(script)) return true
+        val request = JsImportConfirmRequest(script.length)
+        jsConfirmLiveData.postValue(request)
+        val answer = withTimeoutOrNull(JsImportConfirmPolicy.ANSWER_TIMEOUT_MS) { request.await() }
+        jsConfirmLiveData.postValue(null)
+        val approved = JsImportConfirmPolicy.isApproved(answer)
+        if (approved) confirmedScripts.add(script)
+        return approved
+    }
+
+    /** UI 应答（确认/取消）；重复应答由 [JsImportConfirmRequest.answer] 自身保证幂等 */
+    fun answerJsConfirm(request: JsImportConfirmRequest, approved: Boolean) {
+        request.answer(approved)
+    }
+
     fun importSource(text: String) {
         execute {
             importSourceAwait(text)
         }.onError {
+            // 用户拒绝执行脚本：静默终止，交给 UI 关闭导入弹框
+            if (it is RssJsImportCancelledException) {
+                jsCancelledLiveData.postValue(true)
+                return@onError
+            }
             errorLiveData.postValue("ImportError:${it.localizedMessage}")
             AppLog.put("ImportError:${it.localizedMessage}", it)
         }.onSuccess {
@@ -149,20 +196,16 @@ class ImportRssSourceViewModel(app: Application) : BaseViewModel(app) {
     private suspend fun importSourceAwait(text: String) {
         val mText = text.trim()
         when {
-            mText.isJsonObject() -> kotlin.runCatching {
-                val json = JsonPath.parse(mText)
-                val urls = json.read<List<String>>("$.sourceUrls")
+            mText.isJsonObject() -> {
+                // T1-06：单对象三维分流 —— ①`$.sourceUrls` 集合；②单个订阅源对象；③都不是则明确报错
+                val urls = kotlin.runCatching {
+                    JsonPath.parse(mText).read<List<String>>("$.sourceUrls")
+                }.getOrNull()
                 if (!urls.isNullOrEmpty()) {
                     // spinner-fix delta 2026-09-05 同型修复：并行下载+进度上报（原串行无进度）
                     importSourceUrls(urls)
-                }
-            }.onFailure {
-                GSON.fromJsonArray<RssSource>(mText).getOrThrow().let {
-                    val source = it.firstOrNull() ?: return@let
-                    if (source.sourceUrl.isEmpty()) {
-                        throw NoStackTraceException("不是订阅源")
-                    }
-                    allSources.addAll(it)
+                } else {
+                    allSources.add(RssImportParser.parseSingleObject(mText))
                 }
             }
 
@@ -182,6 +225,17 @@ class ImportRssSourceViewModel(app: Application) : BaseViewModel(app) {
 
             mText.isUri() -> {
                 importSourceAwait(mText.toUri().readText(appCtx))
+            }
+
+            // 单文件 JS 订阅源（粘贴/本地 .js 文件）：先确认再解析（js-rss-source AD-07）
+            BookSourceScriptImport.isScriptText(mText) -> {
+                if (!awaitJsConfirm(mText)) throw RssJsImportCancelledException()
+                val source = withTimeout(JS_IMPORT_TIMEOUT) {
+                    RssJsSourceConfig.extract(mText, currentCoroutineContext())
+                }
+                // 导入即视为新版本：刷新 lastUpdateTime，避免结果缓存读到旧版本
+                source.lastUpdateTime = System.currentTimeMillis()
+                allSources.add(source)
             }
 
             else -> throw NoStackTraceException(context.getString(R.string.wrong_format))
@@ -224,6 +278,10 @@ class ImportRssSourceViewModel(app: Application) : BaseViewModel(app) {
     private suspend fun fetchRssSourcesFromUrl(url: String): List<RssSource> {
         RuleUpdate.cacheRssSourceMap[url]?.also {
             RuleUpdate.cacheRssSourceMap.remove(url)
+            // T0-08：用户已确认该订阅内容 ⇒ 记录内容指纹，后续内容不变时静默更新
+            RuleUpdate.cacheDigestMap.remove(url)?.let { digest ->
+                SourceTrustStore.trust(url, digest)
+            }
             return it
         }
         val sources = arrayListOf<RssSource>()
@@ -254,7 +312,7 @@ class ImportRssSourceViewModel(app: Application) : BaseViewModel(app) {
             // spinner-fix delta 2026-09-05 同型修复：批量 IN 查询替代逐条（分批 500 规避变量上限）
             val existing = allSources.map { it.sourceUrl }
                 .chunked(500)
-                .flatMap { appDb.rssSourceDao.getRssSources(*it.toTypedArray()) }
+                .flatMap { RssSourceKernel.sourcesByUrls(it) }
                 .associateBy { it.sourceUrl }
             // 导入校验开启：L1 静态检查（RSS 规则宽松：仅 sourceUrl 空判残缺，webview 型不误杀）
             val checkEnabled = ImportCheck.enabled

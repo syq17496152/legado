@@ -164,6 +164,10 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
     }
 
     private fun filteredMenuActions(): List<TextMenuAction> {
+        // T1-53：显示顺序改由用户偏好决定（原顺序写死在 XML）；未登记的 id 排末尾并保持原相对顺序。
+        val orderIndex = ContentSelectConfig.actionIdsOrdered(context)
+            .withIndex()
+            .associate { it.value to it.index }
         return allMenuItems.mapNotNull { item ->
             val actionId = menuItemToActionId(item.itemId) ?: return@mapNotNull null
             if (!configuredActionIds.contains(actionId)) return@mapNotNull null
@@ -179,7 +183,7 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
                 },
                 intent = item.intent
             )
-        }
+        }.sortedBy { orderIndex[it.actionId] ?: Int.MAX_VALUE }
     }
 
     fun upMenu() {

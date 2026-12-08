@@ -75,6 +75,8 @@ import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.font.FontSelectDialog
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.AppDialogStyle
+import io.legado.app.ui.theme.UiStyleSpacing
+import io.legado.app.ui.theme.UiStyleStore
 import io.legado.app.ui.widget.compose.AppThemedStepperSlider
 import io.legado.app.ui.widget.compose.LegadoMiuixSlider
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
@@ -132,38 +134,40 @@ class ReadStyleDialog : ReaderBottomSheetComposeDialogFragment(),
         // 模板启用 且 当前内容是模板作用域内的形态（在线正文 / 本地 txt / 本地 md）。
         // 出版 EPUB / 漫画 / 图片 / 视频 / 音频 / PDF **不适用**模板 ⇒ 不得置灰原生排版（否则用户无从排版）
         val typographyLocked = remember { templateTakesOverTypography() }
+        // CT-F-02：弹层留白走风格档位（Classic 与改前逐像素一致）
+        val uiStyle = remember { UiStyleStore.read() }
         ReaderBottomSheetFrame(maxHeightFraction = maxSheetHeightFraction) { style ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(UiStyleSpacing.entry(uiStyle))
             ) {
                 // 入口显性化（S2 / 用户反馈「不知道这个功能入口在哪」）：**只要当前内容在模板作用域内就显示**，
                 // 不再要求"模板已启用"——原实现把入口放进"启用后才有"的区块 ⇒ 未启用的用户**永远看不到入口**
-                // （鸡生蛋：找不到开关 ⇒ 用不到功能）。出版 EPUB / 漫画 / 图片 / 视频 / 音频 / PDF 不在作用域
-                // ⇒ 不显示（不产生"点了没反应"的误导入口）。
-                if (templateInScope()) {
-                    // LocalContext 必须在 @Composable 作用域读取（不能放进非 composable 的回调里）
-                    val context = LocalContext.current
-                    TemplateDecorationSection(
-                        style = style,
-                        typographyLocked = typographyLocked,
-                        enabled = ReaderTemplateManager.templatesEnabled(),
-                        onEnableChanged = { enable ->
-                            ReaderTemplateManager.setTemplatesEnabled(enable)
-                            reloadAfterTemplatePreferenceChanged()
-                        },
-                        onOpenManager = {
-                            // 先收起弹层：否则底部弹层会盖在管理页上（用户以为"没反应"）
-                            dismiss()
-                            context.startActivity<ReaderTemplateManageActivity>()
-                        }
-                    )
-                }
+                // （鸡生蛋：找不到开关 ⇒ 用不到功能）。
+                // 2026-11-29 用户反馈「功能没了」：作用域外（EPUB/漫画等）此前**整块不渲染** ⇒ 被误判为删除。
+                // 现改为**始终渲染卡片**，作用域外展示「当前格式不支持」说明，避免"点了没反应"的误导入口。
+                val context = LocalContext.current
+                TemplateDecorationSection(
+                    style = style,
+                    inScope = templateInScope(),
+                    typographyLocked = typographyLocked,
+                    enabled = ReaderTemplateManager.templatesEnabled(),
+                    onEnableChanged = { enable ->
+                        ReaderTemplateManager.setTemplatesEnabled(enable)
+                        reloadAfterTemplatePreferenceChanged()
+                    },
+                    onOpenManager = {
+                        // 先收起弹层：否则底部弹层会盖在管理页上（用户以为"没反应"）
+                        dismiss()
+                        context.startActivity<ReaderTemplateManageActivity>()
+                    }
+                )
                 TextMetricSection(style = style, typographyLocked = typographyLocked)
                 AnimAndToolsSection(style = style, typographyLocked = typographyLocked)
+                ReadPresetSection(host = this@ReadStyleDialog, style = style)
                 StyleLibrarySection(style = style)
             }
         }
@@ -173,13 +177,14 @@ class ReadStyleDialog : ReaderBottomSheetComposeDialogFragment(),
      * 页面模板区（4.8d / AD-33 / TPL-17②③ + 入口显性化）：**总开关 + 管理页入口** + 装饰强度/专注模式
      * + 与原生排版的优先级说明。
      *
-     * **只要内容在模板作用域内就显示**（在线正文 / 本地 txt / 本地 md）；出版 EPUB / 漫画 / 图片 /
-     * 视频 / 音频 / PDF 在调用点已被 `templateInScope()` 拦掉（避免"入口能在但点了没反应"）。
-     * 未启用时给出「启用页面模板」开关 + 「阅读页模板…」直达入口 —— 用户无需再去设置里翻找。
+     * **始终渲染**（2026-11-29：作用域外此前整块隐藏 ⇒ 用户误判功能被删除）：
+     * - `inScope=false`（EPUB / 漫画 / 图片 / 视频 / 音频 / PDF）⇒ 只显示说明，不渲染开关与直达入口；
+     * - `inScope=true` ⇒ 未启用也能看到「启用页面模板」开关与「阅读页模板…」直达入口。
      */
     @Composable
     private fun TemplateDecorationSection(
         style: AppDialogStyle,
+        inScope: Boolean,
         typographyLocked: Boolean,
         enabled: Boolean,
         onEnableChanged: (Boolean) -> Unit,
@@ -196,15 +201,17 @@ class ReadStyleDialog : ReaderBottomSheetComposeDialogFragment(),
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = if (typographyLocked) {
-                    "模板已接管正文排版：字号 / 字体 / 行距 / 字重 / 边距由模板决定，下列对应项已置灰；关闭页面模板即恢复。"
-                } else {
-                    "启用后正文按模板排版；作用于文本类内容（在线正文 / 本地 txt / 本地 md），出版 EPUB 不适用。"
+                text = when {
+                    !inScope -> "当前格式不支持页面模板（仅作用于在线正文 / 本地 txt / 本地 md）。"
+                    typographyLocked ->
+                        "模板已接管正文排版：字号 / 字体 / 行距 / 字重 / 边距由模板决定，下列对应项已置灰；关闭页面模板即恢复。"
+                    else -> "启用后正文按模板排版；作用于文本类内容（在线正文 / 本地 txt / 本地 md），出版 EPUB 不适用。"
                 },
                 color = style.secondaryText,
                 fontSize = MaterialTheme.typography.bodySmall.fontSize,
                 modifier = Modifier.padding(top = 4.dp)
             )
+            if (!inScope) return@ReaderSectionCard
             ReaderSwitchRow(
                 title = "启用页面模板",
                 checked = enabled,
@@ -320,6 +327,7 @@ class ReadStyleDialog : ReaderBottomSheetComposeDialogFragment(),
                     ReadBook.loadContent(false)
                 }
             }
+            // AD-13 v3.1 / 6.3a：删除阅读样式内的「翻页设置…」重复入口（保留阅读设置 MoreConfigDialog 一处）
             FontWeightSlider(
                 value = textWeight,
                 style = style,
@@ -396,6 +404,7 @@ class ReadStyleDialog : ReaderBottomSheetComposeDialogFragment(),
         onValueChange: (Int) -> Unit,
         onValueChangeFinished: () -> Unit
     ) {
+        val uiStyle = remember { UiStyleStore.read() }
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -408,7 +417,7 @@ class ReadStyleDialog : ReaderBottomSheetComposeDialogFragment(),
             shadowElevation = 0.dp
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = UiStyleSpacing.entry(uiStyle)),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(

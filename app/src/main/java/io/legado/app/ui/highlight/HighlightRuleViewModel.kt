@@ -65,6 +65,18 @@ class HighlightRuleViewModel(application: Application) : BaseViewModel(applicati
         }
     }
 
+    /** 显式移入回收站：强制入库（忽略开关）后从存储移除。 */
+    fun moveToRecycleBin(rule: HighlightRule) {
+        kotlin.runCatching { SourceRecycleBinHelp.recycleHighlightRules(listOf(rule), force = true) }
+        execute {
+            val list = HighlightRuleStore.load(context).filterNot { it.id == rule.id }
+            HighlightRuleStore.save(context, list)
+            list
+        }.onSuccess {
+            _rulesLiveData.postValue(it)
+        }
+    }
+
     fun toTop(rule: HighlightRule) {
         execute {
             val list = HighlightRuleStore.load(context).toMutableList()

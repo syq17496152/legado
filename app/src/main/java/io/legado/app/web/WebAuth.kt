@@ -2,6 +2,7 @@ package io.legado.app.web
 
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.web.api.ApiEnvelope
+import io.legado.app.web.utils.CorsPolicy
 
 /**
  * Web 服务鉴权中间件（web-mcp-productization 一期 · 1.2 / REQ-1-105 ~ REQ-1-111）。
@@ -29,6 +30,37 @@ object WebAuth {
     val strict: Boolean get() = TokenManager.strict
 
     /**
+     * 免鉴权直连开关（读 `PreferKey.webAuthDisabled`，默认 `false`）。
+     *
+     * `true` 时 `verify` / `verifyWs` 一律返回 [TokenManager.Level.ADMIN]，
+     * 且浏览器跨源请求被直接拒绝（见 [isForeignOrigin]）。
+     */
+    val authDisabled: Boolean get() = TokenManager.authDisabled
+
+    /** CORS 收紧口径：严格模式或免鉴权档都只回显同源（免鉴权档不能让任意外网站跨源读写）。 */
+    val corsStrict: Boolean get() = strict || authDisabled
+
+    /**
+     * 级别归并（纯函数，便于单测）：
+     * 免鉴权档恒 `ADMIN`；否则调试支路优先，回落令牌级别。
+     */
+    internal fun levelFor(
+        authDisabled: Boolean,
+        branchLevel: TokenManager.Level?,
+        tokenLevel: TokenManager.Level,
+    ): TokenManager.Level =
+        if (authDisabled) TokenManager.Level.ADMIN else (branchLevel ?: tokenLevel)
+
+    /**
+     * 是否为「浏览器跨源」请求：`Origin` 存在且与 `Host` 不同源。
+     *
+     * 免鉴权档下必须在鉴权层直接拒绝：CORS 只能阻止读取响应，挡不住 GET 形态写端点的副作用。
+     * 无 `Origin` 的脚本 / MCP 客户端 / `curl` 返回 `false`（不受影响）。
+     */
+    internal fun isForeignOrigin(origin: String?, host: String?): Boolean =
+        !origin.isNullOrBlank() && !CorsPolicy.isSameOrigin(origin, host)
+
+    /**
      * 从请求头取 Bearer 明文令牌；缺失/格式非法返回 null。
      *
      * 单独暴露的意义：`serve()` 需要它既做校验、又做**限流键**，避免同一请求解析两遍。
@@ -40,6 +72,7 @@ object WebAuth {
      * 解析 `Authorization: Bearer <token>` 并校验级别；无令牌/错令牌返回 [TokenManager.Level.NONE]。
      *
      * 校验顺序（AD-03）：
+     * 0. **免鉴权档**（`webAuthDisabled=true`）—— 直接授予 `ADMIN`，不解析令牌（优先级最高）；
      * 1. **调试卷支路**（`WebAuthDebugBranch`）—— 仅 debug 变体有实现，需**三条件同时满足**
      *    （内腿绑回环 + debug 变体 + 固定值）才授予 `MANAGE`；release 变体恒 `null`。
      * 2. 未命中支路 ⇒ **完全回落**既有三级令牌校验 `TokenManager.verify`（行为与改造前一致）。
@@ -47,13 +80,15 @@ object WebAuth {
      * 注意：来源判定在支路内取**连接层** `remoteIpAddress`，本类**不读任何请求头**做来源判定。
      */
     fun verify(session: NanoHTTPD.IHTTPSession): TokenManager.Level {
+        // 免鉴权档优先级最高：不解析 Authorization，直接视为 ADMIN（开关关闭后立即回到原逻辑）
+        if (TokenManager.authDisabled) return levelFor(true, null, TokenManager.Level.NONE)
         val plain = bearerToken(session)
-        WebAuthDebugBranch.match(session, plain)?.let { return it }
-        return TokenManager.verify(plain)
+        return levelFor(false, WebAuthDebugBranch.match(session, plain), TokenManager.verify(plain))
     }
 
-    /** WS 握手校验（令牌由握手 query 参数 `token` 传入）。 */
-    fun verifyWs(token: String?): TokenManager.Level = TokenManager.verify(token)
+    /** WS 握手校验（令牌由握手 query 参数 `token` 传入）；免鉴权档同样直接视为 ADMIN。 */
+    fun verifyWs(token: String?): TokenManager.Level =
+        if (TokenManager.authDisabled) TokenManager.Level.ADMIN else TokenManager.verify(token)
 
     /**
      * 级别是否足够（**纯比较**，不查任何路由表）。

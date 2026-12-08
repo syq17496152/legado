@@ -32,7 +32,7 @@ object DlnaHttp {
     /** SOAP / 设备描述文档：短超时，快速失败 */
     val soapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(3, TimeUnit.SECONDS)
+            .connectTimeout(DlnaConstants.TIMEOUT_CONNECT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(DlnaConstants.TIMEOUT_SOAP_MS, TimeUnit.MILLISECONDS)
             .callTimeout(DlnaConstants.TIMEOUT_SOAP_MS, TimeUnit.MILLISECONDS)
             // dlna-cast-xiaomi-fix（2026-09-14 真机铁证 logs23 20:51 会话）：小米电视 DLNA 服务

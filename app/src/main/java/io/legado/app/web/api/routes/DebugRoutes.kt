@@ -5,18 +5,17 @@ import io.legado.app.api.ReturnData
 import io.legado.app.service.kernel.BookSourceKernel
 import io.legado.app.service.kernel.DiagReadKernel
 import io.legado.app.service.kernel.SourceDebugKernel
-import io.legado.app.utils.GSON
-import io.legado.app.utils.fromJsonObject
 import io.legado.app.web.TokenManager.Level
 import io.legado.app.web.api.ApiRoute
+import io.legado.app.web.api.parseRequestBody
 
 /**
- * B 组 · 书源/订阅源调试修复闭环路由声明（web-mcp-productization 三期 · spec 4.1，共 11 端点）。
+ * B 组 · 书源/订阅源调试修复闭环路由声明（web-mcp-productization 三期 · spec 4.1，共 13 端点）。
  *
  * 设计原则（AD-3-01 / AD-10）：每端点 = 一个二期 kernel 方法投影；本文件只做
  * 「声明 + 取参 + 委派」，不内联任何业务逻辑；`HttpServer.kt` 全程零改动（REQ-3-109）。
  *
- * 级别照 V2.5 施工卡：探测类（B1–B5、B7）为 READONLY，源启停（B6）为 MANAGE，
+ * 级别照 V2.5 施工卡：探测类（B1–B5、B7、B13/B14）为 READONLY，源启停（B6）为 MANAGE，
  * 审计读出（B10）为 READONLY。
  *
  * ⚠️ **出参契约（实测修正，2026-09-29）**：`ApiEnvelope.dispatch` 只接受 [ReturnData] 或
@@ -68,7 +67,7 @@ object DebugRoutes {
         },
         // B6 书源启停（写面 ⇒ MANAGE）
         ApiRoute(Method.POST, "/setSourceEnabled", Level.MANAGE, mcpToolName = "source_set_enabled") { ctx ->
-            val body = GSON.fromJsonObject<Map<String, Any?>>(ctx.requirePostData()).getOrThrow()
+            val body = parseRequestBody<Map<String, Any?>>(ctx.requirePostData())
             val sourceUrl = body["sourceUrl"] as? String
                 ?: throw IllegalArgumentException("参数sourceUrl不能为空")
             val enabled = body["enabled"] as? Boolean
@@ -96,6 +95,21 @@ object DebugRoutes {
         },
         ApiRoute(Method.GET, "/validateRssSource", Level.READONLY, mcpToolName = "validate_rss_source") { ctx ->
             ReturnData().setData(SourceDebugKernel.validateRssSource(ctx.requireParam("sourceUrl")))
+        },
+        // B13 登录态摘要（WS-H / AD-29）：只回是否配置 + Cookie 数量，不返回内容
+        ApiRoute(Method.GET, "/testSourceLogin", Level.READONLY, mcpToolName = "source_login_check") { ctx ->
+            ReturnData().setData(SourceDebugKernel.loginCheck(ctx.requireParam("sourceUrl")))
+        },
+        // B14 视频取流探针（WS-H / AD-29）：形态→嗅探→线路→集数→播放地址（打码）
+        ApiRoute(Method.GET, "/testSourceVideo", Level.READONLY, mcpToolName = "source_video_test") { ctx ->
+            ReturnData().setData(
+                SourceDebugKernel.videoProbe(
+                    sourceUrl = ctx.requireParam("sourceUrl"),
+                    targetUrl = ctx.requireParam("targetUrl"),
+                    chapterIndex = ctx.intParam("chapterIndex", 0),
+                    sort = ctx.param("sort").orEmpty(),
+                )
+            )
         },
         // B10 P5 工作台「AI 直播」数据源：读 mcp_audit 某源最近 N 条（二期无 1:1 工具 ⇒ 不投影）
         ApiRoute(Method.GET, "/getSourceAudit", Level.READONLY) { ctx ->

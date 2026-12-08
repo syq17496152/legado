@@ -682,7 +682,8 @@ class ACache private constructor(cacheDir: File, max_size: Long, max_count: Int)
 
             try {
                 var curCacheCount = cacheCount.get()
-                while (curCacheCount + 1 > countLimit) {
+                // 计数淘汰必须能终止：条目已全部淘汰（无可淘汰项）时停止，避免 removeNext 恒返回 0 的死循环
+                while (curCacheCount + 1 > countLimit && lastUsageDates.isNotEmpty()) {
                     val freedSize = removeNext()
                     cacheSize.addAndGet(-freedSize)
 
@@ -692,7 +693,9 @@ class ACache private constructor(cacheDir: File, max_size: Long, max_count: Int)
 
                 val valueSize = calculateSize(file)
                 var curCacheSize = cacheSize.get()
-                while (curCacheSize + valueSize > sizeLimit) {
+                // 容量淘汰同理：单条数据本身超过上限时，淘汰完所有文件后体积仍不变 ⇒ 原实现无限循环
+                //（调用方在主线程 put 时即挂死/ANR）。无可淘汰项时接受暂时超限并写入。
+                while (curCacheSize + valueSize > sizeLimit && lastUsageDates.isNotEmpty()) {
                     val freedSize = removeNext()
                     curCacheSize = cacheSize.addAndGet(-freedSize)
                 }
@@ -729,6 +732,8 @@ class ACache private constructor(cacheDir: File, max_size: Long, max_count: Int)
             try {
                 lastUsageDates.clear()
                 cacheSize.set(0)
+                // 计数必须同步归零：原实现只清体积，残留的 cacheCount 会让后续 put 触发无谓淘汰
+                cacheCount.set(0)
                 val files = cacheDir.listFiles()
                 if (files != null) {
                     for (f in files) {
@@ -770,7 +775,9 @@ class ACache private constructor(cacheDir: File, max_size: Long, max_count: Int)
                 var fileSize: Long = 0
                 if (mostLongUsedFile != null) {
                     fileSize = calculateSize(mostLongUsedFile)
-                    if (mostLongUsedFile.delete()) {
+                    // 幽灵记录（get(key) 未命中也会登记 lastUsageDates）：文件不存在时 delete() 返回 false，
+                    // 原实现不清理 ⇒ 淘汰循环可能一直选到同一条幽灵记录、体积丝毫不降（死循环放大）。
+                    if (mostLongUsedFile.delete() || !mostLongUsedFile.exists()) {
                         lastUsageDates.remove(mostLongUsedFile)
                     }
                 }

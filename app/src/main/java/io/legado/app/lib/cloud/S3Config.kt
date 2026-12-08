@@ -151,10 +151,23 @@ data class S3Config(
             return value.trimEnd('/')
         }
 
+        /**
+         * 区域节点地址（如 `s3.eu-west-1.amazonaws.com` / `s3-eu-west-1.amazonaws.com` / `.com.cn`）。
+         * 仅匹配形如 `us-east-1`、`ap-southeast-2`、`us-gov-west-1`、`cn-north-1` 的真实区域段，
+         * 避免把 `dualstack` 之类前缀误当区域。
+         */
+        private val AWS_REGION_HOST = Regex("^s3[.-]([a-z]{2}(?:-gov)?-[a-z]+-\\d+)\\.amazonaws\\.com(?:\\.cn)?$")
+
         private fun defaultRegion(region: String, endpoint: String): String {
-            return region.trim().ifBlank {
-                if (endpoint.contains("r2.cloudflarestorage.com", ignoreCase = true)) "auto" else "us-east-1"
-            }
+            val explicit = region.trim()
+            if (explicit.isNotEmpty()) return explicit
+            // 2026-12-02 修复：用户直接粘贴区域节点（不带 bucket）时原实现一律回落 us-east-1，
+            // 请求会按错误区域签名 ⇒ 服务端 403，云备份整链失败。
+            val host = runCatching { URI(endpoint).host.orEmpty().lowercase() }.getOrDefault("")
+            AWS_REGION_HOST.find(host)?.groupValues?.get(1)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+            return if (endpoint.contains("r2.cloudflarestorage.com", ignoreCase = true)) "auto" else "us-east-1"
         }
 
         private fun defaultPathStyle(endpoint: String): Boolean {

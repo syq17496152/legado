@@ -41,7 +41,10 @@ data class DictRule(
         val analyzeUrl = AnalyzeUrl(urlRule, key = word, coroutineContext = currentCoroutineContext())
         val body = analyzeUrl.getStrResponseAwait().body
         if (showRule.isBlank()) {
-            return body!!
+            // 空响应（204 / 空体 / 已被读取）时 body 为 null，此处直接返回页面原文。
+            // 不得用 `!!` 强解：字典查词（DictViewModel）与 MCP `dict_lookup` 会因此抛 NPE，
+            // 而不是返回「无内容」这一正常结果。
+            return body.orEmpty()
         }
         val analyzeRule = AnalyzeRule().setCoroutineContext(currentCoroutineContext())
         analyzeRule.setRuleName(name)

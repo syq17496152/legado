@@ -24,11 +24,14 @@ import io.legado.app.model.MediaTocRefresh
 import io.legado.app.model.ReadManga
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.ui.book.info.BookInfoRefreshGuard
 import io.legado.app.utils.mapParallelSafe
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
@@ -42,6 +45,11 @@ import splitties.init.appCtx
 class ReadMangaViewModel(application: Application) : BaseViewModel(application) {
 
     private var changeSourceCoroutine: Coroutine<*>? = null
+    // NB-11 补齐：换源代次 + 互斥（连续换源串行化，旧任务不落地）
+    // 代次跨线程读写（主线程发起 / IO 任务落地前复检）⇒ @Volatile
+    @Volatile
+    private var changeSourceVersion = 0
+    private val changeSourceMutex = Mutex()
 
     /**
      * 初始化
@@ -268,19 +276,28 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
      */
     fun changeTo(book: Book, toc: List<BookChapter>) {
         changeSourceCoroutine?.cancel()
+        // NB-11 补齐：换源任务代次（连续换源时旧任务不落地，与详情页换源同一口径）
+        val changeToken = ++changeSourceVersion
         changeSourceCoroutine = execute {
-            //换源中
-            ReadManga.book?.migrateTo(book, toc)
-            book.removeType(BookType.updateError)
-            ReadManga.book?.delete()
-            appDb.bookDao.insert(book)
-            appDb.bookChapterDao.insert(*toc.toTypedArray())
-            ReadManga.resetData(book)
-            ReadManga.loadContent()
+            changeSourceMutex.withLock {
+                if (BookInfoRefreshGuard.isStaleChangeSource(changeToken, changeSourceVersion)) {
+                    return@withLock
+                }
+                //换源中
+                ReadManga.book?.migrateTo(book, toc)
+                book.removeType(BookType.updateError)
+                ReadManga.book?.delete()
+                appDb.bookDao.insert(book)
+                appDb.bookChapterDao.insert(*toc.toTypedArray())
+                ReadManga.resetData(book)
+                ReadManga.loadContent()
+            }
         }.onError {
             AppLog.put("换源失败\n$it", it, true)
         }.onFinally {
-            postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
+            if (!BookInfoRefreshGuard.isStaleChangeSource(changeToken, changeSourceVersion)) {
+                postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
+            }
         }
     }
 

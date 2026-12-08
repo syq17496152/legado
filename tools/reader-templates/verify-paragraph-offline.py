@@ -35,7 +35,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 MD = REPO / "app/src/main/assets/md"
 BUILTIN = REPO / "app/src/main/assets/reader"
-ARCHIVE = REPO / "temp/forks-comparison/Rimchars_legado/app/src/main/assets/epub/templates"
+ARCHIVE = REPO / "research/forks-comparison/Rimchars_legado/app/src/main/assets/epub/templates"
 
 # 与宿主同源的正文注入顺序（`TemplateRenderBackend.sandboxScripts`：主题 CSS 由运行时 mountStyles 追加）
 BASE_CSS = ("md-reader.css", "template-archive-base.css", "template-layout.css", "template-decoration.css")

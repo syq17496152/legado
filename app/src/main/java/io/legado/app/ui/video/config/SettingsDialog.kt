@@ -43,6 +43,9 @@ class SettingsDialog() : ComposeDialogFragment() {
     /** video-player-dual-layout R7：布局模式选中回调（Activity 注入，执行容器重建续播） */
     var onLayoutModeSelected: ((Int) -> Unit)? = null
 
+    /** video-super-resolution B-04：关闭超分重建回调（Activity 注入 saveRead+recreate） */
+    var onSrRebuildRequested: (() -> Unit)? = null
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -82,6 +85,11 @@ class SettingsDialog() : ComposeDialogFragment() {
                                 host = PanelHost.GLOBAL,
                                 onLayoutModeSelected = { target ->
                                     onLayoutModeSelected?.invoke(target)
+                                    dismiss()
+                                },
+                                onSrRebuild = {
+                                    // B-04：关闭超分 → 重建实例（与播放页 BottomSheet 同一口径）
+                                    onSrRebuildRequested?.invoke()
                                     dismiss()
                                 }
                             )

@@ -24,6 +24,9 @@ import com.airbnb.lottie.LottieOnCompositionLoadedListener
 import com.airbnb.lottie.model.LottieCompositionCache
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toDrawable
+import androidx.core.graphics.toColorInt
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isGone
@@ -40,6 +43,9 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReadTipConfig
 import io.legado.app.help.config.ReadTipTemplate
 import io.legado.app.model.ReadBook
+import io.legado.app.lib.theme.accentColor
+import io.legado.app.lib.theme.bottomBackground
+import io.legado.app.ui.book.read.ReaderChromePalette
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
@@ -50,6 +56,7 @@ import io.legado.app.ui.widget.BatteryView
 import io.legado.app.utils.activity
 import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.applyStatusBarPadding
+import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.decodeBase64DataUrlBytes
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.gone
@@ -60,6 +67,31 @@ import splitties.views.backgroundColor
 import java.io.ByteArrayInputStream
 import java.util.Date
 import org.json.JSONObject
+
+/**
+ * CT-F-04 / 8F.2.2：页眉页脚取色的对比度兜底（纯函数，JVM 可测）。
+ *
+ * 用户配置色满足 WCAG（普通 4.5 / 墨水屏 7）时原样返回；不足时用
+ * [ReaderChromePalette] 依据阅读背景派生的 ink。
+ */
+internal fun chromeInkFor(
+    backgroundArgb: Int,
+    configuredArgb: Int,
+    isEInk: Boolean,
+    accentArgb: Int
+): Int {
+    val threshold = if (isEInk) 7f else 4.5f
+    val bg = ComposeColor(backgroundArgb)
+    val ratio = ReaderChromePalette.contrastRatio(bg, ComposeColor(configuredArgb))
+    if (ratio >= threshold) return configuredArgb
+    return ReaderChromePalette.of(
+        background = bg,
+        isDark = !ColorUtils.isColorLight(backgroundArgb),
+        isEInk = isEInk,
+        isOled = false,
+        primary = ComposeColor(accentArgb)
+    ).ink.toArgb()
+}
 
 /**
  * 页面视图
@@ -145,17 +177,37 @@ class PageView(context: Context) : FrameLayout(context) {
         super.onDetachedFromWindow()
     }
 
+    /**
+     * CT-F-04 / 8F.2.2：页眉页脚取色的对比度兜底。
+     *
+     * 用户配置色已满足 WCAG 阈值时原样返回（零视觉变化）；不足时改用
+     * [ReaderChromePalette] 依据当前阅读背景派生的 ink（普通 ≥4.5、墨水屏 ≥7）。
+     */
+    private fun ensureChromeContrast(color: Int): Int {
+        val bgColor = runCatching { ReadBookConfig.durConfig.curBgStr().toColorInt() }
+            .getOrDefault(context.bottomBackground)
+        return chromeInkFor(
+            backgroundArgb = bgColor,
+            configuredArgb = color,
+            isEInk = AppConfig.isEInkMode,
+            accentArgb = context.accentColor
+        )
+    }
+
     fun upStyle() = binding.run {
         upTipStyle()
         ReadBookConfig.let {
             val textColor = it.textColor
-            val tipColor = with(ReadTipConfig) {
+            val configuredTipColor = with(ReadTipConfig) {
                 if (tipColor == 0) textColor else tipColor
             }
+            // CT-F-04 / 8F.2.2：页眉页脚保留用户配置色，但低于 WCAG 阈值时用调色板 ink 兜底
+            // （普通 ≥4.5、墨水屏 ≥7），避免自定义背景图下页眉页脚不可读。
+            val tipColor = ensureChromeContrast(configuredTipColor)
             val tipDividerColor = with(ReadTipConfig) {
                 when (tipDividerColor) {
                     -1 -> ContextCompat.getColor(context, R.color.divider)
-                    0 -> textColor
+                    0 -> tipColor
                     else -> tipDividerColor
                 }
             }

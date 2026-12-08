@@ -1,116 +1,98 @@
-# Legado (ReadSigma)
-
-[English](English.md) | [中文](README.md)
-
 <div align="center">
 
-<img width="100" height="100" src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="legado"/>
+<img width="120" height="120" src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Legado"/>
 
-**Android Open Source eBook Reader**
+# Legado / ReadM
 
-Custom book source rule engine | CSS / JSONPath / XPath / Regex / JS parsing
+A free and open-source Android reader with user-defined book sources and feeds.
 
-Forked from [gedoor/legado](https://github.com/gedoor/legado), based on [Luoyacheng/legado-E](https://github.com/Luoyacheng/legado-E) with extended features
+English | [简体中文](README.md)
+
+[![Android](https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white)](https://github.com/syq17496152/legado/releases)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
 </div>
 
 ---
 
+> **New here?** The app ships no content. Import book sources, RSS sources or local files to get started. See the [help document](app/src/main/assets/web/help/md/appHelp.md).
+
 ## Features
 
-- **Custom Book Sources** — Set your own rules to capture web data, simple and easy to understand
-- **Bookshelf Management** — List and grid bookshelf views
-- **Search & Discovery** — Book source rules support search and discovery, fully customizable
-- **RSS Sources** — Subscribe to any content, RSS/web supported, built-in video player
-- **Replace & Purify** — Remove ads, replace content, one-click purification
-- **Highlight Rules** — Regex/literal matching auto-highlight, 9 styles, manual annotation support
-- **Local Reading** — TXT and EPUB support, manual browsing + smart scanning
-- **Deep Customization** — Fonts, colors, backgrounds, line spacing, paragraph spacing, bold, simplified/traditional Chinese conversion
-- **Page Turn Modes** — Cover,仿真, slide, scroll and more
-- **TTS Reading** — Text-to-speech with custom engine support
-- **Web Management** — Built-in web service for browser-based bookshelf and source management
-- **Auto Tasks** — Cron-based scheduled JS scripts, auto-refresh TOC, update notifications
-- **13+ Themes** — Eye-care (green/yellow/kraft paper) + dark themes (green/blue/purple), customizable
-- **Open Source & Ad-free** — Continuously optimized, completely ad-free
+1. Custom book sources. Describe a website with CSS, JSONPath, XPath, regex or JavaScript to fetch titles, chapters and content. The in-app guide covers the rule syntax.
+2. Book source rules also power search and discovery.
+3. RSS and web feed subscriptions, with parallel parsing and caching for rules, images and HTTP responses.
+4. Local reading for TXT, EPUB, MOBI, PDF, UMD and Markdown.
+5. Bookshelf with list, grid and folder layouts, plus tags and groups.
+6. Customizable reading screen: font, size, colors, background, line and paragraph spacing, simplified/traditional Chinese, multiple built-in themes.
+7. Page turning modes: cover, simulation, slide and scroll.
+8. Replacement rules remove ads and clutter. Highlight rules match by regex or literal text, with manual annotations.
+9. System TTS and custom speech engines.
+10. Built-in immersive video player with multiple routes, episodes and WebView fallback; manga and image reading.
+11. Auto tasks run JS scripts on a cron schedule to refresh chapters and check for updates.
+12. Optional web service for managing the bookshelf and sources from a browser, plus an MCP tool interface.
 
----
-
-## Version Highlights
-
-Extended features based on ReadSigma:
-
-- **Built-in Video Player** — TikTok-style immersive vertical layout, swipe to switch articles, multi-route/multi-episode selection, WebView fallback, auto video link extraction
-- **Highlight Rule System** — Regex/literal auto-highlight, 9 styles (background/text color/bold/italic/underline etc.), manual annotation, 12 built-in presets
-- **Auto Task System** — Cron-scheduled JS scripts, auto-refresh book TOC, update notifications
-- **13+ Built-in Themes** — Eye-care + dark series, customizable
-- **RSS Performance Optimization** — Parallel list parsing + global rule cache + image decrypt cache + HTTP response cache + DNS fault tolerance
-- **Source Management** — Tag/group dual display modes, type/group filtering, sorting, compact list/grid layouts
-
-> Full changelog: [Update Log](app/src/main/assets/updateLog.md)
-
----
+The app is open source, ad-free, and keeps all data on the device.
 
 ## Download
 
-| Version | Description |
-|---------|-------------|
-| **Debug** | Development & testing, frequent updates, can overwrite install |
-| **Release** | Stable release, code obfuscation & shrinking |
+- [GitHub Releases](https://github.com/syq17496152/legado/releases)
+- Debug `io.legado.miss.app.debug`: frequent updates, installs alongside the release build
+- Release `io.legado.miss.app.release`: minified, built for arm64-v8a and armeabi-v7a
 
----
+Requires Android 6.0 (API 23) or higher.
+
+Import from a link:
+
+```
+legado://import/{path}?src={url}
+```
+
+`path` can be `bookSource`, `rssSource`, `replaceRule`, `httpTTS`, `theme`, `readConfig`, `dictRule` or `addToBookshelf`.
 
 ## Build
 
-### Requirements
-
-- JDK 17
-- Android SDK (compileSdk 36)
-- Gradle 8.12 (wrapper included)
-
-### Build Commands
+JDK 17 and Android SDK 36 are required. Gradle comes from the project wrapper.
 
 ```bash
-# Debug (default)
-build-legado.bat
-
-# Release
-build-legado.bat release
-
-# Coexist (custom package name)
-build-legado.bat debug com.my.legado
+git clone https://github.com/syq17496152/legado.git
+cd legado
+build-legado.bat          # debug
+build-legado.bat release  # release
 ```
 
----
+You can also open the project in Android Studio and run it. The script hard-codes local JDK, SDK and Gradle cache paths, so adjust the header on another machine.
+
+Unit tests:
+
+```bash
+ai_tests\venv\Scripts\python.exe ai_tests/scripts/run_unit_tests.py
+```
+
+`modules/web` is the web admin frontend, a standalone Vue 3 project. Use `pnpm dev` and `pnpm build`.
 
 ## API
 
-- **Web** and **Content Provider** API, see [api.md](api.md)
-- URL import: `legado://import/{path}?src={url}`
-  - Path types: `bookSource` / `rssSource` / `replaceRule` / `httpTTS` / `theme` / `readConfig` / `dictRule` / `addToBookshelf`
+Web and Content Provider APIs are available. Common endpoints are documented in [api.md](api.md); the full route list lives in `app/src/main/java/io/legado/app/web/api/routes/`.
 
----
+## Documentation
 
-## Resources
+- [Changelog](app/src/main/assets/updateLog.md)
+- [Help](app/src/main/assets/web/help/md/appHelp.md)
+- [Book source tutorial](https://mgz0227.github.io/The-tutorial-of-Legado/)
+- Development rules and design docs: [docs/00-START.md](docs/00-START.md)
 
-- [Book Source Tutorial](https://mgz0227.github.io/The-tutorial-of-Legado/)
-- [Update Log](app/src/main/assets/updateLog.md)
-- [Help Documentation](app/src/main/assets/web/help/md/appHelp.md)
-- [Book Source Sharing Platform](https://www.yckceo.com/yuedu/shuyuans/index.html) (746+ sources)
-- [RSS Source Sharing Platform](https://www.yckceo.com/yuedu/rsss/index.html) (87+ sources)
-- [Disclaimer](https://gedoor.github.io/Disclaimer)
+## Credits
 
----
+- [gedoor/legado](https://github.com/gedoor/legado): the original project.
+- [Luoyacheng/legado-E](https://github.com/Luoyacheng/legado-E): the current fork baseline.
+- [Rimchars/legado](https://github.com/Rimchars/legado): reference for Compose migration and WebView fixes.
+- jsoup, Rhino, OkHttp, Room, Glide, Cronet and other open-source projects.
 
-## Acknowledgments
+## Disclaimer
 
-Thanks to [gedoor](https://github.com/gedoor) and all open source contributors.
-
-Thanks to [Luoyacheng/legado-E](https://github.com/Luoyacheng/legado-E) for the ReadSigma version foundation.
-
-This project is based on [Legado](https://github.com/gedoor/legado), following the original project's open source license.
-
----
+This is a reading tool only. It does not provide, store or distribute any content. All content comes from sources configured by the user; please comply with local laws and the terms of the sources you use.
 
 ## License
 
-This project follows the original [Legado](https://github.com/gedoor/legado) project's open source license. See [LICENSE](LICENSE).
+GNU General Public License v3.0. See [LICENSE](LICENSE).

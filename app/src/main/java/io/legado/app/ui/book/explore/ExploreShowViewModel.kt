@@ -13,6 +13,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.removeType
+import io.legado.app.help.log.DiagEvent
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.stackTraceStr
@@ -78,7 +79,21 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
         val source = bookSource
         val url = exploreUrl
         if (source == null || url == null) return
-        WebBook.exploreBook(viewModelScope, source, url, page)
+        // NB-12a（S2）：一次上滑动作的 trace 起点（同 trace 贯穿请求/解析/落库）
+        val traceId = DiagEvent.newTraceId()
+        AppLog.putEvent(
+            scene = "explore",
+            step = "list_load_trigger",
+            traceId = traceId,
+            extras = ExploreLoadTrigger.LOAD_MORE.extrasOf(page)
+        )
+        WebBook.exploreBook(
+            viewModelScope,
+            source,
+            resolveExploreUrl(source, url, page),
+            page,
+            traceId = traceId
+        )
             .timeout(if (BuildConfig.BUILD_DEBUG) 0L else 60000L)
             .onSuccess(IO) { searchBooks ->
                 val newBooks = linkedSetOf<SearchBook>()
@@ -90,6 +105,13 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
                 pageLiveData.postValue(page)
             }.onError {
                 it.printOnDebug()
+                AppLog.putErrorEnvelope(
+                    scene = "explore",
+                    step = "explore_done",
+                    code = DiagEvent.codeOf(it),
+                    hint = it.message,
+                    traceId = traceId
+                )
                 errorTopLiveData.postValue(it.stackTraceStr)
             }
     }
@@ -100,11 +122,46 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
         }
     }
 
+    /**
+     * W4-5.13（R-MD3-02）：参数式翻页改写。
+     *
+     * 只有书源**显式配置** `ruleExplore.pageParam` 才改写 —— 未配置即原样返回，
+     * 保证存量书源（含 `{{page}}` / JS 地址）行为零变化。首屏 `page<=1` 不改写，
+     * 使首屏请求 URL 与改造前逐字符一致。
+     */
+    private fun resolveExploreUrl(source: BookSource, url: String, page: Int): String {
+        val param = source.ruleExplore?.pageParam?.takeIf { it.isNotBlank() } ?: return url
+        val rewritten = ExplorePageParam.withPageParam(url, page, param) ?: return url
+        if (rewritten != url) {
+            // 只记参数名与页码（不落 URL/域名，符合日志脱敏口径）
+            AppLog.putDebugWithTag(
+                AppLog.TAG_WEB_BOOK,
+                "发现页参数翻页 param=$param page=$page",
+                level = AppLog.Level.INFO
+            )
+        }
+        return rewritten
+    }
+
     fun explore() {
         val source = bookSource
         val url = exploreUrl
         if (source == null || url == null) return
-        WebBook.exploreBook(viewModelScope, source, url, page)
+        // NB-12a（S2）：分类首次进入的 trace 起点
+        val traceId = DiagEvent.newTraceId()
+        AppLog.putEvent(
+            scene = "explore",
+            step = "list_load_trigger",
+            traceId = traceId,
+            extras = ExploreLoadTrigger.INIT.extrasOf(page)
+        )
+        WebBook.exploreBook(
+            viewModelScope,
+            source,
+            resolveExploreUrl(source, url, page),
+            page,
+            traceId = traceId
+        )
             .timeout(if (BuildConfig.BUILD_DEBUG) 0L else 60000L)
             .onSuccess(IO) { searchBooks ->
                 books.addAll(searchBooks)
@@ -114,6 +171,13 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
                 page++
             }.onError {
                 it.printOnDebug()
+                AppLog.putErrorEnvelope(
+                    scene = "explore",
+                    step = "explore_done",
+                    code = DiagEvent.codeOf(it),
+                    hint = it.message,
+                    traceId = traceId
+                )
                 errorLiveData.postValue(it.stackTraceStr)
             }
     }

@@ -42,9 +42,7 @@ object EpubCss {
             val declarations = parseDeclarations(cleanCss.substring(start + 1, end))
                 .mapNotNull(::toRenderableDeclaration)
             if (declarations.isNotEmpty()) {
-                cleanCss.substring(index, start)
-                    .split(',')
-                    .map { it.trim() }
+                CssDeclarationScanner.splitTopLevelComma(cleanCss.substring(index, start))
                     .mapNotNull { it.toSupportedSelector() }
                     .forEach { selector ->
                         rules += Rule(selector, declarations, selector.cssSpecificity(), order)
@@ -70,7 +68,8 @@ object EpubCss {
             if (index <= 0) return@forEach
             val name = item.substring(0, index).trim().lowercase(Locale.ROOT)
             val rawValue = item.substring(index + 1)
-            val importantIndex = rawValue.indexOf("!important", ignoreCase = true)
+            // 2026-12-02：与 canvas 管线共用声明扫描（`! important` 合法空白 + 引号内不误判）。
+            val importantIndex = CssDeclarationScanner.indexOfImportantOutsideQuotes(rawValue)
             val value = (if (importantIndex >= 0) rawValue.substring(0, importantIndex) else rawValue)
                 .trim()
                 .replace("\"", "'")

@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -39,16 +40,21 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import io.legado.app.R
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.TopBarConfig
 import io.legado.app.lib.theme.applyUiTitleTypeface
@@ -97,7 +103,12 @@ fun GlassTopAppBar(
     elevation: Dp? = null,
     barHeight: Dp? = null,
     secondRow: (@Composable ColumnScope.() -> Unit)? = null,
-    titleFontFamily: FontFamily? = null
+    titleFontFamily: FontFamily? = null,
+    /**
+     * U61：返回位（导航键）的无障碍名称。null ⇒ 自动：Close 图标用「关闭」，其余用「返回」。
+     * 图标本身保持 `contentDescription = null`（避免按钮与图标双重播报）。
+     */
+    navContentDescription: String? = null
 ) {
     val context = LocalContext.current
     // 订阅全局主题信号：ThemeSync.bump() 后本组件重组，重读 primaryColor/elevation 最新值
@@ -113,6 +124,10 @@ fun GlassTopAppBar(
     // （regular 36/20，default 34/18，×fontScale），与 MainTopBarView 完全同源，禁止写死
     val actionContainer = TopBarConfig.actionContainerSize(context)
     val actionIcon = TopBarConfig.actionIconSize(context)
+    // U61：返回位语义名称（按钮级 contentDescription；图标 desc 仍为 null）
+    val navDescription = navContentDescription ?: stringResource(
+        if (navIcon === Icons.Default.Close) R.string.close else R.string.back
+    )
     val config = remember(styleSignature) {
         TopBarConfig.currentConfig(context, AppConfig.isNightTheme)
     }
@@ -193,7 +208,14 @@ fun GlassTopAppBar(
                     ) {
                         if (onNavClick != null) {
                             // 容器/图标尺寸走 TopBarConfig 单源（与主 Tab 完全同口径）
-                            IconButton(onClick = onNavClick, modifier = Modifier.size(actionContainer.dp)) {
+                            // U61/U70：补按钮级语义名称 + 至少 48dp 交互区（视觉尺寸不变）
+                            IconButton(
+                                onClick = onNavClick,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(actionContainer.dp)
+                                    .semantics { contentDescription = navDescription }
+                            ) {
                                 NavIconSlot(navIcon = navIcon, size = actionIcon.dp)
                             }
                         }
@@ -271,9 +293,13 @@ fun GlassTopAppBar(
             navigationIcon = {
                 if (onNavClick != null) {
                     // 容器/图标尺寸走 TopBarConfig 单源（与主 Tab 完全同口径）
+                    // U61/U70：补按钮级语义名称 + 至少 48dp 交互区（视觉尺寸不变）
                     IconButton(
                         onClick = onNavClick,
-                        modifier = Modifier.size(actionContainer.dp)
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(actionContainer.dp)
+                            .semantics { contentDescription = navDescription }
                     ) {
                         NavIconSlot(navIcon = navIcon, size = actionIcon.dp)
                     }

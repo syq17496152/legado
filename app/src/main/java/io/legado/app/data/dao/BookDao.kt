@@ -9,22 +9,34 @@ import androidx.room.Transaction
 import androidx.room.TypeConverters
 import androidx.room.Update
 import io.legado.app.constant.BookType
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
+import io.legado.app.help.book.BookSearchIndexer
 import io.legado.app.help.book.isNotShelf
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import kotlin.math.max
 import kotlin.math.min
 
+/** N-09：维护单本书的 FTS 搜索行（须在 Room 事务内调用，与 Book 写入保持一致）。 */
+private fun BookDao.upsertSearchRow(book: Book) {
+    BookSearchIndexer.index(book)
+}
+
 @Dao
 interface BookDao {
 
+    /** 隐藏分组（`show = 0`）的位掩码并集；无隐藏组时为 0（成员为 `group` 位，sum 等价 OR）。 */
+    @Query("SELECT COALESCE(sum(groupId), 0) FROM book_groups where groupId > 0 and show = 0")
+    fun flowHiddenGroupMask(): Flow<Long>
+
     fun flowByGroup(groupId: Long): Flow<List<Book>> {
-        return when (groupId) {
+        val base = when (groupId) {
             BookGroup.IdRoot -> flowRoot()
             BookGroup.IdAll -> flowAll()
             BookGroup.IdLocal -> flowLocal()
@@ -34,8 +46,15 @@ interface BookDao {
             BookGroup.IdVideo -> flowVideo()
             BookGroup.IdError -> flowUpdateError()
             else -> flowByUserGroup(groupId)
-        }.map { list ->
-            list.filterNot { it.isNotShelf }
+        }
+        // N-02：隐藏分组的书籍不上书架（与 flowShelfAll / 搜索 / 文件夹桌面快照同一口径）。
+        // 注意：flowAll 原始查询保持全量，供 App 启动 TTS 缓存保留集使用，不做隐藏过滤。
+        return combine(base, flowHiddenGroupMask()) { list, hiddenMask ->
+            if (hiddenMask == 0L) {
+                list.filterNot { it.isNotShelf }
+            } else {
+                list.filterNot { it.isNotShelf || (it.group and hiddenMask) != 0L }
+            }
         }
     }
 
@@ -73,6 +92,7 @@ interface BookDao {
         durChapterTitle, durChapterIndex, durChapterTime, canUpdate, `order`, readConfig
         FROM books
         WHERE (type & ${BookType.notShelf}) = 0
+        AND (COALESCE((SELECT sum(groupId) FROM book_groups where groupId > 0 and show = 0), 0) & `group`) = 0
         ORDER BY durChapterTime DESC
         """
     )
@@ -218,10 +238,11 @@ interface BookDao {
 
     @Query(
         """
-        SELECT bookUrl, name, author, origin, originName, coverUrl, customCoverUrl,
-        durChapterTime, type FROM books
-        WHERE name like '%'||:key||'%' or author like '%'||:key||'%'
-        ORDER BY durChapterTime DESC
+        SELECT b.bookUrl, b.name, b.author, b.origin, b.originName, b.coverUrl, b.customCoverUrl,
+        b.durChapterTime, b.type FROM books b JOIN book_search_fts ON b.bookUrl = book_search_fts.bookUrl
+        WHERE book_search_fts MATCH :key
+        AND (COALESCE((SELECT sum(groupId) FROM book_groups where groupId > 0 and show = 0), 0) & b.`group`) = 0
+        ORDER BY b.durChapterTime DESC
         LIMIT :limit
         """
     )
@@ -255,7 +276,7 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE (`group` & :group) > 0")
     fun flowByUserGroup(group: Long): Flow<List<Book>>
 
-    @Query("SELECT * FROM books WHERE name like '%'||:key||'%' or author like '%'||:key||'%'")
+    @Query("SELECT * FROM books WHERE instr(lower(name), lower(:key)) > 0 or instr(lower(author), lower(:key)) > 0")
     fun flowSearch(key: String): Flow<List<Book>>
 
     @Query("SELECT * FROM books where type & ${BookType.updateError} > 0 order by durChapterTime desc")
@@ -383,6 +404,10 @@ interface BookDao {
     @Query("select exists(select 1 from books where origin = :origin)")
     fun hasBookByOrigin(origin: String): Boolean
 
+    /** 引用了该书源的书籍数（移入回收站前警示用）。 */
+    @Query("select count(*) from books where origin = :origin")
+    fun countBooksByOrigin(origin: String): Int
+
     @Query("update books set origin = :newUrl where origin = :oldUrl")
     fun updateOrigin(oldUrl: String, newUrl: String): Int
 
@@ -408,22 +433,53 @@ interface BookDao {
     fun insert(vararg book: Book) {
         book.forEach { it.sanitizeForStorage() }
         insertRaw(*book)
+        book.forEach { upsertSearchRow(it) }
     }
 
     @Transaction
     fun update(vararg book: Book) {
         book.forEach { it.sanitizeForStorage() }
         updateRaw(*book)
+        book.forEach { upsertSearchRow(it) }
     }
 
     @Delete
-    fun delete(vararg book: Book)
+    fun deleteRaw(vararg book: Book)
 
+    @Transaction
+    fun delete(vararg book: Book) {
+        book.forEach { appDb.bookSearchFtsDao.deleteByBookUrl(it.bookUrl) }
+        deleteRaw(*book)
+    }
+
+    /**
+     * 用新书对象替换旧书。
+     *
+     * ⚠ T0-13：`delete(book)` 会触发 `chapters` 表的 `ON DELETE CASCADE`（见 `BookChapter.kt`），
+     * 把整本章节清空。9 个调用点（详情页/阅读中/书架更新/漫画/音频/缓存管理…）都是
+     * 「replace 之后各自 `delByBook + insert` 重建章节」——中途被杀/抛错就留下**无章节的书**。
+     * 因此同 `bookUrl` 时改走整行更新（不动行 ⇒ 不触发 CASCADE），仅 URL 变更才 delete+insert。
+     */
     @Transaction
     fun replace(oldBook: Book, newBook: Book) {
         newBook.sanitizeForStorage()
+        if (oldBook.bookUrl == newBook.bookUrl) {
+            if (has(oldBook.bookUrl)) {
+                updateRaw(newBook)
+            } else {
+                insertRaw(newBook)
+            }
+            // 搜索索引同步（缺陷修复）：原实现只写 books 表，改名/纠正作者后按新名搜不到、
+            // 旧名仍命中。与 update() 同口径补索引。
+            upsertSearchRow(newBook)
+            return
+        }
+        // bookUrl 变更：旧行必须删除，章节由调用点重建；书签/划线按 name+author 归属，不受影响
+        // delete() 内部会按旧 bookUrl 删除 FTS 行（见 delete 默认方法）
         delete(oldBook)
         insertRaw(newBook)
+        // 新 URL 必须重建索引，否则该书从书架搜索消失直到下次重启全量回填
+        upsertSearchRow(newBook)
     }
 
     @Query("update books set durChapterPos = :pos where bookUrl = :bookUrl")

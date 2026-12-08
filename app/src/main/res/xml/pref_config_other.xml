@@ -96,10 +96,6 @@
             android:title="@string/source_edit_text_max_line" />
 
         <io.legado.app.lib.prefs.Preference
-            android:key="checkSource"
-            android:title="@string/check_source_config" />
-
-        <io.legado.app.lib.prefs.Preference
             android:key="checkRssSource"
             android:title="@string/check_rss_source_config" />
 
@@ -209,6 +205,22 @@
             android:title="@string/manga_volume_key_page"
             app:iconSpaceReserved="false" />
 
+        <!-- M-01：漫画缺图/缺章时跨源补齐（默认开；设置搜索收录用） -->
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="mangaMultiSourceFill"
+            android:summary="@string/manga_multi_source_fill_summary"
+            android:title="@string/manga_multi_source_fill"
+            app:iconSpaceReserved="false" />
+
+        <!-- T0-04：登录头严格作用域（默认关；设置搜索收录用） -->
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="loginHeaderScopeStrict"
+            android:summary="@string/login_header_scope_strict_summary"
+            android:title="@string/login_header_scope_strict"
+            app:iconSpaceReserved="false" />
+
         <!-- W7 8.2 / REQ-30：文章级离线预取开关（默认关；设置搜索收录用） -->
         <io.legado.app.lib.prefs.SwitchPreference
             android:defaultValue="false"
@@ -283,28 +295,6 @@
             android:key="recordLog"
             android:summary="@string/record_debug_log"
             android:title="@string/record_log"
-            app:iconSpaceReserved="false" />
-
-        <io.legado.app.lib.prefs.SwitchPreference
-            android:defaultValue="false"
-            android:key="debugLogFloatingBall"
-            android:summary="@string/debug_log_floating_ball_s"
-            android:title="@string/debug_log_floating_ball"
-            app:iconSpaceReserved="false" />
-
-        <!-- B7 规则回收站开关 -->
-        <io.legado.app.lib.prefs.SwitchPreference
-            android:defaultValue="false"
-            android:key="sourceRecycleBinEnabled"
-            android:summary="@string/source_recycle_bin_enabled_s"
-            android:title="@string/source_recycle_bin_enabled"
-            app:iconSpaceReserved="false" />
-
-        <!-- F-P9-3 调试工具迁移：从"我的"主入口移至"其他设置" -->
-        <io.legado.app.lib.prefs.Preference
-            android:key="debug_tools"
-            android:summary="@string/debug_tools_desc"
-            android:title="@string/debug_tools"
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.SwitchPreference

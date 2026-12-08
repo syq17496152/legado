@@ -102,6 +102,28 @@ object AiContextManager {
         return (ascii / 4) + nonAscii + 1
     }
 
+    /**
+     * 按 token 预算截取**尾部**文本（单条超长消息 / 摘要收缩共用）。
+     *
+     * 缺陷背景：此前用 `takeLast(tokenBudget * CHARS_PER_TOKEN)` 估算字符数，但
+     * [estimateTokens] 对非 ASCII 字符按 **1 token/字**计费（中文正文常见）⇒ 中文长消息
+     * 实际约为预算的 3 倍，压缩后请求仍会超上下文窗口（被服务端拒绝或成本飙升）。
+     * 这里先用「ASCII 最省」估算起点（4 字符/token），再按实际估算逐步收缩到预算内。
+     */
+    internal fun tailWithinTokenBudget(text: String, tokenBudget: Int): String {
+        if (tokenBudget <= 0 || text.isEmpty()) return ""
+        if (estimateTokens(text) <= tokenBudget) return text
+        var keep = (tokenBudget.toLong() * 4).coerceAtMost(text.length.toLong()).toInt()
+            .coerceAtLeast(1)
+        var tail = text.takeLast(keep)
+        while (tail.isNotEmpty() && estimateTokens(tail) > tokenBudget) {
+            keep = keep * 3 / 4
+            if (keep <= 0) return ""
+            tail = text.takeLast(keep)
+        }
+        return tail
+    }
+
     private fun buildSummary(
         previousSummary: AiContextSummary?,
         oldMessages: List<AiChatMessage>,
@@ -142,8 +164,9 @@ object AiContextManager {
                 result.addFirst(message)
                 used += tokens
             } else if (result.isEmpty()) {
-                val maxChars = ((budget - 8).coerceAtLeast(1) * CHARS_PER_TOKEN)
-                result.addFirst(message.copy(content = message.content.takeLast(maxChars)))
+                result.addFirst(
+                    message.copy(content = tailWithinTokenBudget(message.content, budget - 8))
+                )
                 return result.toList()
             } else {
                 return result.toList()
@@ -160,7 +183,7 @@ object AiContextManager {
         val fittedText = if (estimateTokens(summary.summary) <= budget) {
             summary.summary
         } else {
-            summary.summary.takeLast((budget * CHARS_PER_TOKEN).coerceAtLeast(1)).trimStart()
+            tailWithinTokenBudget(summary.summary, budget).trimStart()
         }
         return summary.copy(
             summary = fittedText,

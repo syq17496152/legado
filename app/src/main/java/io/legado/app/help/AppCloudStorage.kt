@@ -11,6 +11,7 @@ import io.legado.app.help.book.CacheCloudIndexStore
 import io.legado.app.help.config.AppConfig
 import io.legado.app.constant.AppLog
 import io.legado.app.help.storage.Backup
+import io.legado.app.help.storage.ProgressSyncPolicy
 import io.legado.app.help.storage.Restore
 import io.legado.app.lib.cloud.CloudStorageBackend
 import io.legado.app.lib.cloud.CloudStorageFile
@@ -128,7 +129,25 @@ object AppCloudStorage {
     suspend fun backupToWebDav(fileName: String) {
         ensureNetwork()
         webDavBackend.upConfig()
-        webDavBackend.upload(fileName, Backup.zipFilePath)
+        // NB-04：先传临时键 → 校验存在 → MOVE 到正式键。
+        // 服务器不支持 MOVE（renameBackup 抛 WebDavException）时回退直传，保证功能不退化；
+        // 回退路径才会出现「中断可能留半份」，属既有行为，已在日志留痕。
+        val tempKey = "$fileName.part"
+        val tempName = tempKey.substringAfterLast('/')
+        val finalName = fileName.substringAfterLast('/')
+        val moved = kotlin.runCatching {
+            webDavBackend.upload(tempKey, Backup.zipFilePath)
+            if (!webDavBackend.exists(tempKey)) {
+                throw NoStackTraceException("WebDAV 临时文件上传后校验失败")
+            }
+            AppWebDav.renameBackup(tempName, finalName)
+        }.onFailure {
+            AppLog.put("WebDAV 原子替换不可用，回退直传: ${it.localizedMessage}", it)
+        }.getOrDefault(false)
+        if (!moved) {
+            webDavBackend.upload(fileName, Backup.zipFilePath)
+            kotlin.runCatching { webDavBackend.delete(tempKey) }
+        }
         // R6：上传成功后按配置收敛旧备份（仅 WebDAV；失败只记日志，不影响本次备份结果）
         AppWebDav.cleanupOldBackups(AppConfig.webDavBackupRetainCount)
     }
@@ -360,26 +379,52 @@ object AppCloudStorage {
         }
     }
 
-    suspend fun uploadBookProgress(bookProgress: BookProgress, onSuccess: (() -> Unit)? = null) {
+    suspend fun uploadBookProgress(
+        bookProgress: BookProgress,
+        book: Book? = null,
+        onSuccess: (() -> Unit)? = null
+    ) {
         if (!AppConfig.syncBookProgress || !NetworkUtils.isAvailable() || !selectBackend().isOk) return
         val json = GSON.toJson(bookProgress)
         storage(S3ContainerScope.DEFAULT).upload(getProgressPath(bookProgress.name, bookProgress.author), json.toByteArray(), "application/json")
+        // T0-11：推进本地水位，避免冷启动每次全量重拉
+        book?.let {
+            it.syncTime = System.currentTimeMillis()
+            appDb.bookDao.update(it)
+        }
         onSuccess?.invoke()
     }
 
     suspend fun getBookProgress(book: Book): BookProgress? {
+        return (getBookProgressResult(book) as? ProgressSyncPolicy.Fetch.Ok)?.progress
+    }
+
+    /**
+     * T0-09：三态拉取（与 WebDAV 同构）—— Failed 时调用方不得用本地覆盖云端。
+     */
+    suspend fun getBookProgressResult(book: Book): ProgressSyncPolicy.Fetch {
+        if (!NetworkUtils.isAvailable()) {
+            return ProgressSyncPolicy.Fetch.Failed(IllegalStateException("网络不可用"))
+        }
         val path = getProgressPath(book.name, book.author)
-        kotlin.runCatching {
+        return try {
             val byteArray = storage(S3ContainerScope.DEFAULT).download(path)
             val json = String(byteArray)
-            if (json.isJson()) {
-                return GSON.fromJsonObject<BookProgress>(json).getOrNull()
+            val progress = if (json.isJson()) {
+                GSON.fromJsonObject<BookProgress>(json).getOrNull()
+            } else {
+                null
             }
-        }.onFailure {
+            if (progress != null) {
+                ProgressSyncPolicy.Fetch.Ok(progress)
+            } else {
+                ProgressSyncPolicy.Fetch.Failed(IllegalStateException("进度 JSON 解析失败"))
+            }
+        } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            io.legado.app.constant.AppLog.put("获取书籍进度失败\n${it.localizedMessage}", it)
+            io.legado.app.constant.AppLog.put("获取书籍进度失败\n${e.localizedMessage}", e)
+            ProgressSyncPolicy.classify(null, e)
         }
-        return null
     }
 
     suspend fun downloadAllBookProgress() {
@@ -387,8 +432,11 @@ object AppCloudStorage {
         val files = storage(S3ContainerScope.DEFAULT).listFiles(BOOK_PROGRESS_DIR)
         val map = files.associateBy { it.displayName }
         appDb.bookDao.all.forEach { book ->
-            val file = map[getProgressFileName(book.name, book.author)] ?: return@forEach
-            if (file.lastModify <= book.syncTime) return@forEach
+            // T0-10：列表 displayName 为解码名，上传键为编码名 ⇒ 双形态查找
+            val rawKey = getProgressFileName(book.name, book.author)
+            val file = map[rawKey] ?: map[ProgressSyncPolicy.decodeKey(rawKey)] ?: return@forEach
+            // T0-11：水位相等即已同步，避免冷启动全量重拉
+            if (!ProgressSyncPolicy.shouldPull(file.lastModify, book.syncTime)) return@forEach
             getBookProgress(book)?.let { progress ->
                 if (progress.durChapterIndex > book.durChapterIndex ||
                     (progress.durChapterIndex == book.durChapterIndex && progress.durChapterPos > book.durChapterPos)
@@ -463,7 +511,7 @@ object AppCloudStorage {
             scanBackupFiles()
         } else {
             storage(S3ContainerScope.MAIN_BACKUP).listFiles("")
-                .filter { it.displayName.startsWith("backup") }
+                .filter { BackupListPolicy.isRestorable(it.displayName) }
         }
     }
 
@@ -482,7 +530,7 @@ object AppCloudStorage {
         return S3ContainerManager.listContainers().filter { it.enabled }.flatMap { container ->
             runCatching {
                 s3Backend.listFiles(container.id, "")
-                    .filter { it.displayName.startsWith("backup") }
+                    .filter { BackupListPolicy.isRestorable(it.displayName) }
                     .map { file ->
                         S3BackupIndexItem(file.displayName, file.lastModify, file.size, container.id)
                     }

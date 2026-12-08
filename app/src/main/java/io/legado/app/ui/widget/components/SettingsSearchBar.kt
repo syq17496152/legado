@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.rememberThemeUiPalette
 
 /**
@@ -62,7 +63,9 @@ fun SettingsSearchBar(
      * 书源搜索页用它承载原 `SearchView.setOnQueryTextFocusChangeListener` 的语义
      * （聚焦时展示搜索历史、失焦且有结果时收起），避免该页再自建第二套输入框。
      */
-    onFocusChanged: ((Boolean) -> Unit)? = null
+    onFocusChanged: ((Boolean) -> Unit)? = null,
+    /** Delta v2.1：可选尾槽（如资源中心的「清除」按钮），默认 null 不改既有调用点。 */
+    trailing: (@Composable () -> Unit)? = null
 ) {
     // topbar-search-entry-align v3：palette 槽位取色（自定义 key → background_menu 兜底）+ alpha/描边对齐 View 侧 TopBarSearchStyle
     val context = LocalContext.current
@@ -77,9 +80,10 @@ fun SettingsSearchBar(
         onValueChange = onQueryChange,
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyMedium.copy(
-            color = MaterialTheme.colorScheme.onSurface
+            // U13：取色走主题 palette（原 M3 onSurface 不随自定义主题）
+            color = Color(context.primaryTextColor)
         ),
-        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        cursorBrush = SolidColor(Color(context.primaryTextColor)),
         keyboardOptions = if (onSearch != null) KeyboardOptions(imeAction = ImeAction.Search)
         else KeyboardOptions.Default,
         keyboardActions = if (onSearch != null) KeyboardActions(onSearch = { onSearch() })
@@ -94,7 +98,7 @@ fun SettingsSearchBar(
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = Color(context.secondaryTextColor),
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -103,10 +107,14 @@ fun SettingsSearchBar(
                         Text(
                             text = placeholder ?: stringResource(R.string.settings_search),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = Color(context.secondaryTextColor)
                         )
                     }
                     innerTextField()
+                }
+                if (trailing != null) {
+                    Spacer(Modifier.width(4.dp))
+                    trailing()
                 }
             }
         },

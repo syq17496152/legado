@@ -25,6 +25,10 @@ class BookSourceDebugWebSocket(private val handshake: NanoHTTPD.IHTTPSession) :
 
     private val notPrintState = arrayOf(10, 20, 30, 40)
 
+    /** T1-20：最后一次收到 pong 的时间戳，供半死连接看门狗判定。 */
+    @Volatile
+    private var lastPongAt = System.currentTimeMillis()
+
     override fun onOpen() {
         // 握手鉴权（一期 1.3.2 / REQ-1-109）：令牌由握手 query 参数 `token` 传入；
         // 缺失 / 非法一律关闭连接，不得进入调试流程（否则任何同网设备可远程驱动 App 调试）。
@@ -32,11 +36,19 @@ class BookSourceDebugWebSocket(private val handshake: NanoHTTPD.IHTTPSession) :
             close(NanoWSD.WebSocketFrame.CloseCode.ProtocolError, "unauthorized", false)
             return
         }
+        lastPongAt = System.currentTimeMillis()
         launch(IO) {
             kotlin.runCatching {
+                // T1-20：首帧心跳延后一个完整周期（修复前 onOpen 立即 ping，与握手/首条消息抢同一时间窗）
+                delay(WsHeartbeatPolicy.PING_INTERVAL_MS)
                 while (isOpen) {
                     ping("ping".toByteArray())
-                    delay(30000)
+                    if (!WsHeartbeatPolicy.isAlive(lastPongAt, System.currentTimeMillis())) {
+                        // 连续 2 个心跳周期没有 pong ⇒ 判定为半死连接，主动释放
+                        close(NanoWSD.WebSocketFrame.CloseCode.GoingAway, "心跳超时", false)
+                        break
+                    }
+                    delay(WsHeartbeatPolicy.PING_INTERVAL_MS)
                 }
             }
         }
@@ -48,7 +60,8 @@ class BookSourceDebugWebSocket(private val handshake: NanoHTTPD.IHTTPSession) :
         initiatedByRemote: Boolean
     ) {
         cancel()
-        Debug.cancelDebug(true)
+        // T1-20：只结束自己持有的调试会话，避免关闭一条连接把另一条连接的调试一起清掉
+        Debug.cancelDebugIfOwner(this)
     }
 
     override fun onMessage(message: NanoWSD.WebSocketFrame) {
@@ -71,7 +84,8 @@ class BookSourceDebugWebSocket(private val handshake: NanoHTTPD.IHTTPSession) :
                     }
                     appDb.bookSourceDao.getBookSource(tag)?.let {
                         Debug.callback = this@BookSourceDebugWebSocket
-                        Debug.startDebug(this, it, key)
+                        // owner 显式传本连接：会话归属判定依赖它，不能用 launch 的 CoroutineScope
+                        Debug.startDebug(this, it, key, owner = this@BookSourceDebugWebSocket)
                     }
                 } else {
                     send("数据必须为Json格式")
@@ -83,11 +97,15 @@ class BookSourceDebugWebSocket(private val handshake: NanoHTTPD.IHTTPSession) :
     }
 
     override fun onPong(pong: NanoWSD.WebSocketFrame) {
-
+        lastPongAt = System.currentTimeMillis()
     }
 
     override fun onException(exception: IOException) {
-        Debug.cancelDebug(true)
+        Debug.cancelDebugIfOwner(this)
+        // T1-20：异常后必须显式关闭连接（修复前只清状态不关连接，服务端会留下僵尸会话）
+        kotlin.runCatching {
+            close(NanoWSD.WebSocketFrame.CloseCode.InternalServerError, "连接异常", false)
+        }
     }
 
     override fun printLog(state: Int, msg: String) {
@@ -98,7 +116,7 @@ class BookSourceDebugWebSocket(private val handshake: NanoHTTPD.IHTTPSession) :
             runCatching {
                 send(msg)
                 if (state == -1 || state == 1000) {
-                    Debug.cancelDebug(true)
+                    Debug.cancelDebugIfOwner(this@BookSourceDebugWebSocket)
                     close(NanoWSD.WebSocketFrame.CloseCode.NormalClosure, "调试结束", false)
                 }
             }.onFailure {

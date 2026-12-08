@@ -1,6 +1,8 @@
 package io.legado.app.ui.book.read.page.delegate
 
 import android.view.MotionEvent
+import android.view.VelocityTracker
+import io.legado.app.help.reader.PageTurnGesturePolicy
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.entities.PageDirection
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
@@ -12,6 +14,9 @@ abstract class HorizontalPageDelegate(readView: ReadView) : PageDelegate(readVie
     protected var prevRecorder = CanvasRecorderFactory.create()
     protected var nextRecorder = CanvasRecorderFactory.create()
     private val slopSquare get() = readView.pageSlopSquare2
+
+    /** R-02：横向速度跟踪（松手时用于「快速轻扫即翻页」判定） */
+    private var velocityTracker: VelocityTracker? = null
 
     override fun setDirection(direction: PageDirection) {
         super.setDirection(direction)
@@ -47,16 +52,53 @@ abstract class HorizontalPageDelegate(readView: ReadView) : PageDelegate(readVie
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
                 abortAnim()
+                startVelocityTracking(event)
             }
 
             MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(event)
                 onScroll(event)
             }
 
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
+                applyReleaseDecision()
+                stopVelocityTracking()
                 onAnimStart(readView.defaultAnimationSpeed)
             }
         }
+    }
+
+    private fun startVelocityTracking(event: MotionEvent) {
+        velocityTracker?.recycle()
+        velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
+    }
+
+    private fun stopVelocityTracking() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+    }
+
+    /**
+     * R-02：松手判定（位移 + 速度）。
+     *
+     * 在既有「往回拉即回弹」口径之上叠加两项能力：
+     * 1. 快速轻扫（位移不足但同向速度够大）⇒ 接住并完成翻页；
+     * 2. 反向甩回 / 末段反向 ⇒ 回弹。
+     *
+     * 判定只在已经进入翻页拖动（`isMoved && 方向已定`）时生效，未拖动时保持原行为（单击等不受影响）。
+     */
+    private fun applyReleaseDecision() {
+        val tracker = velocityTracker ?: return
+        if (!isMoved || mDirection == PageDirection.NONE) return
+        tracker.computeCurrentVelocity(1000)
+        val progress = PageTurnGesturePolicy.progressOf(touchX, startX, viewWidth)
+        val decision = PageTurnGesturePolicy.decide(
+            progress = progress,
+            velocityX = tracker.xVelocity,
+            forward = mDirection == PageDirection.NEXT,
+            reversed = isCancel
+        )
+        isCancel = !decision.complete
     }
 
     private fun onScroll(event: MotionEvent) {
@@ -149,6 +191,8 @@ abstract class HorizontalPageDelegate(readView: ReadView) : PageDelegate(readVie
 
     override fun onDestroy() {
         super.onDestroy()
+        // R-02：释放速度跟踪器（避免 View 复用/退出阅读时泄漏）
+        stopVelocityTracking()
         prevRecorder.recycle()
         curRecorder.recycle()
         nextRecorder.recycle()

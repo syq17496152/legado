@@ -19,6 +19,7 @@ import com.shuyu.gsyvideoplayer.model.VideoOptionModel
 import com.shuyu.gsyvideoplayer.player.BasePlayerManager
 import io.legado.app.constant.AppLog
 import io.legado.app.help.exoplayer.ExoPlayerHelper
+import io.legado.app.help.exoplayer.MediaHeaderRegistry
 import io.legado.app.help.video.VideoTrace
 import io.legado.app.model.VideoPlay
 import tv.danmaku.ijk.media.player.IMediaPlayer
@@ -74,16 +75,19 @@ class ExoPlayerManager : BasePlayerManager() {
             mediaPlayer!!.cencUrl = VideoPlay.cencUrl
             mediaPlayer!!.setLooping(model.isLooping)
             mediaPlayer!!.setPreview(!model.getMapHeadData().isNullOrEmpty())
-            // R5 Header 修复：在 setDataSource 前注入 Header 到 okhttpDataFactory，
-            // 确保 Exo2MediaPlayer.prepareAsyncInternal 构建的 HTTP 请求带上 Header（解决 CDN 防盗链 404）
-            // E1 优化：同时设置 currentHeaders，通过 SPLIT_TAG per-request 注入（双保险，解决 setDefaultHeaders 全局覆盖问题）
+            // R5 Header 修复：在 setDataSource 前登记 Header（解决 CDN 防盗链 404）
+            // T1-19：改为按 URL 登记，由 ResolvingDataSource 按请求注入；
+            // 不再调用 setDefaultHeaders 改写共享工厂默认头（多播放器并发会互相覆盖）
             val baseHeaders = model.getMapHeadData().orEmpty()
             // HLS AES-128 清单的 key 请求需 Referer（无 Referer 时 URLError）：
             // 单 URL 模式下 headers 常为空，此处按清单 URL 同源兜底；已有 Referer 不覆盖。
             val effectiveHeaders = io.legado.app.help.exoplayer.M3u8UrlShape
                 .headersWithHlsReferer(baseHeaders, mediaPlayer!!.currentUrl ?: model.getUrl())
             if (effectiveHeaders.isNotEmpty()) {
-                ExoPlayerHelper.setDefaultHeaders(effectiveHeaders)
+                MediaHeaderRegistry.put(
+                    mediaPlayer!!.currentUrl ?: model.getUrl(),
+                    effectiveHeaders
+                )
                 mediaPlayer!!.currentHeaders = effectiveHeaders
             }
             if (model.isCache()) {
@@ -192,16 +196,21 @@ class ExoPlayerManager : BasePlayerManager() {
     }
 
     override fun setNeedMute(needMute: Boolean) {
+        // CT-03：静音状态写回，供下次起播恢复；解除静音回「上次档位」（从未调节 1.0）
+        VolumeMemory.onMuteChanged(needMute)
         if (mediaPlayer != null) {
             if (needMute) {
                 mediaPlayer!!.setVolume(0f, 0f)
             } else {
-                mediaPlayer!!.setVolume(1f, 1f)
+                val volume = VolumeMemory.restoreVolume()
+                mediaPlayer!!.setVolume(volume, volume)
             }
         }
     }
 
     override fun setVolume(left: Float, right: Float) {
+        // CT-03：拖动音量回调高频，交给合并器 400ms 落盘
+        VolumeMemory.onVolumeChanged(left)
         if (mediaPlayer != null) {
             mediaPlayer!!.setVolume(left, right)
         }
@@ -219,6 +228,8 @@ class ExoPlayerManager : BasePlayerManager() {
      */
     @SuppressLint("NewApi")
     override fun release() {
+        // CT-03：释放前补写窗口内未落盘的最终音量档位，避免退出页丢最后一次拖动
+        VolumeMemory.flush()
         // video-regression-fix-0906 日志增强：wrapper 级释放定点标记（追踪 release 与实例池生命周期的时序竞态）
         if (mediaPlayer != null) {
             AppLog.put(

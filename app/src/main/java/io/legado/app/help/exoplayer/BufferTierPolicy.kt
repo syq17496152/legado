@@ -46,14 +46,10 @@ object BufferTierPolicy {
             capacity
         }
 
-        // 卡顿信号：只有发生 rebuffer 才主动降档，且取「容量档」与「需求档」中更差者
-        if (rebufferCount >= REBUFFER_TRIGGER) {
-            if (msSinceLastSwitch < DOWNGRADE_INTERVAL_MS) return NONE
-            val target = worseOf(currentForceTier ?: capacity, capacityByDemand)
-            if (currentForceTier == target) return NONE
-            return Decision(target, "rebuffer")
-        }
-
+        // 回归修复（2026-12-07 R6）：取消「rebuffer 触发降档」。
+        // 原实现近 30s 卡顿≥2 即降档，降档后 LoadControl maxBuffer 变浅
+        //（GOOD 120s→MEDIUM 90s→WEAK 30s）⇒ 缓冲越降越浅、越浅越卡（负反馈）。
+        // 现仅保留下方「需求带宽 > 链路容量」的降档（真正弱网才降）。
         // 无卡顿时：需求不满足也降一档（高倍速/高码率场景，不等卡了才降）
         if (capacityByDemand != capacity) {
             if (msSinceLastSwitch < DOWNGRADE_INTERVAL_MS) return NONE

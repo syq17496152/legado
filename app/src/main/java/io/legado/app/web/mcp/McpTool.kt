@@ -58,6 +58,13 @@ data class McpTool(
     val readOnlyHint: Boolean = level == TokenManager.Level.READONLY,
     /** 危险操作（触发端侧确认闸门，§1.5）。 */
     val dangerous: Boolean = false,
+    /**
+     * 按入参分级的确认条件（可选）：返回 `true` ⇒ **本次调用**必须端侧确认。
+     *
+     * 用于规格里「批量超过 N 条才需确认」的契约（如 `file_delete` 批量 > 3），
+     * 避免小批量操作也被静态 [dangerous] 一刀切拦下。与 [dangerous] 任一成立即确认。
+     */
+    val confirmWhen: ((McpArgs) -> Boolean)? = null,
     /** 入参 JSON Schema（由 [McpJsonSchema] 生成，REQ-2-204）。 */
     val inputSchema: JsonObject = McpJsonSchema.empty(),
     /** 按工具覆盖超时（毫秒）；`null` 用全局默认（AD-11）。 */

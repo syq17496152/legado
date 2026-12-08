@@ -57,6 +57,13 @@ class BookSourceViewModel(application: Application) : BaseViewModel(application)
         }
     }
 
+    /** 显式移入回收站（最终仍从原表删除，故原列表/搜索立即不可见）。 */
+    fun moveToRecycleBin(sources: List<BookSourcePart>) {
+        execute {
+            SourceHelp.moveBookSourcePartsToRecycleBin(sources)
+        }
+    }
+
     fun update(vararg bookSource: BookSource) {
         execute { appDb.bookSourceDao.update(*bookSource) }
     }

@@ -149,6 +149,12 @@ object AiChatService {
                 systemPrompt = systemPrompt
             )
         }
+        // W4-5.7（R-NS-06）：工具调用同样受预算约束；此处拿不到 bookKey ⇒ 只记日级（书级由 chatStream 记账）
+        AiBudgetGate.checkBeforeRequest(reserveTokens + preparedContext.inputTokens)
+        val budgetUsage: (AiUsageStats) -> Unit = { stats ->
+            AiBudgetGate.record(stats)
+            onUsage(stats)
+        }
         val endpoints = buildList {
             add(resolveCompletionEndpoint(modelConfigOverride, promptCacheKeyOverride))
             val primaryId = first().modelConfig?.id.orEmpty()
@@ -181,7 +187,7 @@ object AiChatService {
                     firstResponseTimeoutMillis = firstResponseTimeoutMillis,
                     onPartial = {},
                     onThinking = {},
-                    onUsage = onUsage
+                    onUsage = budgetUsage
                 )
                 val toolCall = assistantTurn.toolCalls.firstOrNull { it.name == tool.name }
                 return AiSingleToolCallResult(
@@ -482,9 +488,17 @@ object AiChatService {
             )
         }
 
+        // W4-5.7（R-NS-06）预算闸门：超限且今日未同意 ⇒ 停止本次请求并提示（默认不限 ⇒ 零行为变化）
+        AiBudgetGate.checkBeforeRequest(
+            inputTokens = totalTokensWithDynamicContext,
+            bookKey = memoryContext?.bookKey.orEmpty()
+        )
+
         var totalUsage = AiUsageStats()
         val tracedUsage: (AiUsageStats) -> Unit = { stats ->
             totalUsage += stats
+            // W4-5.7：按实际 token 记账（日级 + 当前书级）
+            AiBudgetGate.record(stats, memoryContext?.bookKey.orEmpty())
             AiAgentStateStore.trace(
                 run = agentRun,
                 eventType = AiAgentTrace.EVENT_MODEL_RESPONSE,

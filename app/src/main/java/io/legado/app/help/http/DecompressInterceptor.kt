@@ -33,11 +33,15 @@ object DecompressInterceptor : Interceptor {
         }
 
         val encoding = response.header("Content-Encoding")?.lowercase()
+        // 先 peek 再构造解压器：构造过程会读走响应头字节，失败后若直接返回原 body，
+        // 一次性流（生产链路）已被消费 ⇒ 上层拿到缺字节的"正常"响应（静默数据损坏）。
+        // peek 不影响原 source 的读取位置，回退分支可安全返回完整 body。
+        val peeked = body.source().peek()
         val source = try {
             when (encoding) {
-                "gzip" -> GZIPInputStream(body.byteStream()).source().buffer()
-                "deflate" -> InflaterInputStream(body.byteStream(), Inflater(true)).source().buffer()
-                "br" -> BrotliInputStream(body.byteStream()).source().buffer()
+                "gzip" -> GZIPInputStream(peeked.inputStream()).source().buffer()
+                "deflate" -> InflaterInputStream(peeked.inputStream(), Inflater(true)).source().buffer()
+                "br" -> BrotliInputStream(peeked.inputStream()).source().buffer()
                 else -> return response
             }
         } catch (e: Exception) {

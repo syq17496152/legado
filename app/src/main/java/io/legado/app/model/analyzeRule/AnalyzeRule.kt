@@ -72,7 +72,6 @@ class AnalyzeRule(
     private var baseUrl: String? = null
     private var redirectUrl: URL? = null
     private var isJSON: Boolean = false
-    private var isRegex: Boolean = false
 
     private var analyzeByXPath: AnalyzeByXPath? = null
     private var analyzeByJSoup: AnalyzeByJSoup? = null
@@ -84,9 +83,14 @@ class AnalyzeRule(
     private var topScopeRef: WeakReference<Scriptable>? = null
     private var evalJSCallCount = 0
 
+    /** W1-2.7：`{{}}` 模板嵌套护栏（实例级 ⇒ 并发解析互不影响） */
+    private val recursionGuard = RuleRecursionGuard()
+
+    /** W1-2.7：本次解析首个 JS 调用的起始毫秒；0 = 尚未开始 */
+    private var jsWallStartMs = 0L
+
     private var coroutineContext: CoroutineContext = EmptyCoroutineContext
 
-    private var loggedNonStandardJSON = false
     private var ruleName: String? = null
     fun setRuleName(name: String) {
         if (name.isNotBlank()) {
@@ -485,31 +489,72 @@ class AnalyzeRule(
     }
 
     /**
-     * 分离put规则
+     * 分离 put 规则。
+     *
+     * 用**平衡括号扫描**而非正则 `\{[^}]+?\}`：后者遇到嵌套对象 `@put:{"a":{"b":"1"}}`
+     * 只截到首个 `}`，先删原文再解析失败 ⇒ put 变量丢失，残留的 `}` 还会让 jsoup 选择器抛异常。
+     * 现按完整 JSON 块整段消费：解析成功则收集，失败也只移除完整块（不留残片）。
      */
     private fun splitPutRule(ruleStr: String, putMap: HashMap<String, String>): String {
-        var vRuleStr = ruleStr
-        val putMatcher = putPattern.matcher(vRuleStr)
-        while (putMatcher.find()) {
-            vRuleStr = vRuleStr.replace(putMatcher.group(), "")
-            val putJsonStr = putMatcher.group(1)
-            val putJson = GSONStrict.fromJsonObject<Map<String, String>>(putJsonStr)
-                .getOrNull()
+        if (!ruleStr.contains("@put:", ignoreCase = true)) return ruleStr
+        val out = StringBuilder()
+        var cursor = 0
+        var logged = false
+        while (cursor < ruleStr.length) {
+            val start = ruleStr.indexOf("@put:", cursor, ignoreCase = true)
+            if (start < 0) {
+                out.append(ruleStr, cursor, ruleStr.length)
+                break
+            }
+            val braceStart = ruleStr.indexOf('{', start + 5)
+            if (braceStart < 0) {
+                out.append(ruleStr, cursor, ruleStr.length)
+                break
+            }
+            val braceEnd = findBalancedJsonEnd(ruleStr, braceStart)
+            if (braceEnd < 0) {
+                // 括号不平衡（规则被截断）：保留剩余原文，避免吞掉后续选择器
+                out.append(ruleStr, cursor, ruleStr.length)
+                break
+            }
+            out.append(ruleStr, cursor, start)
+            val putJsonStr = ruleStr.substring(braceStart, braceEnd + 1)
+            val putJson = GSONStrict.fromJsonObject<Map<String, String>>(putJsonStr).getOrNull()
+                ?: GSON.fromJsonObject<Map<String, String>>(putJsonStr).getOrNull()
             if (putJson != null) {
                 putMap.putAll(putJson)
-                continue
+            } else if (!logged) {
+                Debug.log("≡@put 规则 JSON 格式不规范，请改为规范格式")
+                logged = true
             }
-            GSON.fromJsonObject<Map<String, String>>(putJsonStr)
-                .getOrNull()
-                ?.let {
-                    if (!loggedNonStandardJSON) {
-                        Debug.log("≡@put 规则 JSON 格式不规范，请改为规范格式")
-                        loggedNonStandardJSON = true
-                    }
-                    putMap.putAll(it)
-                }
+            cursor = braceEnd + 1
         }
-        return vRuleStr
+        return out.toString()
+    }
+
+    /** 从 [openIndex] 的 `{` 开始找配对的 `}`（跳过字符串内的括号与转义）；找不到返回 -1。 */
+    private fun findBalancedJsonEnd(text: String, openIndex: Int): Int {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in openIndex until text.length) {
+            val c = text[i]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> inString = false
+                }
+            } else when (c) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+        }
+        return -1
     }
 
     /**
@@ -565,12 +610,12 @@ class AnalyzeRule(
         var mMode: Mode = Mode.Default
         var start = 0
         //仅首字符为:时为AllInOne，其实:与伪类选择器冲突，建议改成?更合理
+        // 必须用**本次调用的局部**模式：isRegex 曾是实例字段且从不复位，任何一次 `:` 规则
+        // （如详情页 init）都会让同一 AnalyzeRule 后续所有 getString/getStringList 走 Regex 模式，
+        // 而这两个方法的 when 无 Regex 分支 ⇒ 直接返回规则原文（书名/作者被写成 "class.x@text"）。
         if (allInOne && ruleStr.startsWith(":")) {
             mMode = Mode.Regex
-            isRegex = true
             start = 1
-        } else if (isRegex) {
-            mMode = Mode.Regex
         }
         var tmp: String
         val jsMatcher = JS_PATTERN.matcher(ruleStr)
@@ -757,7 +802,12 @@ class AnalyzeRule(
          * @param hostContent 调用方的解析内容（原页面 / 当前列表项）；内联子规则 `{{...}}` 以它求值。
          *                    缺省回落到 [result] 仅为兼容旧调用点/测试构造，主链路一律显式传入。
          */
-        internal fun makeUpRule(result: Any?, hostContent: Any? = null): ResolvedSourceRule {
+        internal fun makeUpRule(result: Any?, hostContent: Any? = null): ResolvedSourceRule =
+            // W1-2.7：`{{}}` 子规则会回调本实例的 getString → 自引用模板会无限递归；
+            // 此处按层计数，超限抛 RuleRecursionException（带 ruleName/规则片段）而非 StackOverflowError
+            recursionGuard.enter(ruleName ?: rule) { resolveRule(result, hostContent) }
+
+        private fun resolveRule(result: Any?, hostContent: Any? = null): ResolvedSourceRule {
             val infoVal = StringBuilder()
             var resolvedRule = rule
             if (ruleParam.isNotEmpty()) {
@@ -876,6 +926,8 @@ class AnalyzeRule(
      * 执行JS
      */
     fun evalJS(jsStr: String, result: Any? = null): Any? {
+        // W1-2.7：单次解析的 JS 墙钟预算（只拒绝新调用；Rhino 不可中断，不承诺强杀已执行脚本）
+        ensureJsBudget()
         // P0-S4 书源类策略包裹（D5 观察放行/D11 实拦）+ P0-S2 cache 按源命名空间
         return source.withBookSourceClassPolicy {
             val bindings = buildScriptBindings { bindings ->
@@ -907,6 +959,26 @@ class AnalyzeRule(
             }
             val script = compileScriptCache(jsStr)
             script?.eval(scope, coroutineContext)
+        }
+    }
+
+    /**
+     * W1-2.7：单次解析的 JS 墙钟预算检查。
+     *
+     * 首次调用记录起点；超过 [JsWallClockPolicy.BUDGET_MS] 后**拒绝新调用**（抛
+     * [NoStackTraceException]）。不打断正在执行的脚本 —— Rhino 无安全中断点。
+     */
+    private fun ensureJsBudget() {
+        val now = System.currentTimeMillis()
+        if (jsWallStartMs == 0L) {
+            jsWallStartMs = now
+            return
+        }
+        if (JsWallClockPolicy.isExhausted(jsWallStartMs, now)) {
+            throw NoStackTraceException(
+                "JS 执行超时（单次解析上限 ${JsWallClockPolicy.BUDGET_MS / 1000}s），已拒绝后续脚本调用" +
+                    (ruleName?.let { "：$it" } ?: "")
+            )
         }
     }
 
@@ -993,7 +1065,6 @@ class AnalyzeRule(
     }
 
     companion object {
-        private val putPattern = Pattern.compile("@put:(\\{[^}]+?\\})", Pattern.CASE_INSENSITIVE)
         private val evalPattern =
             Pattern.compile("@get:\\{[^}]+?\\}|\\{\\{[\\w\\W]*?\\}\\}", Pattern.CASE_INSENSITIVE)
         private val regexPattern = Pattern.compile("\\$\\d{1,2}")

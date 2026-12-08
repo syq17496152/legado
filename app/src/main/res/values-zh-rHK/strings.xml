@@ -16,7 +16,6 @@
     <string name="tip_cannot_jump_setting_page">無法轉跳至設定介面</string>
 
     <string name="dynamic_click_retry">點擊重試</string>
-    <string name="dynamic_loading">正在加載</string>
     <string name="draw">提醒</string>
     <string name="edit">編輯</string>
     <string name="delete">刪除</string>
@@ -960,4 +959,39 @@
     <string name="auto_check_new_backup_t">自动检查新备份</string>
     <string name="auto_check_new_backup_s">打开软件时检查是否有新备份，有新备份时提示是否更新</string>
     <string name="sys_image_picker">系统图片选择器</string>
+    <!-- 影片超分（實驗） -->
+    <string name="video_sr_title">影片超分（實驗）</string>
+    <string name="video_sr_note">增強低解像度 SDR 影片；HDR/DRM 自動略過。</string>
+    <string name="video_sr_enable">開啟超分</string>
+    <string name="video_sr_mode">優先模式</string>
+    <string name="video_sr_mode_quality">畫質優先（≥24fps）</string>
+    <string name="video_sr_mode_smooth">流暢優先（≥30fps）</string>
+    <string name="video_sr_target">目標解像度</string>
+    <string name="video_sr_target_auto">自動</string>
+    <string name="video_sr_status_on">Anime4K · 目標 %1$d×%2$d</string>
+    <string name="video_sr_reason_hdr">不支援 HDR 影片</string>
+    <string name="video_sr_reason_dolby_vision">不支援杜比視界</string>
+    <string name="video_sr_reason_ten_bit">不支援 10bit 影片</string>
+    <string name="video_sr_reason_drm">已略過 DRM 保護影片</string>
+    <string name="video_sr_reason_live">已略過直播影片</string>
+    <string name="video_sr_reason_gles">GPU 不支援 GLES 3.0</string>
+    <string name="video_sr_reason_render_type">目前渲染表面不支援</string>
+    <string name="video_sr_reason_size">影片尺寸無效</string>
+    <string name="video_sr_reason_inject_failed">開啟失敗，已回復原畫</string>
+    <string name="video_sr_reason_thermal">裝置過熱，已暫停</string>
+    <string name="video_sr_reason_low_memory">記憶體不足，已暫停</string>
+    <string name="video_sr_reason_decode_failed">解碼失敗，已暫停</string>
+    <string name="video_sr_new">新</string>
+    <string name="video_sr_engine">引擎</string>
+    <string name="video_sr_engine_auto">自動</string>
+    <string name="video_sr_engine_anime4k">Anime4K</string>
+    <string name="video_sr_engine_ncnn">NCNN（P2）</string>
+    <string name="video_sr_engine_ncnn_unavailable">NCNN 暫不可用</string>
+    <string name="video_sr_reset">回復預設</string>
+    <string name="video_sr_risk_title">開啟超分？</string>
+    <string name="video_sr_risk_body">本裝置可能出現掉格或發熱，可隨時關閉。</string>
+    <string name="video_sr_risk_continue">繼續</string>
+    <string name="video_sr_risk_cancel">取消</string>
+    <string name="video_sr_restored_original">已回復原畫</string>
+    <string name="video_sr_reason_suspended">已暫停（畫面不可見）</string>
 </resources>

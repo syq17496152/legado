@@ -9,17 +9,19 @@ object AnalyzeByRegex {
 
     private val patternCache = LruCache<String, Pattern>(64)
 
-    private fun getPattern(regex: String): Pattern {
+    private fun getPattern(regex: String): Pattern? {
         return patternCache[regex] ?: run {
-            val pattern = Pattern.compile(regex)
-            patternCache.put(regex, pattern)
-            pattern
+            // 畸形正则（如 `([a-`）不能把整个详情/正文解析打断：按「无匹配」处理
+            kotlin.runCatching { Pattern.compile(regex) }
+                .getOrNull()
+                ?.also { patternCache.put(regex, it) }
         }
     }
 
     fun getElement(res: String, regs: Array<String>, index: Int = 0): List<String>? {
+        if (index !in regs.indices) return null
         var vIndex = index
-        val resM = getPattern(regs[vIndex]).matcher(res)
+        val resM = getPattern(regs[vIndex])?.matcher(res) ?: return null
         if (!resM.find()) {
             return null
         }
@@ -44,8 +46,9 @@ object AnalyzeByRegex {
     }
 
     fun getElements(res: String, regs: Array<String>, index: Int = 0): List<List<String>> {
+        if (index !in regs.indices) return arrayListOf()
         var vIndex = index
-        val resM = getPattern(regs[vIndex]).matcher(res)
+        val resM = getPattern(regs[vIndex])?.matcher(res) ?: return arrayListOf()
         if (!resM.find()) {
             return arrayListOf()
         }

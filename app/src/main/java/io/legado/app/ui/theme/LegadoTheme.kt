@@ -3,6 +3,8 @@ package io.legado.app.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -10,6 +12,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.eink.EinkVisual
+import io.legado.app.help.eink.EinkVisualPolicy
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.rememberThemeFontFamilies
 import io.legado.app.lib.theme.withThemeFontFamilies
@@ -72,11 +76,24 @@ val Typography.subtitleLargeX: TextStyle get() = TextStyle(fontSize = 19.sp)
 val Typography.headlineSmallX: TextStyle get() = TextStyle(fontSize = 21.sp)
 val Typography.titleLargeX: TextStyle get() = TextStyle(fontSize = 22.sp)
 
+/**
+ * CT-F-03 / 8F.3.2：墨水屏视觉降级参数的下发通道。
+ *
+ * 默认值 = 常态（与改前一致），因此**未接入**的宿主零行为变化。
+ * 接入方式：`LocalEinkVisual.current.animationsEnabled / elevation` 控制骨架屏呼吸动画、
+ * 卡片阴影等视觉效果（只管视觉，不调 EPD 全刷——那是 CT-12 `EinkRefreshController` 的职责）。
+ */
+val LocalEinkVisual = compositionLocalOf { EinkVisualPolicy.of(false) }
+
 @Composable
 fun LegadoTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    // 墨水屏视觉策略：随系统 e-ink 开关变化重建（8F.3.2）
+    val einkVisual: EinkVisual = remember(AppConfig.isEInkMode) {
+        EinkVisualPolicy.of(AppConfig.isEInkMode)
+    }
 
     // 主题全局同步信号：ThemeSync.bump() 后所有已组合页面立即重组刷新（无需 Activity 重建）
     val themeVersion = ThemeSync.version
@@ -108,14 +125,16 @@ fun LegadoTheme(
     // 主题字体族（界面/标题）：随主题签名重建，与 View 体系 uiTypeface()/titleTypeface() 同源
     val (bodyFamily, titleFamily) = rememberThemeFontFamilies()
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        // 主题字体族单源（NEW-71）：界面字体→正文/标签族、标题字体→display/headline/titleLarge 族。
-        // 与 View 体系同源（AppConfig.uiFontPath/titleFontPath + systemTypefaces）；原字体层只在
-        // `LegadoComposeTheme` 内下发，导致「只包 LegadoTheme」的宿主（含 setLegadoContent 全页路径）
-        // 文本回落系统默认字体，与 View 页字体口径不一致。
-        typography = LegadoTypography.withThemeFontFamilies(bodyFamily, titleFamily)
-    ) {
-        content()
+    CompositionLocalProvider(LocalEinkVisual provides einkVisual) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            // 主题字体族单源（NEW-71）：界面字体→正文/标签族、标题字体→display/headline/titleLarge 族。
+            // 与 View 体系同源（AppConfig.uiFontPath/titleFontPath + systemTypefaces）；原字体层只在
+            // `LegadoComposeTheme` 内下发，导致「只包 LegadoTheme」的宿主（含 setLegadoContent 全页路径）
+            // 文本回落系统默认字体，与 View 页字体口径不一致。
+            typography = LegadoTypography.withThemeFontFamilies(bodyFamily, titleFamily)
+        ) {
+            content()
+        }
     }
 }

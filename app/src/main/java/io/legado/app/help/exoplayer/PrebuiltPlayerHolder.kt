@@ -23,10 +23,20 @@ object PrebuiltPlayerHolder {
     /** 起播成功后预热一个空闲实例（幂等） */
     @Synchronized
     fun warmUp(looper: Looper = Looper.getMainLooper()) {
-        if (spare != null) return
-        val player = kotlin.runCatching { PlayerInstancePool.buildPlayer(looper) }.getOrNull() ?: return
+        if (spare != null) {
+            AppLog.put("CT_POOL ev=warm_skip reason=spare_exists")
+            return
+        }
+        val player = kotlin.runCatching { PlayerInstancePool.buildPlayer(looper) }.getOrNull()
+        if (player == null) {
+            AppLog.put("CT_POOL ev=warm_skip reason=build_failed")
+            return
+        }
         spare = player
         spareLooper = looper
+        AppLog.put(
+            "CT_POOL ev=warm_ok ${PlayerInstanceTracker.tagOf(player)} thread=${Thread.currentThread().name}"
+        )
         AppLog.put(
             "PrebuiltPlayer: warmUp, playerId=${System.identityHashCode(player)}, thread=${Thread.currentThread().name}"
         )
@@ -35,10 +45,16 @@ object PrebuiltPlayerHolder {
     /** 取用预建实例；Looper 不一致或未预热返回 null（调用方回退直建） */
     @Synchronized
     fun take(looper: Looper): ExoPlayer? {
-        if (!canTake(sparePresent = spare != null, looperMatches = spareLooper == looper)) return null
+        if (!canTake(sparePresent = spare != null, looperMatches = spareLooper == looper)) {
+            AppLog.put(
+                "CT_POOL ev=take_miss spare=${spare != null} looperMatch=${spareLooper == looper}"
+            )
+            return null
+        }
         val player = spare ?: return null
         spare = null
         spareLooper = null
+        AppLog.put("CT_POOL ev=take_hit ${PlayerInstanceTracker.tagOf(player)}")
         return player
     }
 
@@ -49,6 +65,7 @@ object PrebuiltPlayerHolder {
         spare = null
         spareLooper = null
         PlayerInstancePool.releaseUnused(player)
+        AppLog.put("CT_POOL ev=clear spare=true")
         AppLog.put(
             "PrebuiltPlayer: cleared, playerId=${System.identityHashCode(player)}"
         )

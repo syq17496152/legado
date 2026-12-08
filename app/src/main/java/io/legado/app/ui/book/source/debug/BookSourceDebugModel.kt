@@ -107,6 +107,9 @@ internal fun buildDebugExamples(
             "详情（占位）" to BookDebugTarget.INFO,
             "目录（占位）" to BookDebugTarget.TOC,
             "正文（占位）" to BookDebugTarget.CONTENT,
+            // WS-H：登录/视频档无需输入示例也应有占位，保证「五档+两档」均有可用入口
+            "登录（占位）" to BookDebugTarget.LOGIN,
+            "视频（占位）" to BookDebugTarget.VIDEO,
         ).forEach { (label, target) ->
             if (list.none { it.target == target }) {
                 list.add(DebugExample(label, target, base))

@@ -180,12 +180,18 @@ object LibraryCloudSync {
             exactCurrentPath
         }
         val targetBookKey = if (targetPath == sharedCurrentPath) sharedBookKey else exactBookKey
-        if (!reserveDailyUpload(config)) return
-        backend.upload(
-            targetPath,
-            LibraryCloudCrypto.encodeJson(payload.copy(bookKey = targetBookKey), config.password, gzip = true),
-            "application/json"
+        // 先完成加密再扣配额：加密失败属于本地错误，不应消耗当日上传额度
+        val uploadBytes = LibraryCloudCrypto.encodeJson(
+            payload.copy(bookKey = targetBookKey), config.password, gzip = true
         )
+        if (!reserveDailyUpload(config)) return
+        try {
+            backend.upload(targetPath, uploadBytes, "application/json")
+        } catch (e: Throwable) {
+            // 回归修复：上传失败必须回滚已预留额度，否则失败次数会白吃当日配额
+            releaseDailyUpload(config)
+            throw e
+        }
         sessions.remove(sessionKey(config, book))
     }
 
@@ -194,20 +200,19 @@ object LibraryCloudSync {
         if (limit <= 0) return true
         return dailyUploadLock.withLock {
             val today = LocalDate.now().toString()
-            val state = readDailyUploadState()
-            val counts = if (state.day == today) {
-                state.counts.toMutableMap()
-            } else {
-                mutableMapOf()
-            }
-            val current = counts[config.id] ?: 0
-            if (current >= limit) {
-                false
-            } else {
-                counts[config.id] = current + 1
-                appCtx.putPrefString(PREF_DAILY_UPLOAD_STATE, GSON.toJson(LibraryDailyUploadState(today, counts)))
-                true
-            }
+            val next = LibraryDailyUploadQuota.reserve(readDailyUploadState(), today, config.id, limit)
+                ?: return@withLock false
+            appCtx.putPrefString(PREF_DAILY_UPLOAD_STATE, GSON.toJson(next))
+            true
+        }
+    }
+
+    private suspend fun releaseDailyUpload(config: LibraryContainerConfig) {
+        if (config.dailyUploadLimit <= 0) return
+        dailyUploadLock.withLock {
+            val today = LocalDate.now().toString()
+            val next = LibraryDailyUploadQuota.release(readDailyUploadState(), today, config.id)
+            appCtx.putPrefString(PREF_DAILY_UPLOAD_STATE, GSON.toJson(next))
         }
     }
 
@@ -252,8 +257,3 @@ object LibraryCloudSync {
         CONFLICT
     }
 }
-
-private data class LibraryDailyUploadState(
-    val day: String = "",
-    val counts: Map<String, Int> = emptyMap()
-)

@@ -102,6 +102,9 @@ object StringUtils {
      */
     @SuppressLint("DefaultLocale")
     fun toFirstCapital(str: String): String {
+        // 2026-12-01：空串直接返回（原 substring(0,1) 会抛 StringIndexOutOfBounds，
+        // 标题为空/清洗后为空的书目会因此在格式化阶段崩）
+        if (str.isEmpty()) return str
         return str.substring(0, 1).uppercase(Locale.getDefault()) + str.substring(1)
     }
 
@@ -253,7 +256,9 @@ object StringUtils {
         if (wc == null) return ""
         var wordsS = ""
         if (isNumeric(wc)) {
-            val words: Int = wc.toInt()
+            // 超长数字串（≥10 位）会溢出 Int：旧实现 `wc.toInt()` 直接抛 NumberFormatException，
+            // 详情页字数展示链路（BookList 仅局部 try/catch）可能整段失败；溢出时原样返回更安全
+            val words: Int = wc.toIntOrNull() ?: return wc
             if (words > 0) {
                 if (words > 10000) {
                     val df = wordCountFormatter
@@ -270,20 +275,22 @@ object StringUtils {
 
     /**
      * 移除字符串首尾空字符的高效方法(利用ASCII值判断,包括全角空格)
+     *
+     * 2026-12-01 边界修复：原实现用 `start < end` 作循环条件，**全空白串**（如 "   "）
+     * 会残留最后一个空白字符 ⇒ 规则判空失效（"空白"被当成有值）。改为 `<=` 并在
+     * 交叉后返回空串；与 `String.trim` 语义对齐。
      */
     fun trim(s: String): String {
         if (isEmpty(s)) return ""
         var start = 0
-        val len = s.length
-        var end = len - 1
-        while (start < end && (s[start].code <= 0x20 || s[start] == '　')) {
+        var end = s.length - 1
+        while (start <= end && (s[start].code <= 0x20 || s[start] == '　')) {
             ++start
         }
-        while (start < end && (s[end].code <= 0x20 || s[end] == '　')) {
+        while (end >= start && (s[end].code <= 0x20 || s[end] == '　')) {
             --end
         }
-        ++end
-        return if (start > 0 || end < len) s.substring(start, end) else s
+        return if (start > end) "" else s.substring(start, end + 1)
     }
 
     /**

@@ -14,8 +14,15 @@ object DebugFastMode {
     /** 当前源是否处于进行中的调试会话。 */
     fun enabled(sourceUrl: String?): Boolean = Debug.isDebugSessionFor(sourceUrl)
 
-    /** 解析并发：调试时固定 1，否则沿用调用方配置。 */
-    fun parseConcurrency(configured: Int, fast: Boolean): Int = if (fast) 1 else configured
+    /**
+     * 解析并发：调试时固定 1，否则沿用调用方配置，但**恒 ≥ 1**。
+     *
+     * 缺陷背景：调用方直接用返回值构造 `Semaphore(n)`（订阅列表项并行解析）或
+     * `mapAsync(n)`（章节批量请求）。配置被写成 0（老版本偏好、备份导入或异常回滚）时，
+     * `Semaphore(0)` 永不发放许可 ⇒ 列表解析永久挂起（无超时、无报错）；`mapAsync(0)` 直接抛错。
+     */
+    fun parseConcurrency(configured: Int, fast: Boolean): Int =
+        if (fast) 1 else configured.coerceAtLeast(1)
 
     /** 条目上限：调试时只取首条（0 条仍为 0），否则不限。 */
     fun itemLimit(count: Int, fast: Boolean): Int = if (fast) minOf(1, count) else count

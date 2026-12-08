@@ -9,7 +9,6 @@ import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.exception.NoStackTraceException
@@ -19,11 +18,18 @@ import io.legado.app.help.http.decompressed
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.plainImportClient
+import io.legado.app.help.log.DiagEvent
 import io.legado.app.help.source.BookSourceIncrementalParser
+import io.legado.app.help.source.BookSourceImportDecision
+import io.legado.app.help.source.BookSourceImportDecisionPolicy
 import io.legado.app.help.source.BookSourceScriptImport
+import io.legado.app.help.source.JsImportConfirmPolicy
+import io.legado.app.help.source.JsImportConfirmRequest
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.help.source.SourceTrustStore
 import io.legado.app.help.source.isEmptyConfiguration
 import io.legado.app.model.ImportCheck
+import io.legado.app.model.ImportDiag
 import io.legado.app.model.jsSource.JsSourceConfig
 import io.legado.app.model.QualityCheckSession
 import io.legado.app.model.RuleUpdate
@@ -31,6 +37,7 @@ import io.legado.app.model.SourceQualityChecker
 import io.legado.app.model.SourceQualityReport
 import io.legado.app.model.SourceQualityScorer
 import io.legado.app.model.SourceQualitySession
+import io.legado.app.service.kernel.BookSourceKernel
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.inputStream
@@ -46,10 +53,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.PushbackInputStream
 
 /** 单文件 JS 书源导入期执行脚本配置的上限（与 NG 一致 30s） */
 private const val JS_IMPORT_TIMEOUT = 30_000L
+
+/** 用户取消执行来料脚本（内部哨兵：静默终止导入，不弹错误、不写错误日志） */
+private class JsImportCancelledException : NoStackTraceException("js import cancelled by user")
 
 /**
  * 导入校验：被过滤源（复核窗口展示项）
@@ -87,6 +98,9 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     val newSourceStatus = arrayListOf<Boolean>()
     val updateSourceStatus = arrayListOf<Boolean>()
 
+    /** B-8：本地版本更新（默认不勾选、UI 标「本地较新」，与 selectStatus 平行） */
+    val localNewerStatus = arrayListOf<Boolean>()
+
     /** 导入校验（import-source-quality-filter）：L1 静态报告，与 allSources 平行；关闭时为 null 占位 */
     val l1Reports = arrayListOf<SourceQualityReport?>()
 
@@ -100,6 +114,44 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
      * 仅以数量回执给弹框标题，避免用户以为「导入的源少了」。
      */
     val emptyConfigCount = MutableLiveData(0)
+
+    /**
+     * 单文件 JS 书源「执行脚本前确认」请求（T0-08 残留补齐）。
+     *
+     * 非空时 UI 必须弹出确认框；用户拒绝后由 [jsCancelledLiveData] 通知弹框自行关闭。
+     */
+    val jsConfirmLiveData = MutableLiveData<JsImportConfirmRequest?>()
+
+    /** 用户拒绝执行脚本：UI 收到后静默关闭导入弹框（不是错误态） */
+    val jsCancelledLiveData = MutableLiveData<Boolean>()
+
+    /** 本次导入内已确认的脚本（同一脚本重复出现不再反复弹窗；仅内存态） */
+    private val confirmedScripts = java.util.concurrent.CopyOnWriteArraySet<String>()
+
+    /**
+     * 等待用户确认后返回是否放行执行脚本。
+     *
+     * - 已确认过的脚本直接放行；
+     * - 超时/无应答/拒绝 ⇒ false（绝不默认执行来料脚本）。
+     */
+    private suspend fun awaitJsConfirm(script: String): Boolean {
+        if (!JsImportConfirmPolicy.needsConfirm(script)) return true
+        if (confirmedScripts.contains(script)) return true
+        val request = JsImportConfirmRequest(script.length)
+        jsConfirmLiveData.postValue(request)
+        val answer = withTimeoutOrNull(JsImportConfirmPolicy.ANSWER_TIMEOUT_MS) { request.await() }
+        jsConfirmLiveData.postValue(null)
+        val approved = JsImportConfirmPolicy.isApproved(answer)
+        if (approved) {
+            confirmedScripts.add(script)
+        }
+        return approved
+    }
+
+    /** UI 应答（确认/取消）；重复应答由 [JsImportConfirmRequest.answer] 自身保证幂等 */
+    fun answerJsConfirm(request: JsImportConfirmRequest, approved: Boolean) {
+        request.answer(approved)
+    }
 
     /** 校验进行中标记（弹框关闭取消 + 返回键拦截判断） */
     @Volatile
@@ -235,6 +287,8 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                         if (BookSourceScriptImport.isScriptStream(input)) {
                             // 单文件 JS 书源：完整脚本在导入期解析出 BookSource（不落库）
                             val script = BookSourceScriptImport.readScript(input)
+                            // T0-08：extract 会执行脚本体 ⇒ 必须先取得用户确认
+                            if (!awaitJsConfirm(script)) throw JsImportCancelledException()
                             val source = withTimeout(JS_IMPORT_TIMEOUT) {
                                 JsSourceConfig.extract(script, currentCoroutineContext())
                             }
@@ -248,6 +302,8 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
 
                 // 单文件 JS 书源（粘贴/剪贴板）：脚本本体在导入期解析为 BookSource
                 BookSourceScriptImport.isScriptText(mText) -> {
+                    // T0-08：extract 会执行脚本体 ⇒ 必须先取得用户确认
+                    if (!awaitJsConfirm(mText)) throw JsImportCancelledException()
                     val source = withTimeout(JS_IMPORT_TIMEOUT) {
                         JsSourceConfig.extract(mText, currentCoroutineContext())
                     }
@@ -257,6 +313,11 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                 else -> throw NoStackTraceException(context.getString(R.string.wrong_format))
             }
         }.onError {
+            // 用户拒绝执行脚本：静默终止，交给 UI 关闭导入弹框
+            if (it is JsImportCancelledException) {
+                jsCancelledLiveData.postValue(true)
+                return@onError
+            }
             errorLiveData.postValue("ImportError:${it.localizedMessage}")
             AppLog.put("ImportError:${it.localizedMessage}", it)
         }.onSuccess {
@@ -302,6 +363,10 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     private suspend fun fetchBookSourcesFromUrl(url: String): List<BookSource> {
         RuleUpdate.cacheBookSourceMap[url]?.also {
             RuleUpdate.cacheBookSourceMap.remove(url)
+            // T0-08：用户已确认该订阅内容 ⇒ 记录内容指纹，后续内容不变时静默更新
+            RuleUpdate.cacheDigestMap.remove(url)?.let { digest ->
+                SourceTrustStore.trust(url, digest)
+            }
             return it
         }
         return plainImportClient.newCallResponseBody {
@@ -349,7 +414,7 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
             // 事务查询数十秒，是"导入卡住不显示"的真凶；分批 500 规避 SQLite 变量上限
             val existing = allSources.map { it.bookSourceUrl }
                 .chunked(500)
-                .flatMap { appDb.bookSourceDao.getBookSourceParts(it) }
+                .flatMap { BookSourceKernel.partsOf(it) }
                 .associateBy { it.bookSourceUrl }
             // 导入校验开启：L1 静态结构检查（0 网络成本，解析后即时标记 FILTERED 态）
             val checkEnabled = ImportCheck.enabled
@@ -359,7 +424,15 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
             allSources.forEachIndexed { index, it ->
                 val source = existing[it.bookSourceUrl]
                 checkSources.add(source)
-                var selectable = source == null || source.lastUpdateTime < it.lastUpdateTime
+                // B-8：本地/来料 lastUpdateTime 比对；两侧相等（常见为 0）退化为可见字段内容比对
+                val decision = BookSourceImportDecisionPolicy.decide(
+                    localLastUpdateTime = source?.lastUpdateTime,
+                    importedLastUpdateTime = it.lastUpdateTime,
+                    contentSame = source != null &&
+                        BookSourceImportDecisionPolicy.sameVisibleFields(source, it)
+                )
+                var selectable = decision == BookSourceImportDecision.NEW ||
+                    decision == BookSourceImportDecision.UPDATE
                 if (checkEnabled) {
                     val l1 = SourceQualityChecker.l1StaticCheckBookSource(it)
                     l1Reports.add(l1)
@@ -371,8 +444,9 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                     l1Reports.add(null)
                 }
                 selectStatus.add(selectable)
-                newSourceStatus.add(source == null)
-                updateSourceStatus.add(source != null && source.lastUpdateTime < it.lastUpdateTime)
+                newSourceStatus.add(decision == BookSourceImportDecision.NEW)
+                updateSourceStatus.add(decision == BookSourceImportDecision.UPDATE)
+                localNewerStatus.add(decision == BookSourceImportDecision.LOCAL_NEWER)
             }
             if (checkEnabled) {
                 val l1Fail = l1Reports.count { it?.deterministicFail == true }
@@ -382,6 +456,16 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                     level = AppLog.Level.INFO
                 )
             }
+            // S0（NB-12c）：导入预览汇总事件（源标识只以统计数出现，不含任何业务文本）
+            AppLog.putEvent(
+                "import",
+                "preview_done",
+                extras = ImportDiag.previewExtras(
+                    total = allSources.size + ignoredCount,
+                    kept = allSources.size,
+                    ignoredEmpty = ignoredCount
+                )
+            )
             successLiveData.postValue(allSources.size)
         }
     }
@@ -414,6 +498,7 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
             level = AppLog.Level.INFO
         )
         checkJob = execute {
+            val checkStartMs = System.currentTimeMillis()
             // 断网预检（AD 判定规则表断网豁免）：确认断网 → 全部"未测+存疑"放行
             if (SourceQualityChecker.isNetworkDown()) {
                 importSelected(selectedIndexes, autoDisable = false)
@@ -475,6 +560,17 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                             Triple(checkedCounter.incrementAndGet(), selectedIndexes.size, fCount)
                         )
                         if (filtered) {
+                            // S0：只对被过滤源逐条输出（数量可控；成功源由 check_done 汇总）
+                            AppLog.putEvent(
+                                "import",
+                                "source_filtered",
+                                result = DiagEvent.RESULT_SKIP,
+                                code = "quality",
+                                extras = ImportDiag.filteredSourceExtras(
+                                    DiagEvent.hash8(source.bookSourceUrl),
+                                    report.score
+                                )
+                            )
                             index to FilteredBookSource(
                                 index = index,
                                 name = source.bookSourceName,
@@ -501,6 +597,18 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                     filtered = filteredList,
                     networkDown = false,
                     unCheckedCount = 0
+                )
+            )
+            // S0（NB-12c）：校验完成汇总事件（与 L1/L2 调试日志互补，字段为纯计数）
+            AppLog.putEvent(
+                "import",
+                "check_done",
+                elapsedMs = System.currentTimeMillis() - checkStartMs,
+                extras = ImportDiag.checkDoneExtras(
+                    imported = selectedIndexes.size - filteredList.size,
+                    filtered = filteredList.size,
+                    networkDown = false,
+                    unChecked = 0
                 )
             )
         }.onError {

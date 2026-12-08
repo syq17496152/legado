@@ -1,8 +1,10 @@
 package io.legado.app.help.config
 
+import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import androidx.annotation.Keep
 import androidx.core.graphics.toColorInt
 import io.legado.app.R
@@ -12,6 +14,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.help.DefaultData
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.utils.BitmapUtils
+import io.legado.app.utils.FileDoc
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.compress.ZipUtils
@@ -26,6 +29,7 @@ import io.legado.app.utils.getMeanColor
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.hexString
+import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
@@ -48,6 +52,8 @@ internal fun clampTextSize(value: Int): Int = value.coerceIn(MIN_TEXT_SIZE, MAX_
 object ReadBookConfig {
     const val configFileName = "readConfig.json"
     const val shareConfigFileName = "shareReadConfig.json"
+    /** 字体目录（相对 `externalFiles`）；备份/恢复/导入共用，防再次写漂。 */
+    const val FONT_DIR = "font"
     val configFilePath = FileUtils.getPath(appCtx.filesDir, configFileName)
     val shareConfigFilePath = FileUtils.getPath(appCtx.filesDir, shareConfigFileName)
     val configList: ArrayList<Config> = arrayListOf()
@@ -88,6 +94,7 @@ object ReadBookConfig {
 
     fun initConfigs() {
         val configFile = File(configFilePath)
+        configFile.recoverAtomicWrite()
         var configs: List<Config>? = null
         if (configFile.exists()) {
             try {
@@ -99,12 +106,13 @@ object ReadBookConfig {
         }
         (configs ?: DefaultData.readConfigs).let {
             configList.clear()
-            configList.addAll(it)
+            configList.addAll(it.map(::applyFontResolution))
         }
     }
 
     fun initShareConfig() {
         val configFile = File(shareConfigFilePath)
+        configFile.recoverAtomicWrite()
         var c: Config? = null
         if (configFile.exists()) {
             try {
@@ -114,7 +122,31 @@ object ReadBookConfig {
                 e.printOnDebug()
             }
         }
-        shareConfig = c ?: configList.getOrNull(5) ?: Config()
+        shareConfig = c?.let(::applyFontResolution) ?: configList.getOrNull(5) ?: Config()
+    }
+
+    /**
+     * W4-5.1：恢复/启动时把记录里的字体引用解析到本机 `externalFiles/font/`。
+     *
+     * content URI 属设备本地方案（`fontFolder` 也在跨设备忽略集合里）⇒ 原样保留；
+     * 文件缺失则清空并留一条日志（阅读页 `getTypeface` 会自然回落系统字体）。
+     */
+    private fun applyFontResolution(config: Config): Config {
+        val stored = config.textFont
+        if (stored.isBlank() || stored.isContentScheme()) return config
+        val resolved = ReadBookFontResolver.resolve(
+            stored,
+            FileUtils.getPath(appCtx.externalFiles, FONT_DIR)
+        ) { FileUtils.exist(it) }
+        if (resolved != stored) {
+            config.textFont = resolved
+            if (resolved.isEmpty()) {
+                AppLog.putWarn("字体文件缺失，已回落系统字体")
+            } else {
+                AppLog.putInfo("字体路径已迁移到本机字体目录")
+            }
+        }
+        return config
     }
 
     fun upBg(width: Int, height: Int) {
@@ -125,6 +157,25 @@ object ReadBookConfig {
             bgMeanColor = drawable.color
         }
         swapBackground(drawable)
+    }
+
+    /**
+     * 当前阅读背景的代表色（用于阅读页内浮层的表面色，如段评气泡弹窗）。
+     *
+     * 优先级：`bgMeanColor`（`upBg` 已算好的平均色）→ 现场从当前 `bg` Drawable 取色 →
+     * 夜间/日间默认。纯色/渐变主题下 `upBg` 常不写 `bgMeanColor`，故必须现场回落到 `bg`，
+     * 否则浅色阅读背景上会出现「白框」。
+     */
+    fun currentSurfaceColor(): Int {
+        if (bgMeanColor != 0) return bgMeanColor
+        val raw = when (val d = bg) {
+            is BitmapDrawable -> kotlin.runCatching { d.bitmap?.getMeanColor() ?: 0 }.getOrDefault(0)
+            is ColorDrawable -> d.color
+            is GradientDrawable -> kotlin.runCatching { d.color?.defaultColor ?: 0 }.getOrDefault(0)
+            else -> 0
+        }
+        if (raw != 0) return raw
+        return if (AppConfig.isNightTheme) 0xFF1E1E1E.toInt() else 0xFFFFFFFF.toInt()
     }
 
     /**
@@ -142,28 +193,33 @@ object ReadBookConfig {
     fun save() {
         Coroutine.async {
             synchronized(this) {
+                // 原子写：旧实现「先 delete 再 write」，两步之间被杀会让排版/共享配置整份消失。
                 GSON.toJson(configList).let {
-                    FileUtils.delete(configFilePath)
-                    FileUtils.createFileIfNotExist(configFilePath).writeText(it)
+                    File(configFilePath).writeTextAtomically(it)
                 }
                 GSON.toJson(shareConfig).let {
-                    FileUtils.delete(shareConfigFilePath)
-                    FileUtils.createFileIfNotExist(shareConfigFilePath).writeText(it)
+                    File(shareConfigFilePath).writeTextAtomically(it)
                 }
             }
+        }.onError {
+            AppLog.put("保存排版配置失败", it)
         }
     }
 
     // F-P0-2 备份选择器（借鉴蛋蛋Max）
     fun getBackupConfigList(): List<Config> {
-        return configList.map { normalizeBgPathsForBackup(it.copy()) }
+        return configList.map { normalizeForBackup(it.copy()) }
     }
 
     fun getBackupShareConfig(): Config {
-        return normalizeBgPathsForBackup(shareConfig.copy())
+        return normalizeForBackup(shareConfig.copy())
     }
 
-    private fun normalizeBgPathsForBackup(config: Config): Config {
+    /**
+     * W4-5.1：备份包内只允许**设备无关**的引用 —— 背景图与字体都归一为纯文件名，
+     * 文件本体由 `Backup.stageBackgroundImageFiles` / `Backup.stageFontFiles` 平铺写入。
+     */
+    private fun normalizeForBackup(config: Config): Config {
         if (config.bgType == 2) {
             config.bgStr = FileUtils.getName(config.bgStr)
         }
@@ -173,7 +229,45 @@ object ReadBookConfig {
         if (config.bgTypeEInk == 2) {
             config.bgStrEInk = FileUtils.getName(config.bgStrEInk)
         }
+        if (config.textFont.isNotBlank()) {
+            // content URI 取 DocumentFile 显示名（与真正写进 ZIP 的文件名一致）
+            config.textFont = if (config.textFont.isContentScheme()) {
+                FileDoc.fromFile(config.textFont).name
+            } else {
+                ReadBookFontResolver.toBareName(config.textFont)
+            }
+        }
         return config
+    }
+
+    /** 当前所有排版配置 + 分享配置引用的字体（去重、非空），供备份收集。 */
+    internal fun getUsedFontPaths(): List<String> {
+        val paths = arrayListOf<String>()
+        configList.mapTo(paths) { it.textFont }
+        if (::shareConfig.isInitialized) paths.add(shareConfig.textFont)
+        return paths.filter { it.isNotBlank() }.distinct()
+    }
+
+    /**
+     * 字体包卸载前调用：把指向被删除字体的配置回退为空（阅读页会自然回落系统字体）。
+     *
+     * 只处理本机文件路径引用（content URI 不属于字体包，保持原样）。
+     */
+    internal fun clearFontReferences(fileNames: Set<String>) {
+        if (fileNames.isEmpty()) return
+        var changed = false
+        fun clear(config: Config) {
+            val stored = config.textFont
+            if (stored.isBlank() || stored.isContentScheme()) return
+            val name = runCatching { File(stored).name }.getOrNull() ?: return
+            if (name in fileNames) {
+                config.textFont = ""
+                changed = true
+            }
+        }
+        configList.forEach(::clear)
+        if (::shareConfig.isInitialized) clear(shareConfig)
+        if (changed) save()
     }
 
     fun getAllPicBgStr(): ArrayList<String> {
@@ -552,7 +646,7 @@ object ReadBookConfig {
         if (config.textFont.isNotEmpty()) {
             val fontName = config.textFont
             val fontPath =
-                FileUtils.getPath(appCtx.externalFiles, "font", fontName)
+                FileUtils.getPath(appCtx.externalFiles, FONT_DIR, fontName)
             val fontFile = configDir.getFile(fontName)
             if (fontFile.exists()) {
                 if (!FileUtils.exist(fontPath)) {
@@ -883,7 +977,14 @@ object ReadBookConfig {
             val resources = appCtx.resources
             try {
                 bgDrawable = when (curBgType()) {
-                    0 -> curBgStr.toColorInt().toDrawable()
+                    0 -> {
+                        // AD-24 / 9.3：夜间 + OLED 纯黑开关 + 纯色底（无底图）⇒ 返回纯黑背景
+                        if (AppConfig.oledPureBlack && AppConfig.isNightTheme) {
+                            Color.BLACK.toDrawable()
+                        } else {
+                            curBgStr.toColorInt().toDrawable()
+                        }
+                    }
                     1 -> {
                         val path = "bg" + File.separator + curBgStr
                         val bitmap = BitmapUtils.decodeAssetsBitmap(appCtx, path, width, height)

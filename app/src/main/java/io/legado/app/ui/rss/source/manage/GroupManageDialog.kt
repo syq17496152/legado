@@ -7,7 +7,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.activityViewModels
 import io.legado.app.R
-import io.legado.app.data.appDb
+import io.legado.app.service.kernel.RssSourceKernel
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
 import io.legado.app.ui.widget.compose.ComposeGroupManageDialogContent
@@ -31,7 +31,7 @@ class GroupManageDialog : ComposeDialogFragment() {
             setContent {
                 // G-37（K1/AD-01）：宿主内容根须为 LegadoTheme（否则主题包/夜间下回落 M3 默认色板/字号）
                 LegadoTheme {
-                    val groups by appDb.rssSourceDao.flowGroups()
+                    val groups by RssSourceKernel.flowGroups()
                         .conflate()
                         .collectAsState(initial = emptyList())
                     ComposeGroupManageDialogContent(

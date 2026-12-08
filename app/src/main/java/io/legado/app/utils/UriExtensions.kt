@@ -154,9 +154,9 @@ fun Uri.writeBytes(
     byteArray: ByteArray
 ): Boolean {
     if (this.isContentScheme()) {
-        context.contentResolver.openOutputStream(this)?.let {
+        // 用 use 兜底：写入抛异常时也必须关闭输出流，否则每次失败都泄漏一个文件描述符
+        context.contentResolver.openOutputStream(this)?.use {
             it.write(byteArray)
-            it.close()
             return true
         }
         return false
@@ -308,15 +308,34 @@ fun Uri.toWritePfd(context: Context): Result<ParcelFileDescriptor> {
     }
 }
 
+/**
+ * 上传体的字节长度（OkHttp 的 Content-Length 依据）。
+ *
+ * 旧实现用 `InputStream.available()`，有两个真实缺陷：
+ * ① `available()` 只是「不阻塞即可读」的估计值：content:// 流常返回缓冲区大小（远小于文件），
+ *    返回偏小的正数会让 OkHttp 声明错误的 Content-Length ⇒ WebDAV / S3 上传被截断或签名校验失败；
+ * ② 仅为取长度就 `openInputStream` 且从不关闭 ⇒ 反复备份/上传泄漏文件描述符。
+ *
+ * 改为：content:// 读取 `openFileDescriptor().statSize`，file:// 用 `File.length()`；
+ * 未知或失败返回 -1（OkHttp 走 chunked，不写错误的 Content-Length）。
+ */
+internal fun Uri.resolveUploadLength(context: Context): Long {
+    val known = kotlin.runCatching {
+        if (isContentScheme()) {
+            context.contentResolver.openFileDescriptor(this, "r")?.use { it.statSize } ?: -1L
+        } else {
+            RealPathUtil.getPath(context, this)?.let { File(it).length() } ?: -1L
+        }
+    }.getOrDefault(-1L)
+    return if (known >= 0) known else -1L
+}
+
 fun Uri.toRequestBody(contentType: MediaType? = null): RequestBody {
     val uri = this
     return object : RequestBody() {
         override fun contentType() = contentType
 
-        override fun contentLength(): Long {
-            val length = uri.inputStream(appCtx).getOrThrow().available().toLong()
-            return if (length > 0) length else -1
-        }
+        override fun contentLength(): Long = uri.resolveUploadLength(appCtx)
 
         override fun writeTo(sink: BufferedSink) {
             uri.inputStream(appCtx).getOrThrow().source().use { source ->

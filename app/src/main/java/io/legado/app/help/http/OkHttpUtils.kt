@@ -1,5 +1,6 @@
 package io.legado.app.help.http
 
+import io.legado.app.help.config.AppConfig
 import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.GSON
 import io.legado.app.utils.Utf8BomUtils
@@ -35,6 +36,8 @@ suspend fun OkHttpClient.newCallResponse(
     var response: Response? = null
     var currentRequest = requestBuilder.build()
     for (i in 0..retry) {
+        // R-SK26-02：重试前释放上一次的 Response，否则连接与 body 一直悬着
+        response?.close()
         response = newCall(currentRequest).await()
         if (response.isSuccessful) {
             return response
@@ -55,6 +58,11 @@ suspend fun OkHttpClient.newCallResponse(
                 currentRequest = redirectRequest
             }
         }
+        // R-SK26-02：4xx 是确定性拒绝，重放只会放大副作用与计费；只重试可能是瞬时的状态码
+        val current = requireNotNull(response)
+        if (current.code !in 500..599 && current.code != 408 && current.code != 429) {
+            return current
+        }
     }
     return response!!
 }
@@ -70,8 +78,67 @@ suspend fun OkHttpClient.newCallStrResponse(
     retry: Int = 0,
     builder: Request.Builder.() -> Unit
 ): StrResponse {
-    return newCallResponse(retry, builder).let {
-        StrResponse(it, it.body.text())
+    val response = newCallResponse(retry, builder)
+    val body = response.body
+    if (!AppConfig.httpSpillEnabled) {
+        return StrResponse(response, body.text())
+    }
+    val charset = body.contentType()?.charset()?.name()
+    val threshold = HttpTempFileStore.thresholdBytes()
+    // 已知长度且小于阈值：保持内存快路径（只解码一次）。
+    if (body.contentLength() in 0..threshold) {
+        return StrResponse(response, body.text())
+    }
+    // 大响应/未知长度（chunked）：流式读取，超过阈值即落盘；小响应仍走内存。
+    return body.use { readBodyWithSpill(response, it, threshold, charset) }
+}
+
+/**
+ * 读取响应体：先最多缓存 threshold+1 字节，若在此内结束则内存解码；否则写临时文件。
+ * 这样既不会把未知长度的 chunked 响应全部落盘，也不会把大响应整串读进堆。
+ */
+private fun readBodyWithSpill(
+    response: Response,
+    body: ResponseBody,
+    threshold: Long,
+    charset: String?
+): StrResponse {
+    val source = body.source()
+    val prefix = okio.Buffer()
+    var total = 0L
+    while (total <= threshold) {
+        val read = source.read(prefix, threshold + 1 - prefix.size)
+        if (read == -1L) break
+        total += read
+    }
+    if (prefix.size <= threshold) {
+        val bytes = prefix.readByteArray()
+        return StrResponse(response, HttpTempFileStore.decodeBytes(bytes, charset))
+    }
+    val file = HttpTempFileStore.newFile()
+    try {
+        file.outputStream().use { out ->
+            // 直接转写已读前缀，避免 readByteArray() 再整块复制一次（最大 1MB 临时分配）
+            prefix.writeTo(out)
+            source.inputStream().copyTo(out, DEFAULT_BUFFER_SIZE)
+        }
+        HttpTempFileStore.trim(keep = file)
+        return StrResponse(response, file, charset)
+    } catch (t: Throwable) {
+        HttpTempFileStore.delete(file)
+        throw t
+    }
+}
+
+/**
+ * W1-2.4（U-P0-3）：给请求打「所属自动任务」标记。
+ *
+ * Cookie 拦截器运行在 OkHttp 线程上，拿不到协程上下文；用 Request tag 传递是最小侵入的做法
+ * （`newBuilder()` 会复制 tags ⇒ 307/308 手动跟随重定向不会丢标记；tag 不会写进网络）。
+ */
+fun Request.Builder.autoTaskTag(taskId: String?) {
+    if (!taskId.isNullOrBlank()) {
+        tag(AutoTaskTag::class.java, AutoTaskTag(taskId))
     }
 }
 
@@ -197,14 +264,21 @@ private fun formEncode(value: String, charset: Charset): String =
     java.net.URLEncoder.encode(value, charset.name())
 
 fun Request.Builder.postMultipart(type: String?, form: Map<String, Any>) {
+    // T1-14：空表单时 MultipartBody.Builder().build() 会抛 IllegalStateException（要求至少一个 part）
+    // ⇒ 改发空 body，避免「规则求值为空」直接把请求链打断
+    if (form.isEmpty()) {
+        post(ByteArray(0).toRequestBody(type?.toMediaType()))
+        return
+    }
     val multipartBody = MultipartBody.Builder()
     type?.let {
-        multipartBody.setType(type.toMediaType())
+        multipartBody.setType(it.toMediaType())
     }
     form.forEach {
         when (val value = it.value) {
             is Map<*, *> -> {
-                val fileName = value["fileName"] as String
+                // T1-14：缺 fileName 时用字段名兜底（原 as String 会 NPE）
+                val fileName = value["fileName"] as? String ?: it.key
                 val file = value["file"]
                 val mediaType = (value["contentType"] as? String)?.toMediaType()
                 val requestBody = when (file) {

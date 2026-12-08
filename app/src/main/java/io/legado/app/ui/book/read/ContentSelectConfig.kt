@@ -77,6 +77,72 @@ object ContentSelectConfig {
     val defaultOpenValues = listOf("", ACTION_WEB_SEARCH, ACTION_DICT, ACTION_ASK_AI)
     private val removedActionIds = emptySet<String>()
 
+    /**
+     * T1-53：选区菜单动作的**默认显示顺序**（与 `res/menu/content_select_action.xml` 的 item 顺序一致）。
+     *
+     * 用途：
+     * ① 用户从未调整过顺序时，菜单按此顺序渲染（= 历史行为，零变化）；
+     * ② 顺序偏好里出现未知/已删除 id 时按此列表**补缺**，保证新增动作不会因缺键而不显示。
+     */
+    val defaultActionOrder = listOf(
+        ACTION_REPLACE,
+        ACTION_COPY,
+        ACTION_WEB_SEARCH,
+        ACTION_BOOKMARK,
+        ACTION_ALOUD,
+        ACTION_DICT,
+        ACTION_ASK_AI,
+        ACTION_GENERATE_IMAGE,
+        ACTION_SHARE_IMAGE,
+        ACTION_HIGHLIGHT,
+        ACTION_EDIT_HERE,
+        ACTION_AI_PURIFY,
+        ACTION_SCENE_BOOKMARK
+    )
+
+    private val orderSeparator = "|"
+
+    /**
+     * T1-53 纯函数内核：把偏好原始串归一化为**有序动作 id 列表**（无 Context 依赖，可 JVM 单测）。
+     *
+     * 归一化规则（四者合一）：①按 `|` 切分；②剔除未知 id（已删除/脏数据）；③去重；
+     * ④按 [defaultActionOrder] 补齐缺失项（保证新增动作不会因存量键缺项而不显示）。
+     * 空串输入返回默认顺序 ⇒ 首次使用与"从未调整"行为完全一致。
+     */
+    fun actionOrderFrom(raw: String): List<String> {
+        val known = defaultActionOrder.toSet()
+        val parsed = raw.split(orderSeparator)
+            .map { it.trim() }
+            .filter { it in known }
+            .distinct()
+        return parsed + defaultActionOrder.filterNot { it in parsed }
+    }
+
+    /**
+     * T1-53：读取**保序**的动作 id 列表。
+     *
+     * 归一化结果与存量键不同（无键 / 含脏 id / 缺新动作）时立即写回 ⇒ 老用户首次读取即完成迁移，
+     * 且迁移**不触碰** `contentSelectActions`（显隐偏好）本身。
+     */
+    fun actionIdsOrdered(context: Context): List<String> {
+        val saved = context.getPrefString(PreferKey.contentSelectActionOrder).orEmpty()
+        val ordered = actionOrderFrom(saved)
+        val normalized = ordered.joinToString(orderSeparator)
+        if (normalized != saved) {
+            context.putPrefString(PreferKey.contentSelectActionOrder, normalized)
+        }
+        return ordered
+    }
+
+    /** T1-53：保存动作显示顺序（未知 id 剔除后归一化，保证键内容恒为完整 13 项序列）。 */
+    fun saveActionOrder(context: Context, ids: List<String>) {
+        val normalized = actionOrderFrom(ids.joinToString(orderSeparator))
+        context.putPrefString(
+            PreferKey.contentSelectActionOrder,
+            normalized.joinToString(orderSeparator)
+        )
+    }
+
     data class SearchEngine(
         val id: String = "",
         val name: String = "",

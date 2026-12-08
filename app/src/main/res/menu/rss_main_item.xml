@@ -18,6 +18,10 @@
         android:title="@string/disable_source" />
 
     <item
+        android:id="@+id/menu_move_recycle"
+        android:title="@string/move_to_recycle_bin" />
+
+    <item
         android:id="@+id/menu_del"
         android:title="@string/delete" />
 

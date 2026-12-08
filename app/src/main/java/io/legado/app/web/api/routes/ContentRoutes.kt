@@ -6,11 +6,13 @@ import io.legado.app.service.kernel.BookmarkKernel
 import io.legado.app.service.kernel.ContentKernel
 import io.legado.app.service.kernel.MangaKernel
 import io.legado.app.service.kernel.ReadStatsKernel
+import io.legado.app.service.kernel.SearchKernel
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.web.TokenManager.Level
 import io.legado.app.web.api.ApiContext
 import io.legado.app.web.api.ApiRoute
+import io.legado.app.web.api.parseRequestBody
 
 /**
  * E 组 · 内容面补全路由声明（web-mcp-productization 三期 · spec 4.4，共 9 端点）。
@@ -30,6 +32,20 @@ import io.legado.app.web.api.ApiRoute
 object ContentRoutes {
 
     val routes: Array<ApiRoute> = arrayOf(
+        // R-SRV-01c：跨书全局搜索（三分域；正文域只扫已缓存章节 ⇒ 默认零网络请求）。不投影 MCP 工具
+        ApiRoute(Method.GET, "/searchGlobal", Level.READONLY) { ctx ->
+            ReturnData().setData(
+                SearchKernel.searchGlobal(
+                    key = ctx.requireParam("key"),
+                    scope = ctx.param("scope"),
+                    maxBooks = ctx.intParam("maxBooks", SearchKernel.DEFAULT_MAX_BOOKS),
+                    maxChaptersPerBook = ctx.intParam(
+                        "maxChaptersPerBook",
+                        SearchKernel.DEFAULT_MAX_CHAPTERS_PER_BOOK,
+                    ),
+                )
+            )
+        },
         // ---- E1 RSS 文章列表（readonly）----
         ApiRoute(Method.GET, "/getRssArticles", Level.READONLY, mcpToolName = "rss_articles_list") { ctx ->
             ReturnData().setData(
@@ -56,7 +72,7 @@ object ContentRoutes {
 
         // ---- E3 标记文章已读/未读（manage）----
         ApiRoute(Method.POST, "/markRssRead", Level.MANAGE, mcpToolName = "rss_mark_read") { ctx ->
-            val body = GSON.fromJsonObject<Map<String, Any?>>(ctx.requirePostData()).getOrThrow()
+            val body = parseRequestBody<Map<String, Any?>>(ctx.requirePostData())
             val origin = str(body, "origin") ?: throw IllegalArgumentException("参数origin不能为空")
             ReturnData().setData(
                 ContentKernel.markRssRead(

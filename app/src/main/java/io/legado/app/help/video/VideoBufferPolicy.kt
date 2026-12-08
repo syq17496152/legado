@@ -44,16 +44,16 @@ object VideoBufferPolicy {
     /** 内存桶条件提升后的目标 maxBuffer（180s） */
     const val DEEPENED_MAX_BUFFER_MS = 180_000
 
-    /** 内存桶提升所需最小物理内存（MB） */
-    const val DEEPEN_MIN_RAM_MB = 8_000L
+    /** 内存桶提升所需最小物理内存（MB）；回归修复后放宽到 6GB，让更多设备能加深 */
+    const val DEEPEN_MIN_RAM_MB = 6_000L
 
-    /** 内存桶提升允许的最大码率（bps） */
-    const val DEEPEN_MAX_BITRATE_BPS = 8_000_000L
+    /** 内存桶提升允许的最大码率（bps）；放宽到 10Mbps，覆盖常见 1080p 源 */
+    const val DEEPEN_MAX_BITRATE_BPS = 10_000_000L
 
     /**
      * 是否允许加深内存桶（R42 / AD-22 v1.2）。
      *
-     * 必须同时满足：档位 ≥ FAST、物理内存 ≥8GB、码率 ∈ (0, 8Mbps]、目标字节 ≤256MB。
+     * 必须同时满足：档位 ≥ FAST、物理内存 ≥6GB、码率 ∈ (0, 10Mbps]、目标字节 ≤256MB。
      * 码率未知（≤0）按「不满足」处理；调用方负责按「实测 → 上次实测 → 默认 8Mbps」取值。
      */
     fun shouldDeepenBucket(

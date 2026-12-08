@@ -57,6 +57,8 @@ internal data class WebServiceSettingsState(
     val port: Int = WebPortPolicy.DEFAULT,
     val wakeLock: Boolean = false,
     val strict: Boolean = false,
+    /** 免鉴权直连（AUTHOFF-07）：`true` 时全端点按 ADMIN 直连且跳过危险工具端侧确认。 */
+    val authDisabled: Boolean = false,
     val showFirstLaunchGuide: Boolean = false,
     val tokenStatuses: List<TokenManager.TokenStatus> = emptyList(),
     // 四期 §3：公网中继卡片（状态真源 = RelayConfig / RelayState，本页不持有第二份配置）
@@ -84,6 +86,8 @@ internal fun WebServiceSettingsScreen(
     onEditPort: () -> Unit,
     onWakeLockToggle: (Boolean) -> Unit,
     onStrictToggle: (Boolean) -> Unit,
+    /** 免鉴权直连开关（AUTHOFF-07）；开启前的红色二次确认由宿主 Activity 负责。 */
+    onAuthDisabledToggle: (Boolean) -> Unit,
     onCopyAddress: () -> Unit,
     onOpenBrowser: () -> Unit,
     onGenerateToken: (TokenManager.Level) -> Unit,
@@ -186,6 +190,7 @@ internal fun WebServiceSettingsScreen(
                         palette = palette,
                         buttons = actionPalette,
                         onStrictToggle = onStrictToggle,
+                        onAuthDisabledToggle = onAuthDisabledToggle,
                         onShutdownAll = onShutdownAll
                     )
                     HelpSection(
@@ -524,6 +529,7 @@ private fun SecuritySection(
     palette: AppManagementPalette,
     buttons: LegadoMiuixPalette,
     onStrictToggle: (Boolean) -> Unit,
+    onAuthDisabledToggle: (Boolean) -> Unit,
     onShutdownAll: () -> Unit
 ) {
     AppSettingSectionTitle(
@@ -531,6 +537,43 @@ private fun SecuritySection(
         palette = palette.settings
     )
     AppManagementCard(palette = palette) {
+        // 免鉴权直连（AUTHOFF-07）：默认关闭；开启态用主题错误色常驻警示（不硬编码色号）
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.web_auth_off_title),
+                    color = if (state.authDisabled) MaterialTheme.colorScheme.error else palette.settings.primaryText,
+                    fontSize = MaterialTheme.typography.bodyLarge.fontSize,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = stringResource(R.string.web_auth_off_summary),
+                    color = palette.settings.secondaryText,
+                    fontSize = MaterialTheme.typography.bodyTertiary.fontSize,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+                if (state.authDisabled) {
+                    Text(
+                        text = stringResource(R.string.web_auth_off_warning),
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = MaterialTheme.typography.bodyTertiary.fontSize,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            LegadoMiuixSwitch(
+                checked = state.authDisabled,
+                onCheckedChange = onAuthDisabledToggle,
+                palette = palette.miuix
+            )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -543,7 +586,11 @@ private fun SecuritySection(
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = stringResource(R.string.web_auth_strict_summary),
+                    // 免鉴权档优先：严格模式不再生效，摘要改为说明文案（开关同时置灰）
+                    text = stringResource(
+                        if (state.authDisabled) R.string.web_auth_off_strict_ignored
+                        else R.string.web_auth_strict_summary
+                    ),
                     color = palette.settings.secondaryText,
                     fontSize = MaterialTheme.typography.bodyTertiary.fontSize,
                     lineHeight = 18.sp,
@@ -554,7 +601,8 @@ private fun SecuritySection(
             LegadoMiuixSwitch(
                 checked = state.strict,
                 onCheckedChange = onStrictToggle,
-                palette = palette.miuix
+                palette = palette.miuix,
+                enabled = !state.authDisabled
             )
         }
         Spacer(modifier = Modifier.height(14.dp))

@@ -195,6 +195,13 @@ object VideoPlay : CoroutineScope by MainScope(){
     /** 移动网络也预取（2026-11-13 用户裁定：默认开，可在播放设置关闭） */
     internal const val DEFAULT_PREFETCH_ON_MOBILE = true
 
+    /** CT-10：已看集偏好键（分集记录，与续播点分离） */
+    internal const val PREF_WATCHED_EPISODES = "watchedEpisodes"
+
+    /** P-04 / 9.6.4：已知不可播集偏好键（per book 章节索引，不落 DB） */
+    internal const val PREF_UNSUPPORTED_EPISODES = "unsupportedEpisodes"
+
+
     internal const val PREF_ADVANCE_COUNTDOWN_SEC = "advanceCountdownSec"
     /** 播完续播倒计时默认 3 秒（0=立即续播） */
     internal const val DEFAULT_ADVANCE_COUNTDOWN_SEC = 3
@@ -388,12 +395,22 @@ object VideoPlay : CoroutineScope by MainScope(){
             mode = dlnaTuningMode,
             manual = CastTuning(dlnaCacheMb, dlnaPrefetchWindow, dlnaPrefetchConcurrency),
             totalMemoryMb = DeviceInfoHelper.totalMemoryMb(),
-            sharedCapacityBytes = dlnaSharedCacheCapacityBytes()
+            sharedCapacityBytes = dlnaSharedCacheCapacityBytes(),
+            heapMaxMb = dlnaHeapMaxMb
         )
 
     /** 推荐档（**仅供设置面板展示**，不参与生效计算） */
     val dlnaRecommendedTuning: CastTuning
-        get() = CastTuner.recommend(DeviceInfoHelper.totalMemoryMb())
+        get() = CastTuner.recommend(DeviceInfoHelper.totalMemoryMb(), dlnaHeapMaxMb)
+
+    /**
+     * 应用可用 Java 堆上限（MB）。
+     *
+     * 投屏内存缓存挂在 Java 堆上，必须按堆而不是物理内存封顶：
+     * 真机铁证 2026-12-05 —— 15.4GB 手机堆上限仅 256MB，旧逻辑推荐 512MB 缓存直接 OOM。
+     */
+    private val dlnaHeapMaxMb: Long
+        get() = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
 
     /**
      * 共享缓存容量（字节）：
@@ -454,6 +471,48 @@ object VideoPlay : CoroutineScope by MainScope(){
         set(value) {
             videoPrefs.edit { putInt("enhanceDenoiseLevel", value) }
         }
+    /** 视频超分总开关（默认关；低分辨率 SDR 才生效，HDR/DRM 自动跳过） */
+    var videoSrEnabled
+        get() = videoPrefs.getBoolean("videoSrEnabled", false)
+        set(value) {
+            videoPrefs.edit { putBoolean("videoSrEnabled", value) }
+        }
+    /** 视频超分模式：0 画质优先(24fps) / 1 流畅优先(30fps) */
+    var videoSrMode
+        get() = videoPrefs.getInt("videoSrMode", 0)
+        set(value) {
+            videoPrefs.edit { putInt("videoSrMode", value) }
+        }
+    /** 视频超分目标：0 自动 / 1 720p / 2 1080p */
+    var videoSrTarget
+        get() = videoPrefs.getInt("videoSrTarget", 0)
+        set(value) {
+            videoPrefs.edit { putInt("videoSrTarget", value) }
+        }
+    /** 视频超分引擎：0 自动 / 1 Anime4K / 2 NCNN（P2 置灰） */
+    var videoSrEngine
+        get() = videoPrefs.getInt("videoSrEngine", 0)
+        set(value) {
+            videoPrefs.edit { putInt("videoSrEngine", value) }
+        }
+    /** 「新」角标是否已看过（一次性） */
+    var videoSrBadgeSeen
+        get() = videoPrefs.getBoolean("videoSrBadgeSeen", false)
+        set(value) {
+            videoPrefs.edit { putBoolean("videoSrBadgeSeen", value) }
+        }
+    /** 低端机风险确认是否已确认 */
+    var videoSrRiskAck
+        get() = videoPrefs.getBoolean("videoSrRiskAck", false)
+        set(value) {
+            videoPrefs.edit { putBoolean("videoSrRiskAck", value) }
+        }
+    /** 已完成风险确认的设备指纹（变化则需重新确认） */
+    var videoSrRiskAckDevice
+        get() = videoPrefs.getString("videoSrRiskAckDevice", "") ?: ""
+        set(value) {
+            videoPrefs.edit { putString("videoSrRiskAckDevice", value) }
+        }
     /**  全屏底部进度条  **/
     var fullBottomProgressBar
         get() = videoPrefs.getBoolean("fullBottomProgressBar", true)
@@ -488,6 +547,19 @@ object VideoPlay : CoroutineScope by MainScope(){
         get() = videoPrefs.getBoolean("videoCache", true)
         set(value) {
             videoPrefs.edit { putBoolean("videoCache", value) }
+        }
+
+    /**
+     * CT-F-06 / P-12 12.5：是否显示缓冲进度（灰条）。
+     *
+     * 默认 true = 沿用改造前行为（底部条 + 控制栏条同步显示已缓冲区间）。
+     * 关闭后：底部条隐藏、两条进度条的 secondary 清零，控制栏主进度仍可拖动。
+     * 读取方为 `VideoFragment.tickBufferProgress()`（每 500ms 轮询，实时生效）。
+     */
+    var videoShowBufferProgress: Boolean
+        get() = videoPrefs.getBoolean("videoShowBufferProgress", true)
+        set(value) {
+            videoPrefs.edit { putBoolean("videoShowBufferProgress", value) }
         }
 
     /**
@@ -543,6 +615,18 @@ object VideoPlay : CoroutineScope by MainScope(){
         get() = videoPrefs.getInt(PREF_ADVANCE_COUNTDOWN_SEC, DEFAULT_ADVANCE_COUNTDOWN_SEC)
         set(value) {
             videoPrefs.edit { putInt(PREF_ADVANCE_COUNTDOWN_SEC, value.coerceIn(0, 10)) }
+        }
+
+    /**
+     * CT-F-06 / P-05（8F.4.7）：自动播放下一集总开关（默认 true = 既有行为）。
+     *
+     * 关闭后播完当前集即停（`EpisodeAdvancePolicy` 走 `REASON_AUTO_OFF`），
+     * 与「播完立即续播」倒计时是两个维度：本开关决定**是否续播**，后者决定**何时续播**。
+     */
+    var autoAdvanceEnabled: Boolean
+        get() = videoPrefs.getBoolean("autoAdvanceEnabled", true)
+        set(value) {
+            videoPrefs.edit { putBoolean("autoAdvanceEnabled", value) }
         }
 
     // ==================== §12 播放模式（FEED / SERIES / SINGLE）====================
@@ -643,7 +727,76 @@ object VideoPlay : CoroutineScope by MainScope(){
         get() = videoPrefs.getBoolean("muteOnStart", true)
         set(value) {
             videoPrefs.edit { putBoolean("muteOnStart", value) }
+            // P5：修改设置即视为新的起播基线，清空本会话内记忆（下次起播按新值）
+            sessionMutedOrNull = null
         }
+
+    /**
+     * P5（2026-11-25）：本次播放会话内的静音选择（进程内，不落盘）。
+     *
+     * null = 本会话尚未手动切换 ⇒ 起播以 [muteOnStart] 为准。
+     * 旧实现把该状态持久化为 `videoPlayerMuted` 并压过设置，导致「默认静音时好时坏」；
+     * 现在跨会话不再记忆，仅同一会话内换集沿用。
+     */
+    var sessionMutedOrNull: Boolean? = null
+
+    /**
+     * P5 迁移：清理旧版跨会话静音记忆键（`videoPlayerMuted`）。
+     *
+     * 只在新会话入口调用一次；命中时写日志便于真机核对。
+     */
+    fun migrateLegacyMuteMemory() {
+        if (videoPrefs.contains("videoPlayerMuted")) {
+            AppLog.put("mute_migrate: 清理旧跨会话静音记忆，改用会话级 sessionMutedOrNull")
+            videoPrefs.edit { remove("videoPlayerMuted") }
+        }
+        // AD-03 v1.1：音量改为进程内记忆后，旧版跨会话音量键一并清理
+        if (videoPrefs.contains("videoPlayerVolume")) {
+            AppLog.put("mute_migrate: 清理旧跨会话音量记忆，改用进程级 sessionVolumeOrNull")
+            videoPrefs.edit { remove("videoPlayerVolume") }
+        }
+    }
+
+    /**
+     * AD-03 v1.1：本次播放会话内的音量档位（进程内，不落盘）。
+     * null 表示「本次运行从未调节过」——起播回 1.0，首次手动解除静音回 0.5。
+     * 语义与 [sessionMutedOrNull] 一致：换集/换片沿用，杀进程后归零（回默认）。
+     * 写入统一经 `help/gsyVideo/VolumeMemory` 的 400ms 合并器。
+     */
+    var sessionVolumeOrNull: Float? = null
+
+    /**
+     * CT-10：已看集记忆（per book JSON，仅章节索引）。
+     * 与单点续播分离；编解码在 `help/video/WatchedEpisodesStore`，此处只做存取。
+     */
+    var watchedEpisodesJson: String?
+        get() = videoPrefs.getString(PREF_WATCHED_EPISODES, null)
+        set(value) {
+            videoPrefs.edit {
+                if (value == null) {
+                    remove(PREF_WATCHED_EPISODES)
+                } else {
+                    putString(PREF_WATCHED_EPISODES, value)
+                }
+            }
+        }
+
+    /**
+     * P-04 / 9.6.4：已知不可播集（per book JSON，仅章节索引）。
+     * 编解码在 `help/video/UnsupportedEpisodesStore`，此处只做存取；不落数据库。
+     */
+    var unsupportedEpisodesJson: String?
+        get() = videoPrefs.getString(PREF_UNSUPPORTED_EPISODES, null)
+        set(value) {
+            videoPrefs.edit {
+                if (value == null) {
+                    remove(PREF_UNSUPPORTED_EPISODES)
+                } else {
+                    putString(PREF_UNSUPPORTED_EPISODES, value)
+                }
+            }
+        }
+
     /**  快进/快退时间（秒），默认 60 秒，右侧功能区快进快退按钮使用  **/
     var videoSkipTime: Int
         get() = videoPrefs.getInt("videoSkipTime", 60)
@@ -709,6 +862,50 @@ object VideoPlay : CoroutineScope by MainScope(){
         cencKid = null
         cencEncryption = null
         cencUrl = null
+        clearCencKey()
+    }
+
+    /**
+     * SD-03：源下发的瞬时内容密钥（仅内存）。
+     * - 有 kid ⇒ 走 ClearKey（注册进 `CencKeyStore`）；
+     * - 无 kid ⇒ [cencStreamingUrl] 非空时走流式兜底。
+     */
+    @Volatile
+    var cencKeyTransient: ByteArray? = null
+
+    /** 源声明的编码（h264/h265/bytevc2…），仅用于提示与拒绝策略。 */
+    @Volatile
+    var cencCodec: String? = null
+
+    /** 仅当 key 无 kid 时设置：播放器仅对该地址启用流式解密。 */
+    @Volatile
+    var cencStreamingUrl: String? = null
+
+    /** 清零瞬时 key 与流式标记；由 [clearCenc] 统一调用。 */
+    fun clearCencKey() {
+        cencKeyTransient?.fill(0)
+        cencKeyTransient = null
+        cencCodec = null
+        cencStreamingUrl = null
+        io.legado.app.help.exoplayer.CencKeyStore.clearTransient()
+    }
+
+    /**
+     * CT-02：手动刷新当前集的解析缓存（只失效目标集，不动其他集/整书）。
+     *
+     * 背景：`startPlayBookChapter` 的自动刷新策略只在「视频源且无本地缓存」时生效，
+     * 且不清 `NextEpisodeResolver`；用户点「刷新」时必须显式失效，否则重建 Activity 后
+     * 仍会复用失效地址。
+     */
+    fun invalidateChapterSource(book: Book? = this.book, chapter: BookChapter? = this.chapter) {
+        val episodeUrl = chapter?.url ?: resolvedChapterUrl ?: return
+        if (resolvedChapterUrl == episodeUrl) {
+            videoUrl = null
+            resolvedChapterUrl = null
+        }
+        val cacheKey = NextEpisodeResolver.key(episodeUrl, source?.getKey(), null)
+        NextEpisodeResolver.invalidate(cacheKey)
+        AppLog.put("CT_INVALIDATE: idx=${chapter?.index ?: -1}, hitResolver=true")
     }
     /**
      * video-sniff-403-and-rss-classic-fix 4.8b（Z9）：嗅探前原始 URL（播放历史键）。
@@ -876,6 +1073,8 @@ object VideoPlay : CoroutineScope by MainScope(){
                 AppLog.put("switchToBookFromList: 无队列降级集内切换, offset=$offset, targetIdx=$targetIdx")
                 val stdPlayer = player as? StandardGSYVideoPlayer
                 if (stdPlayer != null) {
+                    // 集内切换同样要取消上一集的续播倒计时（否则倒计时到点再跳一集）
+                    cancelPendingAdvance("switch_book_episode")
                     return upDurIndex(offset, stdPlayer)
                 }
             }
@@ -884,6 +1083,8 @@ object VideoPlay : CoroutineScope by MainScope(){
         }
         switchBookAppending = true
         switchingInProgress = true
+        // 切影片前取消上一影片的续播倒计时（否则倒计时到点会切回上一影片/多跳一次）
+        cancelPendingAdvance("switch_book_from_list")
         // AD-07：cancel 前一异步任务 + token 双保险（onError 仅在 token 未过期时复位状态）
         switchBookJob?.cancel()
         val token = switchTokenCounter.incrementAndGet()
@@ -1559,6 +1760,9 @@ object VideoPlay : CoroutineScope by MainScope(){
         rssEpisodeIndex = 0
         rssRoutes = null
         rssRouteIndex = 0
+        // 加载标记必须无条件复位：preserve=true 时上一会话的分页任务已被取消，
+        // 取消不会走 onError ⇒ 标记若不复位会永久为 true，导致后续分页恒被跳过。
+        isLoadingMoreArticles = false
         if (!preserveRssArticlesContext) {
             rssArticles = null
             rssArticleIndex = 0
@@ -1567,7 +1771,6 @@ object VideoPlay : CoroutineScope by MainScope(){
             rssNextPageUrl = null
             rssArticlePage = 1
             rssArticlesHasMore = true
-            isLoadingMoreArticles = false
             lastPlayedArticleLink = null
         }
         clearPreloadCache("new_intent")
@@ -2038,7 +2241,8 @@ object VideoPlay : CoroutineScope by MainScope(){
             total = total,
             singleUrl = singleUrl,
             volumesSize = volumes.size,
-            durVolumeIndex = durVolumeIndex
+            durVolumeIndex = durVolumeIndex,
+            autoAdvance = autoAdvanceEnabled
         )
         val target = EpisodeAdvancePolicy.decide(snapshot)
         if (target is AdvanceTarget.Stop &&
@@ -2816,7 +3020,8 @@ object VideoPlay : CoroutineScope by MainScope(){
                 ruleData = book,
                 book = book,
                 chapter = chapter,
-                onStarted = { triggerBookPreload() }
+                // T1-45：全量采集链同样要过实播门控（此前只有短路复用路径过门控，此处漏接）
+                onStarted = { armPreloadDwell { triggerBookPreload() } }
             )
         )
     }
@@ -2836,6 +3041,8 @@ object VideoPlay : CoroutineScope by MainScope(){
         val articles = rssArticles ?: return false
         val article = articles.getOrNull(index) ?: return false
         rssArticleIndex = index
+        // 手动切换必须取消上一集的自动续播倒计时：否则倒计时到点会「再跳一集」或切走新文章
+        cancelPendingAdvance("switch_article")
         // 重置集数/线路状态
         rssEpisodes = null
         rssRoutes = null
@@ -2924,12 +3131,15 @@ object VideoPlay : CoroutineScope by MainScope(){
             return false
         }
 
+        // 页码只在成功后推进：原实现先 ++ 再在 onError 回退，但协程被取消时 onError 不执行
+        //（Coroutine 框架跳过取消回调）⇒ 页码永久 +1 且加载标记卡死，后续分页被永久跳过。
+        val nextPage = rssArticlePage + 1
         isLoadingMoreArticles = true
-        rssArticlePage++
 
-        Rss.getArticles(loadScope, sortName, pageUrl, rssSource, rssArticlePage, null)
+        Rss.getArticles(loadScope, sortName, pageUrl, rssSource, nextPage, null)
             .onSuccess(IO) { pair ->
                 isLoadingMoreArticles = false
+                rssArticlePage = nextPage
                 val articles = pair.first
                 val newNextPageUrl = pair.second
                 if (articles.isEmpty()) {
@@ -2948,7 +3158,6 @@ object VideoPlay : CoroutineScope by MainScope(){
                 postEvent(EventBus.ARTICLES_LOADED, articles.size)
             }.onError {
                 isLoadingMoreArticles = false
-                rssArticlePage--  // 回退页码，允许下次重试
                 AppLog.put("分页加载文章失败", it, true)
             }
         return true

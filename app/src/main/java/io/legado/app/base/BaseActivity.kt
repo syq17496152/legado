@@ -27,6 +27,7 @@ import io.legado.app.help.config.ThemeConfig
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.primaryColor
+import io.legado.app.ui.theme.RefreshRatePolicy
 import io.legado.app.ui.widget.TitleBar
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.applyBackgroundTint
@@ -120,6 +121,45 @@ abstract class BaseActivity<VB : ViewBinding>(
             }
         }
         onActivityCreated(savedInstanceState)
+        // R-32：高刷新率开关此前无生效点，窗口统一在此按显示模式申请最高刷新率
+        applyRefreshRate()
+    }
+
+    /**
+     * R-32：按「同分辨率最高刷新率」设置窗口显示模式。
+     *
+     * 开关关闭或墨水屏模式不申请；解析/设置失败静默回落系统默认（部分 ROM 不支持会闪黑）。
+     */
+    private fun applyRefreshRate() {
+        if (!AppConfig.useHighRefreshRate || AppConfig.isEInkMode) return
+        kotlin.runCatching {
+            @Suppress("DEPRECATION")
+            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                windowManager.defaultDisplay
+            } ?: return
+            val current = display.mode ?: return
+            val modes = display.supportedModes.orEmpty().map {
+                RefreshRatePolicy.Mode(
+                    id = it.modeId,
+                    width = it.physicalWidth,
+                    height = it.physicalHeight,
+                    refreshRate = it.refreshRate
+                )
+            }
+            val modeId = RefreshRatePolicy.bestModeId(
+                modes = modes,
+                currentWidth = current.physicalWidth,
+                currentHeight = current.physicalHeight,
+                useHighRefresh = true
+            ) ?: return
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = modeId
+            }
+        }.onFailure {
+            AppLog.put("applyRefreshRate 失败：${it.localizedMessage}")
+        }
     }
 
     /** 上次见到的主题令牌（onCreate 初始化，onResume 比对懒刷新） */

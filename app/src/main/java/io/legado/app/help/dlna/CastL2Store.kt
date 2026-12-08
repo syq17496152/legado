@@ -144,18 +144,33 @@ object CastL2Store {
             dataSource = openDataSource(source, withWriteSink = writeToCache)
             // open 的返回值 = 上游解析出的可读长度（HTTP 即 Content-Length；未知为 -1）
             val expected = dataSource.open(DataSpec(Uri.parse(source.url), 0L, -1L, null))
-            val out = ByteArrayOutputStream()
+            // OOM v6.6：先按声明长度判定是否允许进 L1；未知长度则在读取中一超 8MB 立即停止累积。
+            var out: ByteArrayOutputStream? = if (CastSegmentAdmission.shouldEnterL1(expected)) {
+                ByteArrayOutputStream()
+            } else {
+                null
+            }
+            var l1Bytes = 0L
             val buffer = ByteArray(DEFAULT_BUFFER_BYTES)
             while (true) {
                 val read = dataSource.read(buffer, 0, buffer.size)
                 if (read <= 0) break
-                out.write(buffer, 0, read)
+                val sink = out
+                if (sink != null) {
+                    if (l1Bytes + read > DlnaConstants.MAX_SEGMENT_BYTES) {
+                        out = null
+                    } else {
+                        sink.write(buffer, 0, read)
+                        l1Bytes += read
+                    }
+                }
             }
-            val bytes = out.toByteArray()
+            val bytes = out?.toByteArray()
             PrefetchOutcome(
                 bytes = bytes,
                 expectedBytes = expected,
-                complete = CastRangeSpec.isComplete(bytes.size.toLong(), expected)
+                complete = bytes != null &&
+                    CastRangeSpec.isComplete(bytes.size.toLong(), expected)
             )
         } catch (e: IOException) {
             PrefetchOutcome(null, -1L, false)

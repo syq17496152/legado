@@ -63,6 +63,8 @@ object AppSettingsKernel {
             ),
         ),
         SettingDef(PreferKey.modernRssPage, "boolean"),
+        SettingDef(PreferKey.folderMosaicSize, "int", min = 2, max = 4),
+        SettingDef(PreferKey.exploreFolderView, "boolean"),
         SettingDef(PreferKey.defaultHomePage, "string", values = setOf("bookshelf", "explore", "rss", "my")),
         SettingDef(PreferKey.aiAssistantEnabled, "boolean"),
         SettingDef(PreferKey.aiEnterToSend, "boolean"),
@@ -208,8 +210,48 @@ object AppSettingsKernel {
         )
     }
 
-    /** `settings_search`：设置项检索（4 路匹配：标题 / 摘要 / key / 命中子项）。 */
-    suspend fun settingsSearch(query: String): Map<String, Any?> = withContext(IO) {
+    // ============================================================ 内部偏好（三端文件夹顺序）
+
+    /** 允许 UI 经本内核读写的文件夹顺序键（内部状态，**不进** Web/MCP 白名单）。 */
+    private val folderOrderKeys = setOf(PreferKey.exploreFolderOrder, PreferKey.rssFolderOrder)
+
+    /**
+     * 读取文件夹自身顺序（发现/订阅文件夹桌面的内部偏好）。
+     *
+     * 与 [prefsGet] 的白名单隔离：`exploreFolderOrder` / `rssFolderOrder` 属 UI 内部状态，
+     * 不在 Web/MCP 白名单内，因此单独走此受限通道；只接受 [folderOrderKeys]。
+     * 返回逗号串拆分后的非空 key 列表（无记录为空表 = 首现顺序）。
+     */
+    fun folderOrderGet(key: String): List<String> {
+        require(key in folderOrderKeys) { "unsupported folder order key: $key" }
+        return appCtx.getPrefString(key).orEmpty().split(",").filter { it.isNotBlank() }
+    }
+
+    /**
+     * 写入文件夹自身顺序（发现/订阅文件夹拖拽排序）。
+     *
+     * 与 [prefsSave] 的白名单隔离：只接受 [folderOrderKeys]；`order` 以逗号串落盘。
+     * 空表等价于清除记录（回退首现顺序）。
+     */
+    fun folderOrderSave(key: String, order: List<String>) {
+        require(key in folderOrderKeys) { "unsupported folder order key: $key" }
+        appCtx.putPrefString(key, order.joinToString(","))
+    }
+
+    // ============================================================ 安全开关（免鉴权直连）
+
+    /**
+     * 写入免鉴权直连开关（AUTHOFF-07 / R5）。
+     *
+     * 为什么单独开一个方法：UI 不得直写偏好（G-77），但该键属**安全状态**，
+     * 既不能进 [prefsSave] 的 AI 设置白名单（`auth` 类键会被防御性拒绝），
+     * 也不能做成通用写口 —— 故只暴露这一个固定键 + Boolean 的受限入口。
+     */
+    fun webAuthDisabledSave(disabled: Boolean) {
+        appCtx.putPrefBoolean(PreferKey.webAuthDisabled, disabled)
+    }
+
+    /** `settings_search`：设置项检索（4 路匹配：标题 / 摘要 / key / 命中子项）。 */    suspend fun settingsSearch(query: String): Map<String, Any?> = withContext(IO) {
         val q = query.trim().lowercase()
         val sections = buildSettingsSections(appCtx)
         val subItems = buildSettingsSubSearchItems(appCtx)

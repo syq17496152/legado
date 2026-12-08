@@ -33,6 +33,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.fragment.app.Fragment
@@ -171,6 +172,12 @@ fun BookCoverImage(
     forcePath: Boolean = false,
     allowNameOverlay: Boolean? = null,
     fillBounds: Boolean = false,
+    /**
+     * 圆角覆盖（dp）：默认沿用 [CoverImageView.CoverStyle.radiusDp]。
+     * 文件夹缩略图的 N×N 小格子尺寸很小，若沿用 DETAIL 的 12dp 会近乎圆形，
+     * 由调用方传入与格子匹配的小圆角。
+     */
+    cornerRadius: Dp? = null,
     onBoundsChanged: ((Rect) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -178,6 +185,18 @@ fun BookCoverImage(
     val cleanName = remember(name) { name?.replace(AppPattern.bdRegex, "")?.trim() }
     val cleanAuthor = remember(author) { author?.replace(AppPattern.bdRegex, "")?.trim() }
     val useThumb = preferThumb && !AppConfig.loadCoverHighQuality
+    // OOM v6.6：高清封面不再 SIZE_ORIGINAL；按屏幕宽 + 压力档给目标像素，压力解除后随档位恢复。
+    val pressureLevel = io.legado.app.help.MemoryPressure.currentLevel
+    val coverTargetPx = remember(AppConfig.coverDecodeBudgetEnabled, useThumb, pressureLevel) {
+        if (AppConfig.coverDecodeBudgetEnabled && !useThumb) {
+            io.legado.app.help.memory.CoverDecodeBudget.targetPixels(
+                context.resources.displayMetrics.widthPixels,
+                pressureLevel
+            )
+        } else {
+            null
+        }
+    }
     val hasRealCover = remember(path) { path.isRealCoverPath() }
     val drawNameOverlay = allowNameOverlay
         ?: ((AppConfig.useDefaultCover && !forcePath) || !hasRealCover)
@@ -193,6 +212,9 @@ fun BookCoverImage(
         AppConfig.useDefaultCover,
         AppConfig.loadCoverHighQuality,
         CoverCollectionManager.selectionKey(),
+        AppConfig.coverDecodeBudgetEnabled,
+        pressureLevel,
+        coverTargetPx,
         useThumb,
         forcePath,
         allowNameOverlay,
@@ -207,6 +229,9 @@ fun BookCoverImage(
             AppConfig.useDefaultCover.toString(),
             AppConfig.loadCoverHighQuality.toString(),
             CoverCollectionManager.selectionKey(),
+            AppConfig.coverDecodeBudgetEnabled.toString(),
+            pressureLevel.name,
+            coverTargetPx.toString(),
             useThumb.toString(),
             forcePath.toString(),
             allowNameOverlay.toString(),
@@ -246,7 +271,13 @@ fun BookCoverImage(
                 }
             }
             var options = RequestOptions()
-                .format(DecodeFormat.PREFER_ARGB_8888)
+                .format(
+                    if (io.legado.app.help.memory.CoverDecodeBudget.useRgb565(pressureLevel)) {
+                        DecodeFormat.PREFER_RGB_565
+                    } else {
+                        DecodeFormat.PREFER_ARGB_8888
+                    }
+                )
                 .disallowHardwareConfig()
                 .set(OkHttpModelLoader.loadOnlyWifiOption, loadOnlyWifi)
             if (sourceOrigin != null) {
@@ -267,8 +298,16 @@ fun BookCoverImage(
                 .error(BookCover.defaultDrawable)
                 .priority(if (useThumb) Priority.HIGH else Priority.NORMAL)
                 .override(
-                    if (useThumb) COVER_THUMB_WIDTH else Target.SIZE_ORIGINAL,
-                    if (useThumb) COVER_THUMB_HEIGHT else Target.SIZE_ORIGINAL
+                    when {
+                        useThumb -> COVER_THUMB_WIDTH
+                        coverTargetPx != null -> coverTargetPx
+                        else -> Target.SIZE_ORIGINAL
+                    },
+                    when {
+                        useThumb -> COVER_THUMB_HEIGHT
+                        coverTargetPx != null -> coverTargetPx
+                        else -> Target.SIZE_ORIGINAL
+                    }
                 )
                 .centerCrop()
                 .addListener(object : RequestListener<Bitmap> {
@@ -313,7 +352,7 @@ fun BookCoverImage(
     val currentOnBoundsChanged by rememberUpdatedState(onBoundsChanged)
     val themeSignature = rememberThemeUiPalette().signature
     val coverShadowEnabled = remember(themeSignature) { AppConfig.bookCoverShadow }
-    val shape = RoundedCornerShape(style.radiusDp.dp)
+    val shape = RoundedCornerShape(cornerRadius ?: style.radiusDp.dp)
     val frameModifier = modifier
         .then(if (fillBounds) Modifier else Modifier.aspectRatio(BOOK_COVER_ASPECT_RATIO))
         .then(

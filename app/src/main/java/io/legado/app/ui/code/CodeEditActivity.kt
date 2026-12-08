@@ -116,9 +116,10 @@ class CodeEditActivity :
     // 无 Compose 等价物 ⇒ 一律 `AndroidView` 原样托管（面板节点在代码里逐项复刻 XML）。
     override val binding: ViewBinding by lazy { composeShell(this) }
     override val viewModel by viewModels<CodeEditViewModel>()
-    private val softKeyboardTool by lazy {
+    private val softKeyboardToolDelegate = lazy {
         KeyboardToolPop(this, lifecycleScope, binding.root, this)
     }
+    private val softKeyboardTool by softKeyboardToolDelegate
 
     /** 原 `@+id/editText`（Sora 代码编辑器内核，无 Compose 等价物）。 */
     private val editor: CodeEditor by lazy {
@@ -225,6 +226,10 @@ class CodeEditActivity :
 
     override fun onDestroy() {
         super.onDestroy()
+        // T1-33：摘除全局布局监听，避免 Popup 持有 rootView 泄漏
+        if (softKeyboardToolDelegate.isInitialized()) {
+            softKeyboardTool.detach()
+        }
         editorSearcher.stopSearch()
         editor.release()
     }

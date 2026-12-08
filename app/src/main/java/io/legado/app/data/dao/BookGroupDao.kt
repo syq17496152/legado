@@ -64,6 +64,10 @@ interface BookGroupDao {
     @get:Query("SELECT sum(groupId) FROM book_groups where groupId >= 0")
     val idsSum: Long
 
+    /** 隐藏分组（`show = 0`）的位掩码并集；无隐藏组时为 0（用户分组为 2 的幂，sum 等价 OR）。 */
+    @get:Query("SELECT COALESCE(sum(groupId), 0) FROM book_groups where groupId > 0 and show = 0")
+    val hiddenIdSum: Long
+
     @get:Query("SELECT MAX(`order`) FROM book_groups where groupId >= 0")
     val maxOrder: Int
 

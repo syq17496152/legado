@@ -89,3 +89,19 @@ fun SearchBook.stableSearchBookKey(): String {
         else -> "$sourceKey|$time"
     }
 }
+
+/**
+ * 按 [stableSearchBookKey] 去重（保留首次出现，顺序不变）。
+ *
+ * 为什么需要：搜索结果是**流式多批**回调，若某批里同一 (源|bookUrl) 出现两次
+ * （书源自身返回重复、或重试与正常结果叠加），Compose `LazyColumn` 的 key 会撞车并抛
+ * `IllegalArgumentException: Key ... was already used` 直接崩页。渲染前统一去重可根治。
+ */
+fun Collection<SearchBook>.distinctByStableKey(): List<SearchBook> {
+    if (size <= 1) return toList()
+    val result = linkedMapOf<String, SearchBook>()
+    forEach { book ->
+        result.putIfAbsent(book.stableSearchBookKey(), book)
+    }
+    return result.values.toList()
+}

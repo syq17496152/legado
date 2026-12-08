@@ -11,12 +11,12 @@ import io.legado.app.base.VMBaseActivity
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.constant.AppLog
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.model.CheckRssSource
 import io.legado.app.model.ImportCheck
 import io.legado.app.model.QualityCheckSession
+import io.legado.app.service.kernel.RssSourceKernel
 import io.legado.app.ui.association.ImportRssSourceDialog
 import io.legado.app.ui.association.showShibbolethDialog
 import io.legado.app.ui.book.source.manage.SourceQualityReportActivity
@@ -24,6 +24,7 @@ import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.config.ImportCheckConfigDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.qrcode.QrCodeResult
+import io.legado.app.ui.rss.source.edit.RssJsSourceEditActivity
 import io.legado.app.ui.rss.source.edit.RssSourceEditActivity
 import io.legado.app.ui.widget.compose.AppManagementAction
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
@@ -45,22 +46,15 @@ import io.legado.app.utils.showHelp
 import io.legado.app.utils.splitNotBlank
 import io.legado.app.constant.AppPattern
 import io.legado.app.help.rss.RssReadRecordMarker
-import io.legado.app.help.rss.OpmlExporter
-import io.legado.app.help.rss.OpmlImporter
-import io.legado.app.help.rss.OpmlParseResult
-import io.legado.app.help.rss.OpmlParser
-import io.legado.app.utils.EncodingDetect
-import io.legado.app.utils.FileUtils
-import kotlinx.coroutines.withContext
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.startActivity
+import io.legado.app.ui.source.recycle.showRecycleMoveUndo
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 
@@ -108,105 +102,7 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
         }
     }
 
-    // W4 / REQ-19（AD-09）：OPML 导入（与 JSON 导入分开的入口 —— 两者解析器完全不同）
-    private val importOpmlDoc = registerForActivityResult(HandleFileContract()) {
-        it.uri?.let { uri -> importOpml(uri) }
-    }
-
-    // W4 / REQ-19：OPML 整库导出落盘回调（与既有 JSON 导出回执分开，避免串用 DirectLink 提示）
-    private val exportOpmlDoc = registerForActivityResult(HandleFileContract()) {
-        if (it.uri != null) {
-            toastOnUi(getString(R.string.opml_export_done, appDb.rssSourceDao.all.size))
-        }
-    }
-
-    /**
-     * W4 / REQ-19：导入 OPML —— 读取（**带上限**，防超大文件 OOM）→ 解析 → 落库 → 回执。
-     *
-     * 编码复用 REQ-09 链：先按 XML 声明里的 `encoding=` 判定，命中 GB 系则走
-     * `EncodingDetect.resolveEncode`（GBK/GB2312 → GB18030 降级），否则默认 UTF-8。
-     */
-    private fun importOpml(uri: android.net.Uri) {
-        lifecycleScope.launch {
-            val bytes = withContext(IO) { readBounded(uri) }
-            if (bytes == null) {
-                toastOnUi(R.string.opml_error_too_large)
-                return@launch
-            }
-            val charset = withContext(IO) { detectOpmlCharset(bytes) }
-            when (val result = withContext(IO) { OpmlParser.parse(bytes, charset) }) {
-                is OpmlParseResult.Ok -> {
-                    val outcome = withContext(IO) {
-                        OpmlImporter.import(result.feeds, result.flattenedGroups)
-                    }
-                    toastOnUi(getString(R.string.opml_import_done, outcome.inserted + outcome.merged))
-                    if (outcome.flattenedGroups > 0) {
-                        toastOnUi(getString(R.string.opml_import_flattened, outcome.flattenedGroups))
-                    }
-                }
-
-                is OpmlParseResult.Error -> toastOnUi(
-                    when (result.reason) {
-                        OpmlParseResult.Reason.TOO_LARGE -> R.string.opml_error_too_large
-                        OpmlParseResult.Reason.TOO_DEEP -> R.string.opml_error_depth
-                        OpmlParseResult.Reason.EMPTY -> R.string.opml_error_empty
-                        OpmlParseResult.Reason.INVALID -> R.string.opml_error_parse
-                    }
-                )
-            }
-        }
-    }
-
-    /** 读取上限受控（超过 [OpmlParser.MAX_BYTES] 立即停止并返回 null）。 */
-    private fun readBounded(uri: android.net.Uri): ByteArray? {
-        val input = contentResolver.openInputStream(uri) ?: return null
-        return input.use { stream ->
-            val out = java.io.ByteArrayOutputStream()
-            val chunk = ByteArray(64 * 1024)
-            var total = 0
-            while (true) {
-                val read = stream.read(chunk)
-                if (read <= 0) break
-                total += read
-                if (total > OpmlParser.MAX_BYTES) return@use null
-                out.write(chunk, 0, read)
-            }
-            out.toByteArray()
-        }
-    }
-
-    /** OPML 字符集：优先 XML 声明的 encoding，GB 系按 REQ-09 链降级，其余 UTF-8。 */
-    private fun detectOpmlCharset(bytes: ByteArray): java.nio.charset.Charset {
-        val head = String(bytes, 0, minOf(bytes.size, 256), Charsets.ISO_8859_1)
-        val declared = Regex("""encoding\s*=\s*["']([^"']+)["']""")
-            .find(head)?.groupValues?.getOrNull(1)
-        val name = EncodingDetect.resolveEncode(declared, bytes)
-        return runCatching { java.nio.charset.Charset.forName(name) }.getOrDefault(Charsets.UTF_8)
-    }
-
-    /**
-     * W4 / REQ-19：整库导出 OPML（UTF-8 + XML 声明）；落盘后交 SAF 选择目标位置。
-     */
-    private fun exportOpmlLibrary() {
-        val sources = appDb.rssSourceDao.all
-        if (sources.isEmpty()) {
-            toastOnUi(R.string.opml_error_empty)
-            return
-        }
-        lifecycleScope.launch {
-            val file = withContext(IO) {
-                val path = "${filesDir}/rssLibrary.opml"
-                FileUtils.delete(path)
-                FileUtils.createFileWithReplace(path).apply {
-                    writeText(OpmlExporter.export(sources), Charsets.UTF_8)
-                }
-            }
-            exportOpmlDoc.launch {
-                mode = HandleFileContract.EXPORT
-                fileData = HandleFileContract.FileData("rssLibrary.opml", file, "text/xml")
-            }
-        }
-    }
+    // 6.1（AD-11）：前端 OPML 导入/导出入口已删除；OPML 内核仍由 RssSourceKernel/Web/MCP 复用。
 
     // ui-theme-governance-polish P6：管理族宿主接入背景透明度（1.5 封闭清单成员）
     override fun manageBackgroundAlphaEnabled(): Boolean = true
@@ -234,12 +130,12 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
                         AppManagementAction(
                             text = getString(R.string.menu_action_group),
                             iconRes = R.drawable.ic_groups,
-                            onClick = ::showFilterMenu
+                            menuActions = ::pageGroupMenuActions
                         ),
                         AppManagementAction(
-                            text = getString(R.string.add),
+                            text = getString(R.string.rss_source_add_rules),
                             iconRes = R.drawable.ic_add,
-                            onClick = { startActivity<RssSourceEditActivity>() }
+                            menuActions = ::addSourceMenuActions
                         ),
                         AppManagementAction(
                             text = getString(R.string.more_menu),
@@ -290,6 +186,10 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
                             onClick = ::checkSelectedInterval
                         ),
                         AppManagementAction(
+                            text = getString(R.string.move_selected_to_recycle_bin),
+                            onClick = ::selectionMoveToRecycleBin
+                        ),
+                        AppManagementAction(
                             text = getString(R.string.delete),
                             danger = true,
                             onClick = ::delSourceDialog
@@ -319,36 +219,43 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
         }
     }
 
-    private fun showFilterMenu() {
-        val fixedLabels = listOf(
-            getString(R.string.group_manage),
-            getString(R.string.enabled),
-            getString(R.string.disabled),
-            getString(R.string.need_login),
-            getString(R.string.no_group)
+    /**
+     * 「分组」顶栏菜单（2026-11-18 用户报障「点分组图标没有弹窗」）：
+     * 由「DialogFragment 动作列表」改为顶栏锚定弹出菜单（与 ⋮ 溢出菜单同一渲染链路），
+     * 不依赖 FragmentManager 状态；分组条目过多时由弹出层自身滚动，规避原 64 项上限抛错风险。
+     */
+    private fun pageGroupMenuActions(): List<AppManagementMenuAction> {
+        return buildRssGroupMenuActions(
+            groupManageLabel = getString(R.string.group_manage),
+            filters = listOf(
+                getString(R.string.enabled) to getString(R.string.enabled),
+                getString(R.string.disabled) to getString(R.string.disabled),
+                getString(R.string.need_login) to getString(R.string.need_login),
+                getString(R.string.no_group) to getString(R.string.no_group)
+            ),
+            groups = groups.toList(),
+            onGroupManage = { showDialogFragment<GroupManageDialog>() },
+            onFilterQuery = ::updateSearchQuery
         )
-        val labels = fixedLabels + groups
-        showComposeActionListDialog(
-            title = getString(R.string.menu_action_group),
-            labels = labels
-        ) { index ->
-            when (index) {
-                0 -> showDialogFragment<GroupManageDialog>()
-                1 -> updateSearchQuery(getString(R.string.enabled))
-                2 -> updateSearchQuery(getString(R.string.disabled))
-                3 -> updateSearchQuery(getString(R.string.need_login))
-                4 -> updateSearchQuery(getString(R.string.no_group))
-                else -> updateSearchQuery("group:${labels[index]}")
-            }
-        }
     }
+
+    /** 「添加」下拉：新建订阅源 / 新建 JS 订阅源（对齐书源管理页）。 */
+    private fun addSourceMenuActions(): List<AppManagementMenuAction> = listOf(
+        AppManagementMenuAction(getString(R.string.rss_source_add_rules)) {
+            startActivity<RssSourceEditActivity>()
+        },
+        AppManagementMenuAction(getString(R.string.rss_source_add_javascript)) {
+            startActivity<RssJsSourceEditActivity> { }
+        }
+    )
 
     private fun pageMenuActions(): List<AppManagementMenuAction> {
         return listOf(
             AppManagementMenuAction(getString(R.string.import_local)) {
                 importDoc.launch {
                     mode = HandleFileContract.FILE
-                    allowExtensions = arrayOf("txt", "json")
+                    // js-rss-source AD-07：本地导入支持单文件 JS 订阅源（与书源导入对齐）
+                    allowExtensions = arrayOf("txt", "json", "js")
                 }
             },
             AppManagementMenuAction(getString(R.string.import_on_line)) {
@@ -363,13 +270,7 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
             AppManagementMenuAction(getString(R.string.import_check_config)) {
                 showDialogFragment(ImportCheckConfigDialog())
             },
-            // W4 / REQ-19（AD-09）：导入 OPML（插在「导入校验配置」之后，与设计给定的挂载位一致）
-            AppManagementMenuAction(getString(R.string.opml_import)) {
-                importOpmlDoc.launch {
-                    mode = HandleFileContract.FILE
-                    allowExtensions = arrayOf("opml", "xml")
-                }
-            },
+            // 6.1（AD-11）：OPML 导入入口已从管理页移除（内核保留，Web/MCP 仍可导出）
             // W4 / REQ-18：一键全标已读（双入口之一；另一处在文章阅读页「本订阅标为已读」）
             // 范围语义：本页提供「全部订阅源」与「按分组」两种，避免用户误以为只影响当前可见项
             AppManagementMenuAction(getString(R.string.rss_mark_read_all)) {
@@ -401,10 +302,7 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
             AppManagementMenuAction(getString(R.string.quality_report_title)) {
                 showQualityReportScopeDialog()
             },
-            // W4 / REQ-19（AD-09）：导出 OPML（整库）—— 既有「导出选中项」只导选中项，不适用整库
-            AppManagementMenuAction(getString(R.string.opml_export_library)) {
-                exportOpmlLibrary()
-            },
+            // 6.1（AD-11）：OPML 整库导出入口已从管理页移除（内核保留，Web/MCP 仍可导出）
             AppManagementMenuAction(getString(R.string.help)) {
                 showHelp("SourceMRssHelp")
             }
@@ -443,8 +341,8 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
             .setItems(options) { _, which ->
                 lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     val sources = when (which) {
-                        1 -> appDb.rssSourceDao.getRssSources(*selectedUrls.value.toTypedArray())
-                        else -> appDb.rssSourceDao.flowAll().first()
+                        1 -> RssSourceKernel.sourcesByUrls(selectedUrls.value.toList())
+                        else -> RssSourceKernel.sources()
                     }
                     if (sources.isEmpty()) {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -466,7 +364,7 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
 
     private fun initGroupFlow() {
         lifecycleScope.launch {
-            appDb.rssSourceDao.flowGroups().conflate().collect {
+            RssSourceKernel.flowGroups().conflate().collect {
                 groups.clear()
                 groups.addAll(it)
             }
@@ -600,32 +498,32 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
         sourceFlowJob = lifecycleScope.launch {
             when {
                 searchKey.isNullOrBlank() -> {
-                    appDb.rssSourceDao.flowAll()
+                    RssSourceKernel.flowAll()
                 }
 
                 searchKey == getString(R.string.enabled) -> {
-                    appDb.rssSourceDao.flowEnabled()
+                    RssSourceKernel.flowEnabled()
                 }
 
                 searchKey == getString(R.string.disabled) -> {
-                    appDb.rssSourceDao.flowDisabled()
+                    RssSourceKernel.flowDisabled()
                 }
 
                 searchKey == getString(R.string.need_login) -> {
-                    appDb.rssSourceDao.flowLogin()
+                    RssSourceKernel.flowLogin()
                 }
 
                 searchKey == getString(R.string.no_group) -> {
-                    appDb.rssSourceDao.flowNoGroup()
+                    RssSourceKernel.flowNoGroup()
                 }
 
                 searchKey.startsWith("group:") -> {
                     val key = searchKey.substringAfter("group:")
-                    appDb.rssSourceDao.flowGroupSearch(key)
+                    RssSourceKernel.flowGroupSearch(key)
                 }
 
                 else -> {
-                    appDb.rssSourceDao.flowSearch(searchKey)
+                    RssSourceKernel.flowSearch(searchKey)
                 }
             }.catch {
                 AppLog.put("订阅源管理界面更新数据出错", it)
@@ -750,6 +648,42 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
     private fun getSelectedSources(): List<RssSource> {
         val urls = selectedUrls.value
         return sourcesState.filter { it.sourceUrl in urls }
+    }
+
+    /** 批量移入回收站：提示「文章将被永久删除，还原仅恢复源配置」。 */
+    private fun selectionMoveToRecycleBin() {
+        val selection = getSelectedSources()
+        if (selection.isEmpty()) return
+        val urls = selection.map { it.sourceUrl }
+        lifecycleScope.launch {
+            val articleCount = kotlinx.coroutines.withContext(IO) {
+                io.legado.app.help.source.SourceRecycleBinHelp.countRssArticlesForSources(urls)
+            }
+            val message = buildString {
+                append(getString(R.string.move_to_recycle_bin_msg))
+                if (articleCount > 0) {
+                    append("\n")
+                    append(getString(R.string.recycle_bin_move_rss_articles, articleCount))
+                }
+            }
+            showComposeConfirmDialog(
+                title = getString(R.string.draw),
+                message = message,
+                positiveText = getString(R.string.yes),
+                negativeText = getString(R.string.no),
+                onPositive = {
+                    viewModel.moveToRecycleBin(selection)
+                    selectedUrls.value = emptySet()
+                    isSelectMode.value = false
+                    showRecycleMoveUndo(
+                        binding.root,
+                        io.legado.app.help.source.SourceRecycleBinHelp.TYPE_RSS_SOURCE,
+                        urls,
+                        selection.size
+                    )
+                }
+            )
+        }
     }
 
     private fun checkSelectedInterval() {

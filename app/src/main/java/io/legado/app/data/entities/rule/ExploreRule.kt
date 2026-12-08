@@ -19,7 +19,15 @@ data class ExploreRule(
     override var updateTime: String? = null,
     override var bookUrl: String? = null,
     override var coverUrl: String? = null,
-    override var wordCount: String? = null
+    override var wordCount: String? = null,
+    /**
+     * 参数式翻页的参数名（W4-5.13 / R-MD3-02）。
+     *
+     * 仅当发现页地址是「纯 URL」时才生效（不含 `{{}}` / `<...>` / JS / 逗号参数段），
+     * 此时服务端会按 `?page=2` 追加或替换（见 `ExplorePageParam`）。
+     * 不填则默认 `page`；填了也不会影响含 `{{page}}` 的旧书源（两者互斥）。
+     */
+    var pageParam: String? = null
 ) : BookListRule, Parcelable {
 
     companion object {

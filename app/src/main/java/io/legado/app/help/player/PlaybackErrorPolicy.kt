@@ -25,6 +25,12 @@ enum class PlaybackErrorKind {
     /** 解码类（含 DRM / 音轨）：**不可自愈，换线无意义** —— 直接终止。 */
     DECODE,
 
+    /**
+     * 确定性不可解码（CT-01）：容器声明了本机解码器不支持的编码（如 ByteVC2/VVC/H.266），
+     * 换线路/换档位必然复现 ⇒ 终止且**不消耗预算**；UI 应隐藏「重试」。
+     */
+    UNSUPPORTED_CODEC,
+
     /** 直播落后窗口：追帧即愈（仅直播流会产生该错误码）。 */
     LIVE_WINDOW,
 
@@ -92,10 +98,7 @@ object PlaybackErrorPolicy {
         PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> PlaybackErrorKind.PARSE
 
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-        PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
         PlaybackException.ERROR_CODE_DECODING_FAILED,
-        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
         PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
         PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
         PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
@@ -111,6 +114,12 @@ object PlaybackErrorPolicy {
         PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR,
         PlaybackException.ERROR_CODE_DRM_LICENSE_EXPIRED -> PlaybackErrorKind.DECODE
 
+        // CT-01：编码能力不足/不受支持属于确定性失败，单独成类（不重试、不换线）
+        PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
+            PlaybackErrorKind.UNSUPPORTED_CODEC
+
         PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> PlaybackErrorKind.LIVE_WINDOW
 
         else -> PlaybackErrorKind.UNKNOWN
@@ -125,7 +134,7 @@ object PlaybackErrorPolicy {
      * | LIVE_WINDOW | SELF_HEAL | 追帧即愈，换源无意义 |
      * | NETWORK | SELF_HEAL | 抖动类，同源重试可恢复 |
      * | HTTP_STATUS / RESOURCE / PARSE | DEGRADE | 当前链接不可用，须换链 |
-     * | DECODE / UNKNOWN | ABORT | 不可自愈，换线必然复现 |
+     * | DECODE / UNSUPPORTED_CODEC / UNKNOWN | ABORT | 不可自愈，换线必然复现 |
      */
     fun actionOf(kind: PlaybackErrorKind): PlaybackErrorAction = when (kind) {
         PlaybackErrorKind.LIVE_WINDOW,
@@ -136,6 +145,7 @@ object PlaybackErrorPolicy {
         PlaybackErrorKind.PARSE -> PlaybackErrorAction.DEGRADE
 
         PlaybackErrorKind.DECODE,
+        PlaybackErrorKind.UNSUPPORTED_CODEC,
         PlaybackErrorKind.UNKNOWN -> PlaybackErrorAction.ABORT
     }
 

@@ -13,11 +13,11 @@ import io.legado.app.base.VMBaseActivity
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.constant.AppLog
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.service.kernel.ReplaceRuleKernel
 import io.legado.app.ui.association.ImportReplaceRuleDialog
 import io.legado.app.ui.association.showShibbolethDialog
 import io.legado.app.ui.file.HandleFileContract
@@ -30,6 +30,7 @@ import io.legado.app.ui.widget.compose.replaceByIndex
 import io.legado.app.ui.widget.compose.replaceFirst
 import io.legado.app.ui.widget.compose.replaceMatching
 import io.legado.app.ui.widget.compose.showComposeActionListDialog
+import io.legado.app.ui.source.recycle.showRecycleMoveUndo
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.utils.ACache
@@ -166,6 +167,10 @@ class ReplaceRuleActivity : VMBaseActivity<ViewBinding, ReplaceRuleViewModel>() 
                         onClick = ::exportSelected
                     ),
                     AppManagementAction(
+                        text = getString(R.string.move_selected_to_recycle_bin),
+                        onClick = ::selectionMoveToRecycleBin
+                    ),
+                    AppManagementAction(
                         text = getString(R.string.delete),
                         danger = true,
                         onClick = ::onClickSelectBarMainAction
@@ -227,28 +232,28 @@ class ReplaceRuleActivity : VMBaseActivity<ViewBinding, ReplaceRuleViewModel>() 
         replaceRuleFlowJob = lifecycleScope.launch {
             when {
                 searchKey.isNullOrEmpty() -> {
-                    appDb.replaceRuleDao.flowAll()
+                    ReplaceRuleKernel.allRulesFlow()
                 }
 
                 searchKey == getString(R.string.enabled) -> {
-                    appDb.replaceRuleDao.flowEnabled()
+                    ReplaceRuleKernel.enabledRulesFlow()
                 }
 
                 searchKey == getString(R.string.disabled) -> {
-                    appDb.replaceRuleDao.flowDisabled()
+                    ReplaceRuleKernel.disabledRulesFlow()
                 }
 
                 searchKey == getString(R.string.no_group) -> {
-                    appDb.replaceRuleDao.flowNoGroup()
+                    ReplaceRuleKernel.noGroupRulesFlow()
                 }
 
                 searchKey.startsWith("group:") -> {
                     val key = searchKey.substringAfter("group:")
-                    appDb.replaceRuleDao.flowGroupSearch("%$key%")
+                    ReplaceRuleKernel.groupRulesFlow("%$key%")
                 }
 
                 else -> {
-                    appDb.replaceRuleDao.flowSearch("%$searchKey%")
+                    ReplaceRuleKernel.searchRulesFlow("%$searchKey%")
                 }
             }.catch {
                 AppLog.put("替换规则管理界面更新数据出错", it)
@@ -268,7 +273,7 @@ class ReplaceRuleActivity : VMBaseActivity<ViewBinding, ReplaceRuleViewModel>() 
 
     private fun observeGroupData() {
         lifecycleScope.launch {
-            appDb.replaceRuleDao.flowGroups().collect {
+            ReplaceRuleKernel.groupsFlow().collect {
                 groups.clear()
                 groups.addAll(it)
             }
@@ -401,6 +406,18 @@ class ReplaceRuleActivity : VMBaseActivity<ViewBinding, ReplaceRuleViewModel>() 
                 setResult(RESULT_OK)
                 viewModel.toBottom(rule)
             },
+            AppManagementMenuAction(getString(R.string.move_to_recycle_bin)) {
+                showComposeConfirmDialog(
+                    title = getString(R.string.draw),
+                    message = getString(R.string.move_to_recycle_bin_msg) + "\n" + rule.name,
+                    positiveText = getString(R.string.ok),
+                    negativeText = getString(R.string.cancel),
+                    onPositive = {
+                        setResult(RESULT_OK)
+                        viewModel.moveToRecycleBin(rule)
+                    }
+                )
+            },
             AppManagementMenuAction(
                 text = getString(R.string.delete),
                 danger = true
@@ -417,6 +434,20 @@ class ReplaceRuleActivity : VMBaseActivity<ViewBinding, ReplaceRuleViewModel>() 
                     }
                 )
             }
+        )
+    }
+
+    /** 批量移入回收站。 */
+    private fun selectionMoveToRecycleBin() {
+        val selection = getSelectedRules()
+        if (selection.isEmpty()) return
+        viewModel.moveToRecycleBin(selection)
+        selectAll(false)
+        showRecycleMoveUndo(
+            binding.root,
+            io.legado.app.help.source.SourceRecycleBinHelp.TYPE_REPLACE_RULE,
+            selection.map { it.id.toString() },
+            selection.size
         )
     }
 

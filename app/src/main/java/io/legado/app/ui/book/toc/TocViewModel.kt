@@ -49,16 +49,19 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
         }
     }
 
+    /**
+     * R-07：目录反向**显示**开关切换 —— 只写展示标志，绝不重排 chapter 表。
+     *
+     * 为什么不再动 `book.config.reverseToc`：那是**存储**语义标志（拉取目录时决定表的
+     * 物理顺序，见 `BookChapterList`）。旧实现 `reversed()` 后重写每行 `index` 再整表 insert，
+     * 会让书签 / 进度 / 章节缓存全部按错位索引定位。现在顺序由
+     * [TocReversePolicy.reverseForDisplay] 在展示层计算，index 恒定不变。
+     */
     fun reverseToc(success: (book: Book) -> Unit) {
         execute {
             bookData.value?.apply {
-                setReverseToc(!getReverseToc())
-                val toc = appDb.bookChapterDao.getChapterList(bookUrl)
-                val newToc = toc.reversed()
-                newToc.forEachIndexed { index, bookChapter ->
-                    bookChapter.index = index
-                }
-                appDb.bookChapterDao.insert(*newToc.toTypedArray())
+                setTocReverseDisplay(!getTocReverseDisplay())
+                appDb.bookDao.update(this)
             }
         }.onSuccess {
             it?.let(success)

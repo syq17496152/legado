@@ -181,22 +181,20 @@ class RssArticlesFragment() : RssArticlesShellFragment<RssArticlesViewModel>(),
             initViewListView()
         }
         refreshLayout.setOnRefreshListener {
+            // NF-07 O2：手动刷新必须绕过结果缓存（设计 §1.4）
+            io.legado.app.help.cache.RssResultCache.clear()
             loadArticles()
         }
-        if (isPreload) {
-            refreshLayout.post {
-                refreshLayout.isRefreshing = !embeddedInModernRss
-                loadArticles()
-            }
-            return@run
-        }
+        // NB-07：预加载页也只在 RESUMED 时发起请求。
+        // 此前 isPreload 分支无条件请求 ⇒ 离屏页同样打网络（实测「停手后仍有同源列表请求」），
+        // 且与可见页抢并发；改为统一走可见性守卫，只在真正展示时加载。
         viewLifecycleOwner.lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 refreshLayout.isRefreshing = !embeddedInModernRss
                 loadArticles()
                 this@launch.cancel()
             }
-        } //只刷新可见页面,非预加载时使用
+        } //只刷新可见页面
     }
 
     /**

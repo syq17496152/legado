@@ -102,6 +102,8 @@ data class ReadMenuTitleBarActions(
     val onImageStyleClick: () -> Unit,
     val onUpdateTocClick: () -> Unit,
     val onParagraphRuleClick: () -> Unit,
+    /** AD-26：段落阅读模式（补齐 Compose 入口；XML `menu_paragraph_mode` 早已有） */
+    val onParagraphModeClick: () -> Unit,
     val onEffectiveReplacesClick: () -> Unit,
     val onLogClick: () -> Unit,
     val onHelpClick: () -> Unit,
@@ -230,33 +232,51 @@ fun ReadMenuTitleBar(
                         )
                     }
                     .clickable {
+                        // AD-26：「正文处理」二级菜单与一级共用同一锚点；
+                        // ModernActionPopup.show() 内部会 dismiss 传进来的 previousPopup（当前一级弹窗），
+                        // 所以这里无需手动 dismiss，只需把 popupHandle 透传下去。
                         val overflowActions = buildOverflowActions(
                             isLocalBook = state.isLocalBook,
                             isEpub = state.isEpub,
                             isLocalTxt = state.isLocalTxt,
                             isEpubCoreMode = state.isEpubCoreMode,
+                            onContentProcessClick = {
+                                val bounds = anchorBounds
+                                popupHandle = ModernActionPopup.show(
+                                    context,
+                                    bounds.left.toInt(),
+                                    bounds.top.toInt(),
+                                    bounds.right.toInt(),
+                                    bounds.bottom.toInt(),
+                                    buildContentProcessActions(
+                                        isEpub = state.isEpub,
+                                        onEditContentClick = actions.onEditContentClick,
+                                        onChangeReplaceRuleClick = actions.onChangeReplaceRuleClick,
+                                        onSameTitleRemovedClick = actions.onSameTitleRemovedClick,
+                                        onReSegmentClick = actions.onReSegmentClick,
+                                        onDelRubyTagClick = actions.onDelRubyTagClick,
+                                        onDelHTagClick = actions.onDelHTagClick,
+                                        onParagraphRuleClick = actions.onParagraphRuleClick,
+                                        onParagraphModeClick = actions.onParagraphModeClick,
+                                        onEffectiveReplacesClick = actions.onEffectiveReplacesClick
+                                    ),
+                                    popupHandle
+                                )
+                            },
                             onAddBookmarkClick = actions.onAddBookmarkClick,
-                            onEditContentClick = actions.onEditContentClick,
                             onPageAnimClick = actions.onPageAnimClick,
                             onMenuEditClick = actions.onMenuEditClick,
                             onGetProgressClick = actions.onGetProgressClick,
                             onCoverProgressClick = actions.onCoverProgressClick,
                             onReverseContentClick = actions.onReverseContentClick,
                             onSimulatedReadingClick = actions.onSimulatedReadingClick,
-                            onChangeReplaceRuleClick = actions.onChangeReplaceRuleClick,
-                            onSameTitleRemovedClick = actions.onSameTitleRemovedClick,
-                            onReSegmentClick = actions.onReSegmentClick,
                             onImageStyleClick = actions.onImageStyleClick,
                             onUpdateTocClick = actions.onUpdateTocClick,
-                            onParagraphRuleClick = actions.onParagraphRuleClick,
-                            onEffectiveReplacesClick = actions.onEffectiveReplacesClick,
                             onLogClick = actions.onLogClick,
                             onHelpClick = actions.onHelpClick,
                             onHighlightRuleClick = actions.onHighlightRuleClick,
                             onSetCharsetClick = actions.onSetCharsetClick,
                             onTocRegexClick = actions.onTocRegexClick,
-                            onDelRubyTagClick = actions.onDelRubyTagClick,
-                            onDelHTagClick = actions.onDelHTagClick,
                             onAiPurifyClick = actions.onAiPurifyClick,
                             onRollbackSourceClick = actions.onRollbackSourceClick,
                             onEpubScheduleModeClick = actions.onEpubScheduleModeClick
@@ -832,28 +852,22 @@ private fun buildOverflowActions(
     isEpub: Boolean,
     isLocalTxt: Boolean,
     isEpubCoreMode: Boolean,
+    /** AD-26：点击「正文处理」时由调用处弹二级菜单（同锚点，透传 popupHandle） */
+    onContentProcessClick: () -> Unit,
     onAddBookmarkClick: () -> Unit,
-    onEditContentClick: () -> Unit,
     onPageAnimClick: () -> Unit,
     onMenuEditClick: () -> Unit,
     onGetProgressClick: () -> Unit,
     onCoverProgressClick: () -> Unit,
     onReverseContentClick: () -> Unit,
     onSimulatedReadingClick: () -> Unit,
-    onChangeReplaceRuleClick: () -> Unit,
-    onSameTitleRemovedClick: () -> Unit,
-    onReSegmentClick: () -> Unit,
     onImageStyleClick: () -> Unit,
     onUpdateTocClick: () -> Unit,
-    onParagraphRuleClick: () -> Unit,
-    onEffectiveReplacesClick: () -> Unit,
     onLogClick: () -> Unit,
     onHelpClick: () -> Unit,
     onHighlightRuleClick: () -> Unit,
     onSetCharsetClick: () -> Unit,
     onTocRegexClick: () -> Unit,
-    onDelRubyTagClick: () -> Unit,
-    onDelHTagClick: () -> Unit,
     onEpubScheduleModeClick: () -> Unit,
     /** Q-N4：AI 净化（读菜单溢出列表，紧邻「替换净化」） */
     onAiPurifyClick: () -> Unit,
@@ -861,6 +875,8 @@ private fun buildOverflowActions(
     onRollbackSourceClick: () -> Unit
 ): List<ModernActionPopup.Action> {
     val actions = mutableListOf<ModernActionPopup.Action>()
+    // AD-26：「正文处理」聚合 9 项低频正文操作（一级不再平铺）
+    actions.add(ModernActionPopup.Action(title = "正文处理", invoke = onContentProcessClick))
     if (isLocalTxt) {
         actions.add(ModernActionPopup.Action(title = "TXT目录规则", invoke = onTocRegexClick))
     }
@@ -873,7 +889,6 @@ private fun buildOverflowActions(
     }
     actions.add(ModernActionPopup.Action(title = "添加书签", invoke = onAddBookmarkClick))
     actions.add(ModernActionPopup.Action(title = "高亮规则管理", invoke = onHighlightRuleClick))
-    actions.add(ModernActionPopup.Action(title = "编辑内容", invoke = onEditContentClick))
     actions.add(ModernActionPopup.Action(title = "翻页动画", invoke = onPageAnimClick))
     actions.add(ModernActionPopup.Action(title = "菜单编辑", invoke = onMenuEditClick))
     if (!isLocalBook) {
@@ -882,6 +897,36 @@ private fun buildOverflowActions(
     }
     actions.add(ModernActionPopup.Action(title = "反转内容", invoke = onReverseContentClick))
     actions.add(ModernActionPopup.Action(title = "模拟追读", invoke = onSimulatedReadingClick))
+    // Q-N4：贴「正文处理」送入的 AI 净化入口（对当前选中文字生效，未选中时给出提示）
+    actions.add(ModernActionPopup.Action(title = "AI 净化选中文字", invoke = onAiPurifyClick))
+    if (isEpubCoreMode) {
+        actions.add(ModernActionPopup.Action(title = "核心调度模式", invoke = onEpubScheduleModeClick))
+    }
+    actions.add(ModernActionPopup.Action(title = "图片样式", invoke = onImageStyleClick))
+    actions.add(ModernActionPopup.Action(title = "更新目录", invoke = onUpdateTocClick))
+    actions.add(ModernActionPopup.Action(title = "日志", invoke = onLogClick))
+    actions.add(ModernActionPopup.Action(title = "帮助", invoke = onHelpClick))
+    return actions
+}
+
+/**
+ * AD-26：「正文处理」二级菜单 9 项（与 XML `book_read.xml` 子菜单对齐）。
+ * 可见性规则与 XML 一致：删除注音/H 标签仅 EPUB；段落规则/段落阅读模式仅非 EPUB。
+ */
+private fun buildContentProcessActions(
+    isEpub: Boolean,
+    onEditContentClick: () -> Unit,
+    onChangeReplaceRuleClick: () -> Unit,
+    onSameTitleRemovedClick: () -> Unit,
+    onReSegmentClick: () -> Unit,
+    onDelRubyTagClick: () -> Unit,
+    onDelHTagClick: () -> Unit,
+    onParagraphRuleClick: () -> Unit,
+    onParagraphModeClick: () -> Unit,
+    onEffectiveReplacesClick: () -> Unit
+): List<ModernActionPopup.Action> {
+    val actions = mutableListOf<ModernActionPopup.Action>()
+    actions.add(ModernActionPopup.Action(title = "编辑内容", invoke = onEditContentClick))
     val isReplaceEnabled = io.legado.app.model.ReadBook.book?.getUseReplaceRule() == true
     actions.add(ModernActionPopup.Action(
         title = "替换净化",
@@ -889,8 +934,6 @@ private fun buildOverflowActions(
         persistent = true,
         invoke = onChangeReplaceRuleClick
     ))
-    // Q-N4：贴「替换净化」送入的 AI 净化入口（对当前选中文字生效，未选中时给出提示）
-    actions.add(ModernActionPopup.Action(title = "AI 净化选中文字", invoke = onAiPurifyClick))
     val isSameTitleRemoved = io.legado.app.model.ReadBook.curTextChapter?.sameTitleRemoved == true
     actions.add(ModernActionPopup.Action(
         title = "移除重复标题",
@@ -919,16 +962,15 @@ private fun buildOverflowActions(
             invoke = onDelHTagClick
         ))
     }
-    if (isEpubCoreMode) {
-        actions.add(ModernActionPopup.Action(title = "核心调度模式", invoke = onEpubScheduleModeClick))
-    }
-    actions.add(ModernActionPopup.Action(title = "图片样式", invoke = onImageStyleClick))
-    actions.add(ModernActionPopup.Action(title = "更新目录", invoke = onUpdateTocClick))
     if (!isEpub) {
         actions.add(ModernActionPopup.Action(title = "段落规则", invoke = onParagraphRuleClick))
+        actions.add(ModernActionPopup.Action(
+            title = "段落阅读模式",
+            checked = io.legado.app.help.config.AppConfig.paragraphMode,
+            persistent = true,
+            invoke = onParagraphModeClick
+        ))
     }
     actions.add(ModernActionPopup.Action(title = "起效的替换", invoke = onEffectiveReplacesClick))
-    actions.add(ModernActionPopup.Action(title = "日志", invoke = onLogClick))
-    actions.add(ModernActionPopup.Action(title = "帮助", invoke = onHelpClick))
     return actions
 }

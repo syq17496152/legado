@@ -13,6 +13,8 @@ import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.AppCacheManager
 import io.legado.app.help.ConcurrentRateLimiter
+import io.legado.app.help.cache.ExploreResultCache
+import io.legado.app.help.cache.RssResultCache
 import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.AudioPlay
@@ -22,10 +24,10 @@ import io.legado.app.model.VideoPlay
 import io.legado.app.service.VideoPlayService
 import io.legado.app.ui.video.VideoPlayerActivity
 import io.legado.app.utils.EncoderUtils
-import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.splitNotBlank
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import splitties.init.appCtx
 
 object SourceHelp {
@@ -33,9 +35,7 @@ object SourceHelp {
     private val list18Plus by lazy {
         try {
             return@lazy String(appCtx.assets.open("18PlusList.txt").readBytes())
-                .splitNotBlank("\n").map {
-                    EncoderUtils.base64Decode(it)
-                }.toHashSet()
+                .splitNotBlank("\n").map { EncoderUtils.base64Decode(it).trim().lowercase() }.toHashSet()
         } catch (_: Exception) {
             return@lazy emptySet()
         }
@@ -136,11 +136,14 @@ object SourceHelp {
         AppCacheManager.clearSourceVariables()
     }
 
-    private fun deleteBookSourceInternal(key: String) {
+    private fun deleteBookSourceInternal(key: String, recycle: Boolean = true) {
         // B7 回收站：删除前回收（开关关时 recycle 内部直接 return，不影响原行为；runCatching 防回收异常阻断删除）
-        kotlin.runCatching {
-            appDb.bookSourceDao.getBookSource(key)?.let {
-                SourceRecycleBinHelp.recycleBookSources(listOf(it))
+        // recycle=false 用于「显式移入回收站」已提前入库后跳过二次回收
+        if (recycle) {
+            kotlin.runCatching {
+                appDb.bookSourceDao.getBookSource(key)?.let {
+                    SourceRecycleBinHelp.recycleBookSources(listOf(it))
+                }
             }
         }
         removeBookSourceCache(key)
@@ -167,6 +170,30 @@ object SourceHelp {
         AppCacheManager.clearSourceVariables()
     }
 
+    /**
+     * 显式「移入回收站」：强制入库（忽略全局开关）后以 recycle=false 删除，
+     * 避免重复回收；删除后原列表/搜索立即不可见（含查询缓存失效）。
+     */
+    fun moveBookSourcesToRecycleBin(sources: List<BookSource>) {
+        if (sources.isEmpty()) return
+        appDb.runInTransaction {
+            val full = sources.mapNotNull { appDb.bookSourceDao.getBookSource(it.bookSourceUrl) }
+            if (full.isEmpty()) return@runInTransaction
+            SourceRecycleBinHelp.recycleBookSources(full, force = true)
+            full.forEach { deleteBookSourceInternal(it.bookSourceUrl, recycle = false) }
+        }
+        AppCacheManager.clearSourceVariables()
+    }
+
+    /**
+     * 显式「移入回收站」（按部分实体，供 UI 调用）：UI 不直连 DAO —— G-77。
+     */
+    fun moveBookSourcePartsToRecycleBin(parts: List<BookSourcePart>) {
+        if (parts.isEmpty()) return
+        val full = parts.mapNotNull { appDb.bookSourceDao.getBookSource(it.bookSourceUrl) }
+        moveBookSourcesToRecycleBin(full)
+    }
+
     fun deleteRssSources(sources: List<RssSource>) {
         appDb.runInTransaction {
             sources.forEach {
@@ -176,11 +203,14 @@ object SourceHelp {
         AppCacheManager.clearSourceVariables()
     }
 
-    private fun deleteRssSourceInternal(key: String) {
+    private fun deleteRssSourceInternal(key: String, recycle: Boolean = true) {
         // B7 回收站：删除前回收（开关关时 recycle 内部直接 return，不影响原行为；runCatching 防回收异常阻断删除）
-        kotlin.runCatching {
-            appDb.rssSourceDao.getByKey(key)?.let {
-                SourceRecycleBinHelp.recycleRssSources(listOf(it))
+        // recycle=false 用于「显式移入回收站」已提前入库后跳过二次回收
+        if (recycle) {
+            kotlin.runCatching {
+                appDb.rssSourceDao.getByKey(key)?.let {
+                    SourceRecycleBinHelp.recycleRssSources(listOf(it))
+                }
             }
         }
         appDb.rssSourceDao.delete(key)
@@ -206,6 +236,20 @@ object SourceHelp {
         AppCacheManager.clearSourceVariables()
     }
 
+    /**
+     * 显式「移入回收站」（订阅源）：强制入库后以 recycle=false 删除，避免重复回收。
+     */
+    fun moveRssSourcesToRecycleBin(sources: List<RssSource>) {
+        if (sources.isEmpty()) return
+        appDb.runInTransaction {
+            val full = sources.mapNotNull { appDb.rssSourceDao.getByKey(it.sourceUrl) }
+            if (full.isEmpty()) return@runInTransaction
+            SourceRecycleBinHelp.recycleRssSources(full, force = true)
+            full.forEach { deleteRssSourceInternal(it.sourceUrl, recycle = false) }
+        }
+        AppCacheManager.clearSourceVariables()
+    }
+
     fun enableSource(key: String, @SourceType.Type type: Int, enable: Boolean) {
         when (type) {
             SourceType.book -> appDb.bookSourceDao.enable(key, enable)
@@ -224,6 +268,8 @@ object SourceHelp {
         }
         rssSourcesGroup[false]?.let {
             appDb.rssSourceDao.insert(*it.toTypedArray())
+            // NF-07 O2：源内容变化 ⇒ 该源列表结果缓存立即失效
+            it.forEach { source -> RssResultCache.invalidateSource(source.sourceUrl) }
             // R18（B4）：写源入口 ①新增/③批量导入（订阅）
             SourceQueryCache.invalidate()
         }
@@ -238,7 +284,11 @@ object SourceHelp {
         }
         bookSourcesGroup[false]?.let {
             appDb.bookSourceDao.insert(*it.toTypedArray())
-            it.forEach { source -> putBookSourceCache(source.bookSourceUrl, source) }
+            it.forEach { source ->
+                putBookSourceCache(source.bookSourceUrl, source)
+                // NF-07 O2：源内容变化 ⇒ 该源列表结果缓存立即失效
+                ExploreResultCache.invalidateSource(source.bookSourceUrl)
+            }
             // R18（B4）：写源入口 ①新增/③批量导入/⑤内置源自动更新（RuleUpdate 经本函数写入）
             SourceQueryCache.invalidate()
         }
@@ -251,13 +301,27 @@ object SourceHelp {
         if (list18Plus.isEmpty()) {
             return false
         }
-        url ?: return false
-        val baseUrl = NetworkUtils.getBaseUrl(url) ?: return false
-        kotlin.runCatching {
-            val host = baseUrl.split("//", ".").let {
-                if (it.size > 2) "${it[it.lastIndex - 1]}.${it.last()}" else return false
-            }
-            return list18Plus.contains(host)
+        val host = hostOf(url) ?: return false
+        return is18PlusHost(host, list18Plus)
+    }
+
+    /** 取 URL 主机名（去端口、小写）；仅接受 http/https，其余返回 null。 */
+    internal fun hostOf(url: String?): String? = url?.toHttpUrlOrNull()?.host
+
+    /**
+     * 主机名是否命中 18+ 黑名单（纯函数，便于单测）。
+     *
+     * 修复：原实现取 `baseUrl.split("//", ".")` 的**末两段**（如 `co.uk`）比对，导致
+     * ①大小写不同、②带端口、③`.co.uk`/`.com.cn` 这类多级后缀三处均可绕过导入拦截。
+     * 现改为「从任一标签边界起到末尾」的后缀匹配（`a.foo.com` → `a.foo.com`、`foo.com`），
+     * 黑名单项按注册域名登记即可，同时不会把 `evilfoo.com` 误判为 `foo.com`。
+     */
+    internal fun is18PlusHost(host: String, hosts: Set<String>): Boolean {
+        if (hosts.isEmpty()) return false
+        val labels = host.trim().lowercase().split('.').filter { it.isNotEmpty() }
+        if (labels.size < 2) return false
+        for (i in 0..labels.size - 2) {
+            if (hosts.contains(labels.subList(i, labels.size).joinToString("."))) return true
         }
         return false
     }

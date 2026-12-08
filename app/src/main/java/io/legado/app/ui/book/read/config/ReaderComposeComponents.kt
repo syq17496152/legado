@@ -43,6 +43,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.toColorInt
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.book.read.ReaderChromePalette
+import io.legado.app.utils.ColorUtils
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.ui.book.read.ReadBookActivity
@@ -82,14 +84,46 @@ fun rememberReaderMenuDialogStyle(bgColor: Int): AppDialogStyle {
     val context = LocalContext.current
     val base = rememberAppDialogStyle()
     val palette = ReaderSheetStyle.resolve(context, bgColor)
+    // CT-F-04 / 8F.2.2：菜单 chrome 的文字/强调/分隔统一走阅读页调色板，
+    // 保证自定义背景图下 ink 仍满足 WCAG（普通 ≥4.5、墨水屏 ≥7）；表面/字段面沿用既有取色链。
+    val surfaceIsDark = !ColorUtils.isColorLight(palette.surface)
+    val ink = Color(
+        readerChromeInk(
+            surfaceArgb = palette.surface,
+            accentArgb = palette.accentColor,
+            isDark = surfaceIsDark,
+            isEInk = AppConfig.isEInkMode
+        )
+    )
     return base.copy(
         surface = Color(palette.surface),
         fieldSurface = Color(palette.panel),
-        primaryText = Color(palette.textColor),
-        secondaryText = Color(palette.secondaryTextColor),
+        primaryText = ink,
+        secondaryText = ink.copy(alpha = 0.62f),
         accent = Color(palette.accentColor),
-        stroke = Color(palette.stroke)
+        stroke = ink.copy(alpha = 0.10f)
     )
+}
+
+/**
+ * CT-F-04 / 8F.2.2：菜单级 ink 派生（纯函数，JVM 可测）。
+ *
+ * 以菜单表面色为 base、主题 accent 为 primary 计算保证对比度的 ink；
+ * 返回 ARGB，供 View/Compose 两侧共用同一判据。
+ */
+internal fun readerChromeInk(
+    surfaceArgb: Int,
+    accentArgb: Int,
+    isDark: Boolean,
+    isEInk: Boolean
+): Int {
+    return ReaderChromePalette.of(
+        background = Color(surfaceArgb),
+        isDark = isDark,
+        isEInk = isEInk,
+        isOled = false,
+        primary = Color(accentArgb)
+    ).ink.toArgb()
 }
 
 abstract class ReaderBottomSheetComposeDialogFragment : ComposeDialogFragment() {

@@ -65,9 +65,27 @@ def self_test() -> None:
     print("[PASS] self-test（9 条断言）")
 
 
+def check_source(gradle_path: str) -> list:
+    """校验 build.gradle 仍使用「20000 基数 + 两项取 max」口径（AD-08 单一来源断言）。"""
+    try:
+        text = open(gradle_path, "r", encoding="utf-8", errors="replace").read()
+    except OSError as exc:
+        return ["无法读取 %s: %s" % (gradle_path, exc)]
+    problems = []
+    if "20000 + versionCodeBase.replace" not in text:
+        problems.append("build.gradle 缺少 `20000 + versionCodeBase.replace(...)` 时间项")
+    if "20000 + gitCommits" not in text:
+        problems.append("build.gradle 缺少 `20000 + gitCommits` 提交数项")
+    if "max(" not in text:
+        problems.append("build.gradle 未见 max(...) 取大值")
+    return problems
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--self-test", action="store_true", help="只跑内置断言")
+    ap.add_argument("--gradle", default="app/build.gradle", help="build.gradle 路径（--check-source 用）")
+    ap.add_argument("--check-source", action="store_true", help="断言 build.gradle 与本文口径一致")
     ap.add_argument("--release-time", help="yy.MMddHH，如 26.111121")
     ap.add_argument("--commits", type=int, default=0)
     ap.add_argument("--baseline", type=int, action="append", default=[],
@@ -76,6 +94,13 @@ def main() -> int:
     args = ap.parse_args()
 
     self_test()
+    if args.check_source:
+        problems = check_source(args.gradle)
+        if problems:
+            for p in problems:
+                print("[FAIL] %s" % p)
+            return 1
+        print("[PASS] build.gradle 版本号口径与策略一致（20000 基数 + 双项取 max）")
     if args.self_test:
         return 0
 

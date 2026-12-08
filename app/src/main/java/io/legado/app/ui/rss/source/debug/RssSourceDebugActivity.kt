@@ -17,6 +17,7 @@ import io.legado.app.base.VMBaseActivity
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.model.Debug
+import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.source.debug.DebugPhase
 import io.legado.app.ui.source.debug.debugStatusText
 import io.legado.app.ui.source.debug.openDebugFullContent
@@ -26,6 +27,7 @@ import io.legado.app.ui.widget.components.MenuAction
 import io.legado.app.ui.widget.components.TopBarActionRow
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.utils.sendToClip
+import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import java.io.File
 import java.text.SimpleDateFormat
@@ -85,6 +87,7 @@ class RssSourceDebugActivity : VMBaseActivity<ViewBinding, RssSourceDebugModel>(
                         onShowFull = { title, content ->
                             openDebugFullContent(this@RssSourceDebugActivity, title, content)
                         },
+                        onLogin = { openSourceLogin() },
                         onStatusChange = { phase: DebugPhase, stage: String? ->
                             composeStatus = debugStatusText(phase, stage)
                         },
@@ -92,6 +95,18 @@ class RssSourceDebugActivity : VMBaseActivity<ViewBinding, RssSourceDebugModel>(
                     )
                 }
             }
+        }
+    }
+
+    /** WS-H：拉起源登录页（订阅源），登录后回到调试页即可看到 Cookie 数量变化。 */
+    private fun openSourceLogin() {
+        val source = viewModel.rssSource ?: run {
+            toastOnUi("未获取到订阅源")
+            return
+        }
+        startActivity<SourceLoginActivity> {
+            putExtra("type", "rssSource")
+            putExtra("key", source.getKey())
         }
     }
 

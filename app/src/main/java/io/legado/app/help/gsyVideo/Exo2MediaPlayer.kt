@@ -28,17 +28,20 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import io.legado.app.help.exoplayer.CencDrmInitInjectingExtractorsFactory
+import io.legado.app.help.exoplayer.CencDrmErrorPolicy
 import io.legado.app.help.exoplayer.CencDrmSessionProvider
 import io.legado.app.help.exoplayer.CencKeyStore
 import io.legado.app.help.exoplayer.CencLocalFallback
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.exoplayer.HlsKeyDataSourceFactory
 import io.legado.app.help.exoplayer.BufferTierPolicy
+import io.legado.app.help.exoplayer.diagLine
 import io.legado.app.help.exoplayer.CacheSizePolicy
 import io.legado.app.help.exoplayer.DecodeHintPolicy
 import io.legado.app.help.exoplayer.LONG_VIDEO_CACHE_THRESHOLD_MS
 import io.legado.app.help.exoplayer.LivePlaybackPolicy
 import io.legado.app.help.exoplayer.ManifestObserver
+import io.legado.app.help.exoplayer.MediaHeaderRegistry
 import io.legado.app.help.exoplayer.NetworkGate
 import io.legado.app.help.exoplayer.PlayerInstancePool
 import io.legado.app.help.exoplayer.PrebuiltPlayerHolder
@@ -63,6 +66,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import io.legado.app.help.exoplayer.sr.SrCapabilityDetector
+import io.legado.app.help.exoplayer.sr.SrFallbackReason
+import io.legado.app.help.exoplayer.sr.SrPlayerListener
+import io.legado.app.help.exoplayer.sr.SrSession
+import io.legado.app.help.exoplayer.sr.SrSessionRegistry
+import splitties.init.appCtx
 import tv.danmaku.ijk.media.exo2.IjkExo2MediaPlayer
 import tv.danmaku.ijk.media.exo2.demo.EventLogger
 
@@ -88,6 +97,10 @@ internal fun isCencPlaybackActive(currentUrl: String, kid: String?, encryption: 
         currentUrl.startsWith("http")
 
 class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
+    /** 每播放器一个超分会话（随 attach/detach 创建与释放，不写全局单例）。 */
+    private var srSession: SrSession? = null
+    private var srPlayerListener: SrPlayerListener? = null
+
     companion object {
         private const val TAG = "GSYExo2MediaPlayer"
         private const val MAX_POSITION_FOR_SEEK_TO_PREVIOUS: Long = 3000
@@ -223,8 +236,8 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
     var currentUrl: String = ""
 
     /**
-     * E1 优化：当前播放 Headers（per-request 注入，解决防盗链 403/404）
-     * 通过 SPLIT_TAG 拼接到 URL，resolvingDataSource 拆分后注入 okhttpDataFactory
+     * 当前播放 Headers（解决防盗链 403/404）。
+     * T1-19：按 URL 登记到 MediaHeaderRegistry，由 resolvingDataSource 每请求注入。
      */
     var currentHeaders: Map<String, String> = emptyMap()
 
@@ -340,6 +353,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
             if (player.playbackState != Player.STATE_READY) return
             updatePrefetchSnapshot()
             VideoSegmentPrefetcher.topUp(force = false)
+            logBufferDiag("TICK")
             // 完成度联动（R37/AD-26）：本集预取完成后把带宽转下一集（仅 FAST+，每集一次）
             if (VideoSegmentPrefetcher.isEpisodeComplete(prefetchSessionId)) {
                 io.legado.app.model.VideoPlay.onEpisodePrefetchComplete(prefetchSessionId)
@@ -479,13 +493,13 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
         // R4-T9: 优先使用 sniff.finalUrl（重定向后的最终 URL），避免用初始 URL 创建导致再次重定向
         val effectiveUrl = currentSniffResult.finalUrl.ifBlank { url }
         // P0-2: HLS 内部请求 Header 注入
-        // 根因：HlsMediaSource 内部下载 AES-128 密钥和 TS 分片时，使用 okhttpDataFactory 发送请求，
-        // 虽然 ExoPlayerManager 在 prepare 前调用了 setDefaultHeaders，但 applyMediaSourceByType 在降级链重试时
-        // 可能覆盖/丢失 Header。此处双保险：每次创建 MediaSource 前重新注入 currentHeaders。
+        // 根因：HlsMediaSource 内部下载 AES-128 密钥和 TS 分片时，需要通过请求级 Header 带上防盗链信息，
+        // 降级链重试时可能丢失。此处每次创建 MediaSource 前按 URL 重新登记（T1-19）。
         if (currentHeaders.isNotEmpty() || io.legado.app.help.exoplayer.M3u8UrlShape.matches(url)) {
             // HLS AES-128 清单的 key 请求需 Referer（无 Referer 时 URLError）；已有 Referer 不覆盖。
             // 注意用**原始清单 URL**（而非重定向后的 CDN 地址）作 Referer —— 站点校验的是代理域名。
-            ExoPlayerHelper.setDefaultHeaders(
+            MediaHeaderRegistry.put(
+                effectiveUrl,
                 io.legado.app.help.exoplayer.M3u8UrlShape
                     .headersWithHlsReferer(currentHeaders, url)
             )
@@ -570,7 +584,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                 "ExoFallback: createMediaSource failed: ${e.javaClass.simpleName}: ${e.message}, " +
                     "trying next, urlPath=${ExoPlayerHelper.sanitizeUrl(effectiveUrl)}"
             )
-            tryNextFallback()
+            tryNextFallback("create_failed")
         }
     }
 
@@ -583,13 +597,21 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
      *
      * 全部降级失败时触发 VIDEO_PLAY_ERROR 统一错误提示（由 UI 弹"重试/系统浏览器"对话框）
      */
-    private fun tryNextFallback() {
+    private fun tryNextFallback(reason: String = "buffering_timeout") {
         if (currentFallbackIndex < fallbackTypes.size - 1) {
             val beforeContentType = fallbackTypes[currentFallbackIndex]
             currentFallbackIndex++
             val afterContentType = fallbackTypes[currentFallbackIndex]
+            // NB-12b（S7 补齐）：切源原因收口——from/to 是解码形态（非站点身份），URL 只留脱敏路径
+            VideoTrace.event(
+                "switch_source_reason",
+                "from" to beforeContentType,
+                "to" to afterContentType,
+                "reason" to reason,
+                "url" to VideoTrace.urlPath(currentUrl)
+            )
             AppLog.put(
-                "ExoFallback: trigger reason=BUFFERING_TIMEOUT, " +
+                "ExoFallback: trigger reason=$reason, " +
                     "before contentType=$beforeContentType, after contentType=$afterContentType, " +
                     "sameContentType=${beforeContentType == afterContentType}, " +
                     "(${currentFallbackIndex + 1}/${fallbackTypes.size}), " +
@@ -655,6 +677,11 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
         AppLog.put("ExoPlayer scope cancelled, isReleased=true, isScopeCancelled=true, urlPath=${ExoPlayerHelper.sanitizeUrl(currentUrl)}")
     }
 
+    /** video-super-resolution R12：由 VideoPlayer 在 onPrepared 回调渲染表面类型。 */
+    internal fun updateSrRenderType(isTexture: Boolean) {
+        srSession?.setRenderType(isTexture)
+    }
+
     /**
      * T5.1: 将本实例的 listener 挂到播放器实例上（acquire 后调用）
      */
@@ -671,6 +698,22 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
         // video-buffer-prefetch-v2：写缓存 gate 快照（直播判定在 READY 后更新）
         ExoPlayerHelper.currentIsLiveSnapshot = false
         ExoPlayerHelper.currentBackCacheSecSnapshot = VideoPlay.longVideoBackCacheSec
+        // video-super-resolution P1：创建每播放器超分会话并挂尺寸/轨道监听，active 注册到 Registry
+        val session = SrSession(player, appCtx, SrCapabilityDetector.detect(appCtx))
+        srSession = session
+        SrSessionRegistry.setActive(session)
+        // 关闭/回退：立即强制重注入原画（不等 HLS 防抖窗口），开启/切档：走防抖
+        session.onChanged = {
+            if (session.decision.enabled) {
+                VideoPlay.videoManager.applyVideoEffectsIfNeeded()
+            } else {
+                VideoPlay.videoManager.applyImageEnhanceEffects()
+            }
+        }
+        val listener = SrPlayerListener(session)
+        srPlayerListener = listener
+        player.addListener(listener)
+        session.start()
     }
 
     /**
@@ -690,6 +733,14 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
             ExoPlayerHelper.currentIsLiveSnapshot = false
             ExoPlayerHelper.currentBackCacheSecSnapshot = 0
             prefetchTickHandler.removeCallbacks(prefetchTickRunnable)
+            // video-super-resolution P1：解绑超分监听并结束会话
+            srPlayerListener?.let { runCatching { player.removeListener(it) } }
+            srPlayerListener = null
+            srSession?.let {
+                it.stop()
+                SrSessionRegistry.clear(it)
+            }
+            srSession = null
         }.onFailure {
             AppLog.put("detachFromPlayer failed", it)
         }
@@ -865,7 +916,8 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                 // E1 修复（回归修复）：使用 clean URL 让 DefaultMediaSourceFactory 正确检测媒体类型（.m3u8→HlsMediaSource）
                 // E1 原方案 createMediaItem 拼接 SPLIT_TAG(🚧headersJson) 破坏了 URL 后缀检测，
                 // 导致 m3u8 被误认为普通文件用 ProgressiveExtractor 解析，全部报 UnrecognizedInputFormatException(3003)
-                // Headers 注入改为通过 ExoPlayerHelper.setDefaultHeaders 在 prepare 前设置（ExoPlayerManager 已调用，此处双保险）
+                // Headers 注入改为按 URL 登记（MediaHeaderRegistry），由 ResolvingDataSource 按请求注入
+                // （T1-19：不再改写共享工厂默认头，避免多播放器并发互相覆盖）
                 // P1-3b 修复（2026-07-25）：改用 ExoPlayerHelper.createMediaItem 替代裸 MediaItem.Builder()
                 // 根因：play.php 等动态 URL 不以 .m3u8 结尾，DefaultMediaSourceFactory 的 URL 后缀检测失败，
                 // 误用 ProgressiveMediaSource 解析 m3u8 内容报 UnrecognizedInputFormatException(3003)
@@ -932,6 +984,16 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                     }
                     fallbackTypes = buildFallbackTypes(sniff, preferProgressive)
                     currentFallbackIndex = 0
+                    // NB-12b（S7 补齐）：嗅探结果收口（候选数 + 首选形态 + 预检结论；URL 只留脱敏路径）
+                    VideoTrace.event(
+                        "sniff_result",
+                        "candidates" to fallbackTypes.size,
+                        "first" to fallbackTypes.firstOrNull(),
+                        "sniffType" to sniff.contentType,
+                        "mime" to (sniff.mimeType ?: "-"),
+                        "preferProgressive" to preferProgressive,
+                        "url" to VideoTrace.urlPath(currentUrl)
+                    )
 
                     // video-sniff-403-and-rss-classic-fix 2.6/R-P1-4：预检被源站确定性拒绝（auth-retry 后仍 403/410）
                     // 不再黑屏直连（原逻辑会用注定 403 的地址创建 HLS MediaSource → onPlayerError → 黑屏等待），
@@ -1055,14 +1117,45 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
         // FR-3: scope cancelled 后忽略回调，防止 cancelled 后仍触发重试/降级等业务逻辑
         if (isScopeCancelled.get()) return
 
+        // video-super-resolution R5：GL 效果链运行期失败（7001 帧处理 / 7002 帧处理器初始化）
+        // → 本会话回退原画（forceFallback 立即置 disabled + onChanged 强制重注入），再重试一次，
+        // 避免「效果链失败 → 反复重试 → 黑屏」。
+        if (error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED
+        ) {
+            val sr = SrSessionRegistry.active()
+            if (sr != null && sr.decision.enabled) {
+                AppLog.put("VideoSr: GL 失败(${error.errorCode})，回退原画并重试")
+                sr.forceFallback(SrFallbackReason.INJECT_FAILED)
+                kotlin.runCatching {
+                    VideoPlay.videoManager.applyImageEnhanceEffects()
+                    mInternalPlayer?.prepare()
+                }
+                return
+            }
+        }
+
         runCatching {
             VideoTrace.event(
                 stage = "player_error",
                 "code" to error.errorCode,
+                // NB-12b（S7）：codeLabel/group 便于按错误大类聚合（网络/解析/DRM/其它）
+                "codeLabel" to VideoErrorCodes.of(error.errorCode),
+                "group" to VideoErrorCodes.stageOf(error.errorCode),
                 "name" to error.errorCodeName,
                 "playerId" to mInternalPlayer?.let { System.identityHashCode(it) },
                 "retry" to retryCount,
                 "url" to VideoTrace.urlPath(currentUrl)
+            )
+        }
+
+        // P1（2026-11-25 真机）：CENC 通路上的 1004 基本可判定为 DRM/ClearKey 会话构建失败
+        // （DefaultDrmSessionMgr 抛 IllegalStateException）。默认通路已改本地解密，此日志用于
+        // 识别「用户手动打开了 DRM 优先」的场景，避免无声失败。
+        if (CencDrmErrorPolicy.isDrmRuntimeFailure(error.errorCode, isCencActive())) {
+            AppLog.putWarn(
+                "CencDrm: DRM 运行时失败 code=${error.errorCode}, kidNull=${cencKid == null}, " +
+                    "建议关闭「DRM 优先」改走本地解密, urlPath=${ExoPlayerHelper.sanitizeUrl(currentUrl)}"
             )
         }
 
@@ -1131,7 +1224,8 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                                 "headers=${refreshedHeaders.keys}, urlPath=${ExoPlayerHelper.sanitizeUrl(currentUrl)}"
                         )
                         currentHeaders = refreshedHeaders
-                        ExoPlayerHelper.setDefaultHeaders(refreshedHeaders)
+                        // T1-19：补头重试按 URL 登记，避免污染共享工厂默认头
+                        MediaHeaderRegistry.put(currentUrl, refreshedHeaders)
                         mInternalPlayer?.let { player ->
                             // §13.9（design §1.14 #7）：补头重试必须**续播原进度**。
                             // 旧实现用 seekToDefaultPosition()，长视频中途 403 会直接回到 0 从头播。
@@ -1168,7 +1262,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                         "urlPath=${ExoPlayerHelper.sanitizeUrl(currentUrl)}"
                 )
                 rebuild7001Count = 0
-                tryNextFallback()
+                tryNextFallback("render_rebuild_limit")
                 return
             }
             rebuild7001Count++
@@ -1212,7 +1306,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
             if (contentType != null) {
                 applyMediaSourceByType(contentType, currentUrl, currentHeaders)
             } else {
-                tryNextFallback()
+                tryNextFallback("renderer_rebuild_no_type")
             }
             return
         }
@@ -1229,7 +1323,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                 )
                 // 不消耗 unrecoverableFailCount 双计——直接走既有不可恢复错误处理（降级链/统一提示）
                 unrecoverableFailCount++
-                tryNextFallback()
+                tryNextFallback("decode_failed_limit")
                 return
             }
             rebuild4003Count++
@@ -1271,7 +1365,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
             if (contentType4003 != null) {
                 applyMediaSourceByType(contentType4003, currentUrl, currentHeaders)
             } else {
-                tryNextFallback()
+                tryNextFallback("decode_rebuild_no_type")
             }
             return
         }
@@ -1327,7 +1421,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                 "ExoFallback: network error retry exhausted ($retryCount/$MAX_RETRY), trigger fallback, " +
                     "errorCode=${error.errorCodeName}, urlPath=${ExoPlayerHelper.sanitizeUrl(currentUrl)}"
             )
-            tryNextFallback()
+            tryNextFallback("network_exhausted")
             return
         }
 
@@ -1393,7 +1487,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                         "(${currentFallbackIndex + 2}/${fallbackTypes.size}), " +
                         "urlPath=${ExoPlayerHelper.sanitizeUrl(currentUrl)}"
                 )
-                tryNextFallback()
+                tryNextFallback("parse_error")
                 return
             }
 
@@ -1538,7 +1632,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
             currentFallbackIndex < fallbackTypes.size - 1
         ) {
             AppLog.put("ExoPlaybackSelfHeal: policy DEGRADE → tryNextFallback(kind=$kind)")
-            tryNextFallback()
+            tryNextFallback("policy_degrade_$kind")
             return true
         }
         return false
@@ -1650,6 +1744,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                     }
                 }
                 updatePrefetchSnapshot()
+                logBufferDiag("BUFFERING")
             }
             Player.STATE_READY, Player.STATE_ENDED -> {
                 // 离开 BUFFERING：清除超时回调，避免误降级
@@ -1880,6 +1975,34 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
         return ThroughputEstimator.effective(meterBps, observedThroughputBps, age)
     }
 
+    /** 临时诊断用：最近一次预取快照（取证后删除） */
+    private var lastPrefetchSnapshot: PrefetchSnapshot? = null
+
+    /**
+     * 临时诊断（缓冲卡顿取证用）：一行输出播放侧 + 预取侧关键指标。
+     *
+     * 判定点：R4 预算<码率、R3 卡顿停预取、R6 降档。验证后删除。
+     */
+    private fun logBufferDiag(stage: String) {
+        val player = mInternalPlayer ?: return
+        val pos = runCatching { player.currentPosition }.getOrDefault(0L)
+        val buf = runCatching { player.bufferedPosition }.getOrDefault(0L)
+        val speed = runCatching { player.playbackParameters.speed }.getOrDefault(1f)
+        val prefetchDiag = lastPrefetchSnapshot?.diagLine(
+            VideoSegmentPrefetcher.lastTier(),
+            VideoSegmentPrefetcher.episodeWrittenBytes(),
+        ) ?: "snapshot=null"
+        AppLog.put(
+            "[BufferDiag] stage=$stage state=${player.playbackState} pos=$pos " +
+                "bufMs=${(buf - pos).coerceAtLeast(0L)} speed=$speed " +
+                "force=${ExoPlayerHelper.forceTier} meter=${ExoPlayerHelper.bandwidthMeter.bitrateEstimate} " +
+                "obs=${observedThroughputBps} eff=${effectiveBandwidthBps()} rebuf30s=${recentRebufferAt.size} " +
+                "bitrate=$knownBitrateBps " +
+                "hit=${io.legado.app.help.exoplayer.cacheHitRatePercent(cachedBytesTotal, networkBytesTotal)}% | " +
+                prefetchDiag
+        )
+    }
+
     /** 从当前轨道读取视频码率（READY 时调用） */
     private fun updateKnownBitrate(player: ExoPlayer?) {
         player ?: return
@@ -1922,8 +2045,7 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
         ExoPlayerHelper.currentIsLiveSnapshot = live
         ExoPlayerHelper.currentBackCacheSecSnapshot = if (live) 0 else VideoPlay.longVideoBackCacheSec
         val cacheSizeBytes = CacheSizePolicy.effectiveMb().toLong() * 1024L * 1024L
-        VideoSegmentPrefetcher.updateSnapshot(
-            PrefetchSnapshot(
+        val snap = PrefetchSnapshot(
                 sessionId = prefetchSessionId,
                 positionMs = runCatching { player.currentPosition }.getOrDefault(0L),
                 bufferedPositionMs = runCatching { player.bufferedPosition }.getOrDefault(0L),
@@ -1958,7 +2080,8 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
                 hasMeasuredSample = observedThroughputBps > 0L,
                 allowFullEpisode = allowFullEpisodeGate(),
             )
-        )
+        lastPrefetchSnapshot = snap
+        VideoSegmentPrefetcher.updateSnapshot(snap)
     }
 
     /**
@@ -2062,6 +2185,8 @@ class Exo2MediaPlayer(context: Context) : IjkExo2MediaPlayer(context) {
     /** 解码降级提示（每会话一次；只提示，不自动改清晰度） */
     private fun maybeHintDecode() {
         if (decodeHinted) return
+        // video-super-resolution §14.11-6：SR 开启时抑制原 DecodeHint，避免与 SR 状态行双重提示
+        if (SrSessionRegistry.active()?.decision?.enabled == true) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (decodeSampleStartAt == 0L) {
             decodeSampleStartAt = now

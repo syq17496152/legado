@@ -177,6 +177,8 @@ object ThemePackageManager {
     }
 
     suspend fun importPackage(file: File): List<Entry> = withContext(IO) {
+        // W4-5.18（R-NG-02）：只含 preset 的清单直接应用阅读设置，不安装任何主题资产
+        if (tryApplyPresetOnly(file)) return@withContext emptyList()
         when (detectRedPackageFormat(file)) {
             RedPackageFormat.RED04_ZIP,
             RedPackageFormat.RED_GZIP_JSON,
@@ -185,6 +187,25 @@ object ThemePackageManager {
             RedPackageFormat.RED10_PRIVATE -> throw IllegalArgumentException(appCtx.getString(R.string.theme_red_private_encrypted_unsupported))
             null -> listOf(importZip(file))
         }
+    }
+
+    /**
+     * W4-5.18：识别并应用「仅预设」清单。
+     *
+     * 供主题导入入口在解析 zip 前调用：命中即只应用阅读设置、不安装任何主题资产。
+     * 只接受小体积文本文件（与 manifest 上限同口径）。
+     */
+    suspend fun importPresetOnly(file: File): Boolean = withContext(IO) {
+        tryApplyPresetOnly(file)
+    }
+
+    private fun tryApplyPresetOnly(file: File): Boolean {
+        if (file.length() > maxPackageManifestBytes) return false
+        val text = kotlin.runCatching { file.readText() }.getOrNull() ?: return false
+        if (!ReadPresetManifest.isPresetOnly(text)) return false
+        val preset = ReadPresetManifest.decode(text) ?: return false
+        ReadPresetStore.apply(preset.copy(id = ""))
+        return true
     }
 
     suspend fun importPackageDetailed(file: File): ThemeImportResult = withContext(IO) {
@@ -459,7 +480,7 @@ object ThemePackageManager {
             updatedAt = System.currentTimeMillis(),
             config = packagedConfig
         )
-        File(dir, packageFileName).writeText(GSON.toJson(pkg))
+        File(dir, packageFileName).writeTextAtomically(GSON.toJson(pkg))
         ThemeConfig.addConfig(resolveConfigPaths(pkg, dir))
         return Entry(pkg, Source.LOCAL, localDir = dir)
     }
@@ -624,6 +645,7 @@ object ThemePackageManager {
 
     private fun readPackage(dir: File): Package? {
         val file = File(dir, packageFileName)
+        file.recoverAtomicWrite()
         if (!file.exists()) return null
         return runCatching {
             GSON.fromJsonObject<Package>(file.readTextLimited(maxPackageManifestBytes)).getOrNull()
@@ -1086,7 +1108,7 @@ object ThemePackageManager {
                     "staged theme identity mismatch"
                 }
 
-                installStagedTheme(targetDir, stagingDir, backupDir) { installedDir ->
+                val installedEntry = installStagedTheme(targetDir, stagingDir, backupDir) { installedDir ->
                     val installedPackage = readPackage(installedDir)
                         ?: throw IllegalStateException("installed theme package is unreadable")
                     ThemeConfig.replaceImportedConfig(
@@ -1101,6 +1123,12 @@ object ThemePackageManager {
                         remoteUpdatedAt = remoteUpdatedAt
                     )
                 }
+                // W4-5.18（R-NG-02）：主题包显式携带 preset ⇒ 导入即应用阅读设置；
+                // 仅写入当前阅读配置，不落进本机预设列表（避免包更新时反复堆预设）。
+                installedEntry.packageInfo.preset?.let { preset ->
+                    ReadPresetStore.apply(preset.copy(id = ""))
+                }
+                installedEntry
             } finally {
                 deletePathBestEffort(stagingDir)
             }
@@ -1513,7 +1541,12 @@ object ThemePackageManager {
         val dirName: String,
         val isNightTheme: Boolean,
         val updatedAt: Long,
-        val config: ThemeConfig.Config?
+        val config: ThemeConfig.Config?,
+        /**
+         * W4-5.18（R-NG-02）：主题包可选携带的阅读预设。
+         * 仅当包作者显式写入时才生效（导入后应用；无该字段 = 行为与改造前完全一致）。
+         */
+        val preset: ReadPreset? = null
     )
 
     @Keep

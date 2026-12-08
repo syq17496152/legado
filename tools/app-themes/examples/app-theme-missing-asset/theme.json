@@ -1,0 +1,17 @@
+{
+  "name": "示例·缺素材",
+  "dirName": "demo_missing_asset",
+  "isNightTheme": true,
+  "updatedAt": 0,
+  "config": {
+    "themeName": "示例·缺素材",
+    "isNightTheme": true,
+    "primaryColor": "#3949AB",
+    "accentColor": "#7986CB",
+    "backgroundColor": "#121212",
+    "bottomBackground": "#1E1E1E",
+    "transparentNavBar": true,
+    "backgroundImgPath": "missing.png",
+    "backgroundImgBlur": 0
+  }
+}

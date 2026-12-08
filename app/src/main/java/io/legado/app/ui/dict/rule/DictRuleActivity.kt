@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Help
@@ -19,16 +20,19 @@ import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppLog
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.DictRule
 import androidx.viewbinding.ViewBinding
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.help.DirectLinkUpload
+import io.legado.app.service.kernel.RuleKernel
+import io.legado.app.ui.association.showShibbolethDialog
 import io.legado.app.ui.association.ImportDictRuleDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.qrcode.QrCodeResult
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.utils.ShibbolethCodec
+import io.legado.app.ui.source.recycle.showRecycleMoveUndo
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeSuggestionTextInputDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
@@ -78,8 +82,14 @@ class DictRuleActivity : VMBaseActivity<ViewBinding, DictRuleViewModel>() {
                 initialValue = uri.toString(),
                 readOnly = true,
                 positiveText = getString(R.string.copy_text),
+                // T1-52：与书源/订阅源/替换规则对齐 —— https 直链才给「口令」出口
+                neutralText = getString(R.string.shibboleth)
+                    .takeIf { ShibbolethCodec.canEncodeUrl(uri.toString()) },
                 onPositive = {
                     sendToClip(uri.toString())
+                },
+                onNeutral = {
+                    showShibbolethDialog(uri.toString(), ShibbolethCodec.DICT_RULE)
                 }
             )
         }
@@ -111,6 +121,7 @@ class DictRuleActivity : VMBaseActivity<ViewBinding, DictRuleViewModel>() {
                     onToggleEnable = { index, checked -> upEnable(index, checked) },
                     onEdit = { editRule(it) },
                     onDelete = { delRule(it) },
+                    onMoveToRecycleBin = { moveToRecycleBin(it) },
                     onMove = { _, _ -> },
                     onOrderCommitted = { commitOrder(it) }
                 )
@@ -120,7 +131,7 @@ class DictRuleActivity : VMBaseActivity<ViewBinding, DictRuleViewModel>() {
 
     private fun initData() {
         lifecycleScope.launch {
-            appDb.dictRuleDao.flowAll().catch {
+            RuleKernel.dictRulesFlow().catch {
                 AppLog.put("字典规则获取数据失败\n${it.localizedMessage}", it)
             }.flowOn(IO).conflate().collect { rules ->
                 currentRules = rules
@@ -188,6 +199,11 @@ class DictRuleActivity : VMBaseActivity<ViewBinding, DictRuleViewModel>() {
         val selection = selectedRules
         return listOf(
             MenuAction(
+                icon = Icons.Default.Delete,
+                title = getString(R.string.move_selected_to_recycle_bin),
+                onClick = { selectionMoveToRecycleBin() }
+            ),
+            MenuAction(
                 icon = Icons.Default.CheckCircle,
                 title = getString(R.string.enable_selection),
                 onClick = { viewModel.enableSelection(*selection.toTypedArray()) }
@@ -240,6 +256,35 @@ class DictRuleActivity : VMBaseActivity<ViewBinding, DictRuleViewModel>() {
                 viewModel.delete(rule)
             }
         )
+    }
+
+    /** 批量移入回收站。 */
+    private fun selectionMoveToRecycleBin() {
+        val selection = selectedRules
+        if (selection.isEmpty()) return
+        viewModel.moveToRecycleBin(*selection.toTypedArray())
+        selectAll(false)
+        showRecycleMoveUndo(
+            binding.root,
+            io.legado.app.help.source.SourceRecycleBinHelp.TYPE_DICT_RULE,
+            selection.map { it.name },
+            selection.size
+        )
+    }
+
+    private fun moveToRecycleBin(index: Int) {
+        currentRules.getOrNull(index)?.let { rule ->
+            showComposeConfirmDialog(
+                title = getString(R.string.draw),
+                message = getString(R.string.move_to_recycle_bin_msg) + "\n" + rule.name,
+                positiveText = getString(R.string.yes),
+                negativeText = getString(R.string.no),
+                onPositive = {
+                    selectedNames.remove(rule.name)
+                    viewModel.moveToRecycleBin(rule)
+                }
+            )
+        }
     }
 
     private fun toggleSelect(index: Int, checked: Boolean) {

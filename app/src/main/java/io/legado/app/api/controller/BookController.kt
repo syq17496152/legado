@@ -1,6 +1,8 @@
 package io.legado.app.api.controller
 
 import io.legado.app.api.ReturnData
+import io.legado.app.api.error.ApiErrorCode
+import io.legado.app.api.error.ErrorContract
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.service.kernel.BookKernel
@@ -60,7 +62,7 @@ object BookController {
             ?: return returnData.setErrorMsg("bookUrl为空")
         val src = parameters["path"]?.firstOrNull()
             ?: return returnData.setErrorMsg("图片链接为空")
-        val width = parameters["width"]?.firstOrNull()?.toInt() ?: 640
+        val width = sanitizeImageWidth(parameters["width"]?.firstOrNull())
         return try {
             returnData.setData(runBlocking { BookKernel.image(bookUrl, src, width) })
         } catch (e: Exception) {
@@ -84,15 +86,22 @@ object BookController {
     }
 
     /**
-     * 获取目录（未缓存则触发一次目录刷新，行为与改造前一致）
+     * 获取目录（未缓存且 [allowRefresh] 时触发一次目录刷新，行为与改造前一致）。
+     *
+     * @param allowRefresh 是否允许「空目录 ⇒ 自动刷新」这一**写**回落。HTTP 只读端点必须传 false，
+     * 否则 READONLY 请求可借读端点触发 `refreshToc` 重写章节表（权限级别错配）。
+     * 本地 Provider / 中继等可信调用方保持默认 true。
      */
-    fun getChapterList(parameters: Map<String, List<String>>): ReturnData {
+    fun getChapterList(
+        parameters: Map<String, List<String>>,
+        allowRefresh: Boolean = true
+    ): ReturnData {
         val bookUrl = parameters["url"]?.firstOrNull()
         if (bookUrl.isNullOrEmpty()) {
             return ReturnData().setErrorMsg("参数url不能为空，请指定书籍地址")
         }
         val chapterList = runBlocking { BookKernel.chapterList(bookUrl) }
-        if (chapterList.isEmpty()) {
+        if (chapterList.isEmpty() && allowRefresh) {
             return refreshToc(parameters)
         }
         return ReturnData().setData(chapterList)
@@ -108,8 +117,8 @@ object BookController {
         if (bookUrl.isNullOrEmpty()) {
             return ReturnData().setErrorMsg("参数url不能为空，请指定书籍地址")
         }
-        val index = parameters["index"]?.firstOrNull()?.toInt()
-            ?: return ReturnData().setErrorMsg("参数index不能为空, 请指定目录序号")
+        val index = parseQueryIntOrNull(parameters["index"]?.firstOrNull())
+            ?: return invalidIndexError()
         val offset = parameters["offset"]?.firstOrNull()?.toIntOrNull() ?: 0
         val length = parameters["length"]?.firstOrNull()?.toIntOrNull() ?: BookKernel.CONTENT_NO_LIMIT
         return try {
@@ -139,8 +148,8 @@ object BookController {
         if (bookUrl.isNullOrEmpty()) {
             return ReturnData().setErrorMsg("参数url不能为空，请指定书籍地址")
         }
-        val index = parameters["index"]?.firstOrNull()?.toInt()
-            ?: return ReturnData().setErrorMsg("参数index不能为空, 请指定目录序号")
+        val index = parseQueryIntOrNull(parameters["index"]?.firstOrNull())
+            ?: return invalidIndexError()
         return try {
             ReturnData().setData(runBlocking { BookKernel.relayBookContent(bookUrl, index) })
         } catch (e: Exception) {
@@ -154,6 +163,21 @@ object BookController {
     suspend fun saveBook(postData: String?): ReturnData {
         val book = GSON.fromJsonObject<Book>(postData).getOrNull()
             ?: return ReturnData().setErrorMsg("格式不对")
+        // HTTP 系统边界校验：Book 全字段有默认值，`{}` 也能解析成功；
+        // 若直接进 Kernel 会把空 bookUrl/name 的「幽灵书籍」落库，
+        // 并先以空身份上传云端阅读进度（AppWebDav.uploadBookProgress 在 save 之前）
+        if (!book.hasIdentityForWrite()) {
+            // AE-02：文案走 setErrorMsg，同时给出统一错误类别（E1：新增错误响应必须带 error 对象）
+            return ReturnData()
+                .setErrorMsg("参数 bookUrl/name 不能为空")
+                .setError(
+                    ErrorContract.of(
+                        ApiErrorCode.BAD_REQUEST,
+                        "参数 bookUrl/name 不能为空",
+                        ErrorContract.SOURCE_WEB
+                    )
+                )
+        }
         BookKernel.saveBook(book)
         return ReturnData().setData("")
     }
@@ -164,6 +188,18 @@ object BookController {
     fun deleteBook(postData: String?): ReturnData {
         val book = GSON.fromJsonObject<Book>(postData).getOrNull()
             ?: return ReturnData().setErrorMsg("格式不对")
+        // 同上：空 bookUrl 的删除请求无意义（按主键删空串），显式拒绝便于调用方纠错
+        if (!book.hasIdentityForDelete()) {
+            return ReturnData()
+                .setErrorMsg("参数 bookUrl 不能为空")
+                .setError(
+                    ErrorContract.of(
+                        ApiErrorCode.BAD_REQUEST,
+                        "参数 bookUrl 不能为空",
+                        ErrorContract.SOURCE_WEB
+                    )
+                )
+        }
         runBlocking { BookKernel.deleteBook(book) }
         return ReturnData().setData("")
     }
@@ -229,4 +265,48 @@ object BookController {
         return ReturnData().setData(data)
     }
 
+    /** index 参数缺失/非整数：统一结构化 400（AE-02：新增错误响应必须带 error 对象）。 */
+    private fun invalidIndexError(): ReturnData {
+        val message = "参数index不能为空且必须为整数"
+        return ReturnData()
+            .setErrorMsg(message)
+            .setError(ErrorContract.of(ApiErrorCode.BAD_REQUEST, message, ErrorContract.SOURCE_WEB))
+    }
+
 }
+
+/**
+ * 写入（保存）书籍的身份校验（纯函数，HTTP 边界用）。
+ *
+ * `Book` 全字段有默认值 ⇒ `{}` 也能被 Gson 解析成对象；缺 bookUrl/name 时会写入
+ * 无法按 URL 定位的「幽灵书籍」，并先以空身份上传云端阅读进度。
+ */
+internal fun Book.hasIdentityForWrite(): Boolean = bookUrl.isNotBlank() && name.isNotBlank()
+
+/** 删除书籍的身份校验：空 bookUrl 无意义（按主键删空串）。 */
+internal fun Book.hasIdentityForDelete(): Boolean = bookUrl.isNotBlank()
+
+/** 图片宽度缺省值（与改造前默认 640 一致）。 */
+private const val DEFAULT_IMAGE_WIDTH = 640
+
+/** 图片宽度安全区间：0/负值会让解码比例计算除零，超大值会按原图全量解码（OOM 风险）。 */
+private const val MIN_IMAGE_WIDTH = 16
+private const val MAX_IMAGE_WIDTH = 4096
+
+/**
+ * HTTP 查询参数整数解析（系统边界）：非法/溢出/空返回 null。
+ *
+ * 原实现直接 `toInt()`：`?index=abc` 抛 NumberFormatException，经统一异常映射后
+ * 用户看到的是英文 Java 异常文案（For input string: "abc"），且审计被误记为一次服务失败。
+ */
+internal fun parseQueryIntOrNull(raw: String?): Int? = raw?.trim()?.toIntOrNull()
+
+/**
+ * 图片宽度查询参数护栏：非数字回落默认 640；越界钳制到 [16, 4096]。
+ *
+ * 为什么必须钳制：`BitmapUtils.calculateInSampleSize` 用 `outWidth / width` 求采样率，
+ * width=0 直接除零（解码失败只能回破图），超大 width 会让采样率恒为 1 ⇒ 原图全量解码，
+ * 大图场景可触发 OOM。Web 阅读页正常宽度远小于 4096，钳制对合法调用零影响。
+ */
+internal fun sanitizeImageWidth(raw: String?): Int =
+    (raw?.trim()?.toIntOrNull() ?: DEFAULT_IMAGE_WIDTH).coerceIn(MIN_IMAGE_WIDTH, MAX_IMAGE_WIDTH)

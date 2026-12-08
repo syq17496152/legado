@@ -27,7 +27,6 @@
     <string name="empty_directory_input">Directory path cannot be empty</string>
 
     <string name="dynamic_click_retry">Retry</string>
-    <string name="dynamic_loading">Loading</string>
     <string name="draw">Warning</string>
     <string name="edit">Edit</string>
     <string name="delete">Delete</string>
@@ -213,6 +212,7 @@
     <string name="open_url_risk_file">Local file or in-app link</string>
     <string name="open_url_failed_hint">No app on this device can open this link</string>
     <string name="copy_link">Copy link</string>
+    <string name="open_url_blocked">Link blocked (%1$s)</string>
     <string name="copy_link_done">Link copied</string>
     <string name="can_not_share">Share failed</string>
     <string name="add_url">Add url</string>
@@ -244,6 +244,17 @@
     <string name="flow_sys">Follow system</string>
     <string name="add">Add</string>
     <string name="import_book_source">Import book sources</string>
+    <string name="reimport_book_source">Re-import this book\'s source</string>
+    <string name="read_preset">Read presets</string>
+    <string name="read_preset_applied">Applied: %1$s</string>
+    <string name="read_preset_save_current">Save current as preset</string>
+    <string name="read_preset_name">Preset name</string>
+    <string name="read_preset_default_name">Preset %1$d</string>
+    <string name="read_preset_rename">Rename</string>
+    <string name="read_preset_overwrite">Overwrite with current</string>
+    <string name="read_preset_export">Export as resource pack</string>
+    <string name="read_preset_imported">Read preset applied</string>
+    <string name="read_screen_corner">Follow screen rounded corners</string>
     <string name="import_fetching_progress">Fetching %1$d/%2$d…</string>
     <string name="import_local">Import local</string>
     <string name="import_on_line">Import online</string>
@@ -416,6 +427,12 @@
     <string name="jf_convert_j">Traditional to simplified</string>
     <string name="default_font">Default font</string>
     <string name="select_font">Select fonts</string>
+    <string name="font_pack_import">Import font pack</string>
+    <string name="font_pack_importing">Importing font pack…</string>
+    <string name="font_pack_import_result">Imported: added %1$d, skipped %2$d, failed %3$d</string>
+    <string name="font_pack_import_failed">Import failed: %1$s</string>
+    <string name="font_unusable_tip">This font cannot be loaded: %1$s</string>
+    <string name="font_unusable_tag">Unavailable</string>
     <string name="text_size">Text size</string>
     <string name="line_size">Line spacing</string>
     <string name="paragraph_size">Paragraph spacing</string>
@@ -502,8 +519,45 @@
     <string name="recycle_bin_type_http_tts">TTS</string>
     <string name="recycle_bin_type_dict_rule">Dict Rule</string>
     <string name="recycle_bin_type_highlight_rule">Highlight Rule</string>
+    <string name="recycle_bin_summary">View, restore or permanently delete recycled items</string>
+    <string name="recycle_bin_settings">Recycle Bin Settings</string>
+    <string name="recycle_bin_sort_new_first">Sort: Newest First</string>
+    <string name="recycle_bin_sort_old_first">Sort: Oldest First</string>
+    <string name="recycle_bin_detail">Details</string>
+    <string name="recycle_bin_search_hint">Search name or key</string>
+    <string name="recycle_bin_empty_guide">Items you delete or move here are kept permanently. Use the list menu on Book Sources or Rules to move items here.</string>
+    <string name="recycle_bin_empty_type_guide">No items in this category.</string>
+    <string name="recycle_bin_go_source_manage">Go to Book Sources</string>
+    <string name="recycle_bin_type_label">Type</string>
+    <string name="recycle_bin_group_label">Group</string>
+    <string name="recycle_bin_key_label">Key</string>
+    <string name="recycle_bin_deleted_at_label">Deleted at</string>
+    <string name="recycle_bin_restore_overwrite">Overwrite</string>
+    <string name="recycle_bin_restore_skip">Skip</string>
+    <string name="recycle_bin_restore_keep_both">Keep Both</string>
+    <string name="move_selected_to_recycle_bin">Move to Recycle Bin</string>
+    <string name="recycle_bin_moved_count">Moved %1$d item(s) to Recycle Bin</string>
+    <string name="recycle_bin_undo">Undo</string>
+    <string name="recycle_bin_undo_done_count">Restored %1$d item(s)</string>
+    <string name="recycle_bin_undo_failed">Nothing to undo</string>
+    <string name="recycle_bin_count_badge">%1$d items</string>
+    <string name="recycle_bin_edit">Edit</string>
+    <string name="recycle_bin_edit_from_bin_hint">From recycle bin: saving will restore it to the list</string>
+    <string name="recycle_bin_edit_js_need_restore">This is a JS source and must be restored before editing. Continue?</string>
+    <string name="recycle_bin_edit_overwrite_hint">A source with the same URL already exists; saving will overwrite it</string>
+    <string name="recycle_bin_edit_missing">This item no longer exists or its content is corrupted</string>
+    <string name="recycle_bin_move_book_referenced">%1$d source(s) are referenced by %2$d book(s). After moving, those books may fail to update or open.</string>
+    <string name="recycle_bin_move_rss_articles">%1$d article(s) of the selected subscription source(s) will be permanently deleted. Restoring only recovers the source config.</string>
+    <string name="recycle_bin_restore_conflict_more">Some items already exist. Choose how to handle them:</string>
+    <string name="recycle_bin_filter_all">All</string>
+    <string name="recycle_bin_empty_type">Empty This Category</string>
+    <string name="recycle_bin_empty_type_msg">Permanently delete all items in this category? This cannot be undone.</string>
+    <string name="recycle_bin_is_empty_type">This category is empty</string>
+    <string name="move_to_recycle_bin">Move to Recycle Bin</string>
+    <string name="move_to_recycle_bin_msg">Move this item to the recycle bin?</string>
+    <string name="move_to_recycle_bin_msg_multi">Move selected items to the recycle bin?</string>
     <string name="source_recycle_bin_enabled">Rule Recycle Bin</string>
-    <string name="source_recycle_bin_enabled_s">When enabled, deleted sources and rules are kept in the recycle bin for 7 days</string>
+    <string name="source_recycle_bin_enabled_s">When enabled, deleted sources and rules are kept in the recycle bin permanently (delete manually to free space)</string>
     <string name="source_group">Source group(sourceGroup)</string>
     <string name="diy_source_group">Custom source grouping</string>
     <string name="diy_edit_source_group">Enter the custom source group name</string>
@@ -515,6 +569,7 @@
     <string name="comment">Source comment(sourceComment)</string>
     <string name="r_search_url">Search url(url)</string>
     <string name="r_find_url">Discover url(url)</string>
+    <string name="rule_page_param">Page param(pageParam)</string>
     <string name="r_book_list">Book list(bookList)</string>
     <string name="r_book_name">Book title(name)</string>
     <string name="r_book_url">Details page url(bookUrl)</string>
@@ -567,6 +622,8 @@
     <string name="error_get_chapter_list">Failed to obtain chapters list</string>
     <string name="error_get_web_content">Failed to access website:%s</string>
     <string name="error_load_toc">Failed to load chapters list</string>
+    <string name="toc_need_login">Sign-in required</string>
+    <string name="toc_need_login_message">This source\'s table of contents requires sign-in. Sign in and it will retry automatically.</string>
     <string name="error_load_msg">Failed to load\n%s</string>
     <string name="error_view_detail">Tap for details</string>
     <string name="load_failed">Load failed</string>
@@ -686,6 +743,24 @@
     <string name="screen">Filter</string>
     <string name="screen_find">Search Discovery sources</string>
     <string name="precision_search">Precise search</string>
+    <!-- CT-04：搜索结果二次筛选 -->
+    <string name="search_secondary_filter">Result filter</string>
+    <string name="search_secondary_filter_enable">Enable result filter</string>
+    <string name="search_filter_word_count">Word count</string>
+    <string name="search_filter_category">Category keywords (comma separated)</string>
+    <string name="search_filter_category_hint">e.g. urban, fantasy</string>
+    <string name="search_filter_wc_under_30w">&lt; 300k words</string>
+    <string name="search_filter_wc_30_100w">300k–1M words</string>
+    <string name="search_filter_wc_100_300w">1M–3M words</string>
+    <string name="search_filter_wc_300_500w">3M–5M words</string>
+    <string name="search_filter_wc_over_500w">&gt; 5M words</string>
+    <!-- CT-11：本章段评 -->
+    <string name="chapter_review_menu">Chapter reviews</string>
+    <string name="chapter_review_title">Chapter reviews</string>
+    <string name="chapter_review_loading">Loading…</string>
+    <string name="chapter_review_empty">No reviews yet</string>
+    <string name="chapter_review_no_rule">This book source provides no chapter reviews</string>
+    <string name="chapter_review_failed">Failed to load reviews</string>
     <string name="service_starting">Starting service</string>
     <string name="empty">Empty</string>
     <string name="file_chooser">File selection</string>
@@ -917,6 +992,9 @@
     <string name="url_already">This URL has subscribed</string>
     <string name="high_brush_title">High screen refresh rate</string>
     <string name="high_brush_summary">Use maximum screen refresh rate</string>
+    <string name="auto_shelf_title">Auto add to shelf after reading</string>
+    <string name="auto_shelf_summary">Only applies to books not yet on the shelf; groups are untouched</string>
+    <string name="auto_shelf_minutes">Reading minutes before adding</string>
     <string name="export_all">Export all</string>
     <string name="show_unread">Show unread flag</string>
     <!-- R16（B3）：书架未读颜色强调（默认关） -->
@@ -1052,6 +1130,9 @@
     <string name="chapter_pay">pay</string>
     <string name="double_page_horizontal">Tablet/Landscape Dual Page</string>
     <string name="open_in_browser">open in browser</string>
+    <!-- CT-06：播放诊断脱敏导出 -->
+    <string name="export_playback_diagnostics">export diagnostics</string>
+    <string name="copied_to_clipboard">Copied to clipboard</string>
     <!-- W2 / REQ-13：播放失败自动换线路后提示（%1$s = 线路名） -->
     <string name="video_route_self_heal_toast">Playback failed, switched to line: %1$s</string>
     <!-- W4 / REQ-18：一键全标已读（范围语义 + 确认 + 回执） -->
@@ -1117,6 +1198,8 @@
     <string name="import_check_filtered_title">Filtered sources</string>
     <string name="import_check_filtered_summary">Import %1$d, filtered %2$d. Re-import the same collection to update existing sources</string>
     <string name="import_empty_source_ignored">%1$d empty source(s) ignored</string>
+    <string name="import_js_confirm_title">Run source script?</string>
+    <string name="import_js_confirm_message">This is a single-file JS book source (%1$d characters). Its script must run before import. Continue?</string>
     <string name="import_check_restore_all">Restore selected</string>
     <string name="import_check_restore_all_confirm">Import all %1$d filtered sources? They failed quality check</string>
     <string name="import_check_import_disabled">Import (disabled after import)</string>
@@ -1144,6 +1227,7 @@
     <string name="quality_report_delete_confirm">%1$d sources will be backed up as JSON to the backup folder first, then deleted. Continue?</string>
     <string name="quality_report_progress">Checking %1$d/%2$d, failed %3$d</string>
     <string name="import_status_filtered">Filtered</string>
+    <string name="import_status_local_newer">Local newer</string>
     <string name="quality_report_pause">Pause</string>
     <string name="quality_report_resume">Resume</string>
     <string name="quality_report_paused_hint">Paused at %1$d/%2$d, tap Resume to continue</string>
@@ -1613,6 +1697,12 @@
     <string name="manga_epaper_value">阈值</string>
     <string name="disable_horizontal_page_snap">禁用水平翻页效果</string>
     <string name="enable_manga_gray">开启图片灰色</string>
+    <string name="manga_multi_source_fill">缺图时跨源补齐</string>
+    <string name="manga_multi_source_fill_summary">漫画章节在当前源没有图片时，自动到其它书源查找同一章补齐（最多尝试 3 个源，失败后 1 小时内不再重试）</string>
+    <string name="manga_long_image_split">长图分条加载</string>
+    <string name="paragraph_mode">段落阅读模式</string>
+    <string name="login_header_scope_strict">登录头严格作用域</string>
+    <string name="login_header_scope_strict_summary">登录页跳转到书源之外的站点时，不再携带 Cookie/Token 等凭据类请求头（默认关；关闭时行为与之前完全一致）</string>
     <string name="play_mode">播放模式</string>
     <string name="speed_control">语速控制</string>
     <string name="next">下一首</string>
@@ -1667,13 +1757,15 @@
     <string name="welcome_show_time_summary">设为0不显示欢迎页</string>
     <string name="domain">域名</string>
     <string name="write_source_comment">写入源注释</string>
+    <string name="check_fixed_book_list">固定书单检测</string>
+    <string name="check_tail_content">后段正文抽样</string>
     <string name="auto_play">自动播放</string>
     <string name="start_full">直接全屏播放</string>
     <string name="video_setting">视频设置</string>
     <string name="video_setting_summary">自动播放、全屏播放等配置</string>
     <string name="history">历史记录</string>
     <string name="app_name_sigma">阅读M</string>
-    <string name="about_description_sigma">\u3000\u3000Legado M is inherited from legado-E, aiming to improve and add features based on the original version.</string>
+    <!-- about_description_sigma 已按 AD-01/1.7 删除（关于页不再展示继承来源描述句） -->
     <string name="contributors_summary_sigma">Laodeng GTQ, see details on GitHub</string>
     <string name="app_share_description_sigma">
         阅读M 下载地址：\nhttps://github.com/syq17496152/legado/releases
@@ -1689,14 +1781,26 @@
     <string name="press_speed">长按倍速</string>
     <string name="press_speed_summary">长按倍速 %.1f</string>
     <string name="full_bottom_progress">全屏时显示底部进度条</string>
+    <string name="video_show_buffer_progress">显示缓冲进度</string>
+    <string name="video_show_buffer_progress_summary">关闭后隐藏缓冲灰条（播放进度仍可拖动）</string>
+    <string name="video_lock_screen">锁定屏幕</string>
+    <string name="video_unlock_screen">解除锁定</string>
     <string name="cache_play">播放时缓存</string>
     <string name="video_prefetch_on_mobile">移动网络也预取</string>
     <string name="video_prefetch_on_mobile_summary">移动网络下也提前缓存后续内容；关闭后仅在 Wi-Fi 预取</string>
     <string name="video_advance_instant">播完立即续播</string>
     <string name="video_advance_instant_summary">开启后播完直接下一集；关闭则先提示 3 秒，可点取消</string>
+    <string name="video_auto_advance">自动播放下一集</string>
+    <string name="video_auto_advance_summary">关闭后当前集播完即停，不会自动切下一集</string>
+    <string name="ui_style">外观风格</string>
+    <string name="ui_style_classic">经典（紧凑）</string>
+    <string name="ui_style_archive">档案（宽松）</string>
     <string name="video_cache_size">视频缓存容量</string>
     <string name="video_cache_size_summary">%1$d MB（重启生效）</string>
     <string name="mute_on_start">默认静音</string>
+    <!-- P1（2026-11-25）：CENC 有 kid 时的通路偏好。默认关闭 = 下载解密（真机 DRM 会话构建失败） -->
+    <string name="video_cenc_drm_preferred">优先使用 DRM（ClearKey）</string>
+    <string name="video_cenc_drm_preferred_summary">默认关闭：加密视频先下载解密再播放，兼容性最好；仅当确认本机 DRM 正常且需要边下边播时开启</string>
     <!-- 12.4E: 视频设置面板 i18n（VideoFragment/VideoSettingsPanel） -->
     <string name="video_play_control">播放控制</string>
     <string name="video_play_info">播放信息</string>
@@ -1739,6 +1843,10 @@
     <string name="open_other_video_player">其它播放器打开</string>
     <string name="show_source_comment">显示源注释</string>
     <string name="adapt_special_style">适配特殊样式</string>
+    <string name="clean_page_noise">清洗页码/翻页提示</string>
+    <string name="semantic_paragraph_merge">Merge split paragraphs</string>
+    <string name="proofread_overlay">Apply AI proofreading</string>
+    <string name="highlight_rule_night_override">夜间单独配色</string>
     <string name="show_line_number">展示%d行</string>
     <string name="setting_show_line_number">设置辅助按键展示的行数</string>
     <string name="menu_page">第 %d 页</string>
@@ -1952,6 +2060,16 @@
     <string name="highlight_underline_distance">线距</string>
     <string name="highlight_shadow">文字阴影</string>
     <string name="highlight_shadow_radius">模糊半径</string>
+    <string name="highlight_bg_image">背景图</string>
+    <string name="highlight_bg_image_none">未设置</string>
+    <string name="highlight_bg_image_extend">外扩</string>
+    <string name="highlight_bg_fit_tile">平铺</string>
+    <string name="highlight_bg_fit_stretch">拉伸</string>
+    <string name="highlight_bg_fit_crop">裁剪</string>
+    <string name="highlight_bg_fit_fit">完整</string>
+    <string name="highlight_bg_extend_small">小</string>
+    <string name="highlight_bg_extend_medium">中</string>
+    <string name="highlight_bg_extend_large">大</string>
     <string name="highlight_shape_rectangle">矩形</string>
     <string name="highlight_shape_rounded">圆角</string>
     <string name="highlight_shape_marker">荧光笔</string>
@@ -2491,9 +2609,7 @@ Selected text or question:
 	<string name="paragraph_rule_enabled_for_book">Enabled for current book</string>
 	<string name="paragraph_rule_disabled_for_book">Disabled for current book</string>
 	<string name="paragraph_rule">Paragraph rules</string>
-	<string name="read_aloud_floating_ball">System read-aloud floating ball</string>
-	<string name="read_aloud_floating_ball_summary">Show playback controls above this app, the launcher, and other apps while reading aloud</string>
-	<string name="read_aloud_floating_ball_permission_rationale">Allow display over other apps to show the read-aloud floating ball. Denying this permission does not affect background playback or notification controls.</string>
+	<!-- read_aloud_floating_ball / _summary / _permission_rationale removed per AD-25/9.9 (floating ball not wired) -->
 	<string name="read_menu_button_manage">Read menu buttons</string>
 	<string name="read_menu_first_row">First row</string>
 	<string name="read_menu_second_row">Second row</string>
@@ -2904,6 +3020,16 @@ Selected text or question:
 <string name="cache_manage_upload_all">Upload all</string>
 <string name="cache_manage_delete_all">Delete all</string>
 <string name="cache_manage_batch_empty">No cache to operate</string>
+<string name="cache_manage_multi_select">Select</string>
+<string name="cache_manage_multi_select_exit">Exit selection</string>
+<string name="cache_manage_multi_selected_count">%1$d books selected</string>
+<string name="cache_manage_delete_selected">Delete selected</string>
+<string name="cache_manage_recompute_words">Recount words</string>
+<string name="cache_manage_recompute_words_message">Recount word counts from the local catalog and cached chapters. No network is used. Continue?</string>
+<string name="cache_manage_recompute_words_confirm">Recount</string>
+<string name="cache_manage_recompute_words_done">%1$d books updated</string>
+<string name="cache_manage_recompute_words_none">No word count changes</string>
+<string name="cache_manage_recompute_words_failed">Recount failed: %1$s</string>
 <string name="cache_manage_audio_cache_started">Queued %1$d chapter(s) for caching</string>
 <string name="cache_manage_audio_url_empty">Audio URL is empty</string>
 <string name="cache_manage_resolving_chapter">Resolving %1$d/%2$d</string>
@@ -3181,7 +3307,8 @@ Selected text or question:
     <string name="video_ratio_playing">画面比例: %1$s</string>
     <string name="video_audio_track_playing">音轨: %1$s</string>
     <string name="manage_bg_alpha">Management page background transparency</string>
-    <string name="manage_bg_alpha_summary">0 = opaque (default), 100 = fully transparent (shows background image); applies to all management &amp; settings pages</string>    <string name="tts_preview_default_text">你好，这是一段朗读试听示例文本。</string>
+    <string name="manage_bg_alpha_summary">Management pages: 0 = show background image (default), 100 = fully opaque; settings pages &amp; top bar fall back to solid color at 0 for readability, intermediate values are semi-transparent</string>
+    <string name="tts_preview_default_text">你好，这是一段朗读试听示例文本。</string>
     <string name="tts_preview_action">试听</string>
     <string name="tts_preview_stop">停止</string>
     <string name="tts_preview_loading">合成中</string>
@@ -3307,6 +3434,8 @@ Selected text or question:
     <!-- 错误与降级 -->
     <string name="epub_render_engine_fallback">阅读组件异常，已切回基础排版继续阅读</string>
     <string name="dlna_error_no_wifi">请先连接 Wi-Fi</string>
+    <string name="dlna_error_local_network">未授予「本地网络」权限，无法搜索投屏设备。请到 系统设置 → 应用 → 权限 中开启「本地网络」后重试</string>
+    <string name="dlna_error_sniff_failed">未能从当前播放页嗅探到视频直链，无法投屏。可尝试换一个视频源后再投</string>
     <string name="dlna_error_no_ip">未获取到局域网 IP，请检查 Wi-Fi 或网络设置</string>
     <string name="dlna_error_multi_ip">检测到多个网络接口，使用的是 %1$s；若电视连接失败请检查网络</string>
     <string name="dlna_error_maybe_different_subnet">手机与电视可能不在同一网络</string>
@@ -3456,6 +3585,13 @@ Selected text or question:
     <string name="web_token_revoked">%1$s token revoked</string>
     <string name="web_auth_strict_title">Strict mode (every endpoint requires a token)</string>
     <string name="web_auth_strict_summary">When on, even read-only endpoints require a token. The legacy web page keeps working only after a token is filled in there.</string>
+    <string name="web_auth_off_title">Free access (authentication off)</string>
+    <string name="web_auth_off_summary">When on, MCP and every Web API endpoint accept connections without a token and run with ADMIN rights. Anyone who can reach this port can read and modify your data.</string>
+    <string name="web_auth_off_confirm_title">Turn off authentication?</string>
+    <string name="web_auth_off_confirm_message">MCP, Web API and WebSocket will be reachable without a token and run with the highest (ADMIN) permission, including backup export/restore and deleting sources or books. Dangerous MCP tools will also skip the on-device confirmation. Only enable this on a trusted network.</string>
+    <string name="web_auth_off_confirm_positive">Turn off authentication</string>
+    <string name="web_auth_off_warning">Free access is ON: anyone who can reach this port has ADMIN rights. Use "Shut down all" to reset it.</string>
+    <string name="web_auth_off_strict_ignored">Ignored while free access is on.</string>
     <string name="web_first_launch_title">Get started in three steps</string>
     <string name="web_first_launch_summary">Open or copy the address first, then generate a read-only token for your client.</string>
     <string name="web_first_launch_copy">Copy address</string>
@@ -3514,4 +3650,113 @@ Selected text or question:
     <string name="storage_open_full_access">All files access</string>
     <string name="video_cache_size_auto">自动（按设备内存）</string>
 
+    <!-- W2-3.8 独立进程网页登录 -->
+    <string name="web_login_title">Web Login</string>
+    <string name="web_login_window_hint">This login window runs in a separate process. Tap Finish to hand cookies back to the app; Cancel discards them.</string>
+    <string name="web_login_window_busy">Another login window is already open. Finish or close it first.</string>
+    <string name="web_login_low_api">This Android version does not support the separate login window; switched to the built-in login.</string>
+    <string name="web_login_no_cookie">No cookie was obtained; switched to the built-in login.</string>
+    <string name="web_login_child_abnormal">The login window closed unexpectedly; switched to the built-in login.</string>
+
+    <!-- 视频超分（experimental） -->
+    <string name="video_sr_title">Video super-resolution (experimental)</string>
+    <string name="video_sr_note">Enhances low-resolution SDR video. HDR/DRM are skipped automatically.</string>
+    <string name="video_sr_enable">Enable super-resolution</string>
+    <string name="video_sr_mode">Priority</string>
+    <string name="video_sr_mode_quality">Quality (24fps min)</string>
+    <string name="video_sr_mode_smooth">Smooth (30fps min)</string>
+    <string name="video_sr_target">Target resolution</string>
+    <string name="video_sr_target_auto">Auto</string>
+    <string name="video_sr_status_on">Anime4K · target %1$d×%2$d</string>
+    <string name="video_sr_reason_hdr">HDR video is not supported</string>
+    <string name="video_sr_reason_dolby_vision">Dolby Vision is not supported</string>
+    <string name="video_sr_reason_ten_bit">10-bit video is not supported</string>
+    <string name="video_sr_reason_drm">DRM-protected video is skipped</string>
+    <string name="video_sr_reason_live">Live streams are skipped</string>
+    <string name="video_sr_reason_gles">GPU does not support GLES 3.0</string>
+    <string name="video_sr_reason_render_type">Current render surface is not supported</string>
+    <string name="video_sr_reason_size">Invalid video size</string>
+    <string name="video_sr_reason_inject_failed">Failed to enable, falling back to original</string>
+    <string name="video_sr_reason_thermal">Device too hot, paused</string>
+    <string name="video_sr_reason_low_memory">Low memory, paused</string>
+    <string name="video_sr_reason_decode_failed">Decode failed, paused</string>
+    <string name="video_sr_new">New</string>
+    <string name="video_sr_engine">Engine</string>
+    <string name="video_sr_engine_auto">Auto</string>
+    <string name="video_sr_engine_anime4k">Anime4K</string>
+    <string name="video_sr_engine_ncnn">NCNN (P2)</string>
+    <string name="video_sr_engine_ncnn_unavailable">NCNN is not available yet</string>
+    <string name="video_sr_reset">Restore defaults</string>
+    <string name="video_sr_risk_title">Enable super-resolution?</string>
+    <string name="video_sr_risk_body">This device may drop frames or heat up. You can turn it off anytime.</string>
+    <string name="video_sr_risk_continue">Continue</string>
+    <string name="video_sr_risk_cancel">Cancel</string>
+    <string name="video_sr_restored_original">Restored to original quality</string>
+    <string name="video_sr_reason_suspended">Paused (not visible)</string>
+
+    <!-- 装扮中心（decoration-center-20261204） -->
+    <string name="decoration_center">Appearance Center</string>
+    <string name="decoration_center_summary">Themes, top bar, navigation, covers and reading appearance in one place</string>
+    <string name="decoration_current_from">Current look from: %s</string>
+    <string name="decoration_current_label">Current look</string>
+    <string name="decoration_custom_hint">Fine-tune in the sections below</string>
+    <string name="decoration_current_dress">Current look</string>
+    <string name="decoration_layout_reset_hint">Switching resets top bar</string>
+    <string name="decoration_source_builtin">Built-in</string>
+    <string name="decoration_source_local">Local</string>
+    <string name="decoration_source_remote">Cloud</string>
+    <string name="decoration_source_both">Local + cloud</string>
+    <string name="decoration_source_user">User import</string>
+    <string name="decoration_theme_day">Day</string>
+    <string name="decoration_theme_night">Night</string>
+    <string name="decoration_resource_stat_theme">Themes</string>
+    <string name="decoration_resource_stat_template">Reader templates</string>
+    <string name="decoration_resource_stat_builtin_imported">Built-in %1$d · Imported %2$d</string>
+    <string name="decoration_resource_search_hint">Search name / source / version</string>
+    <string name="decoration_resource_empty_title">No resource packages</string>
+    <string name="decoration_resource_empty_desc">Imported themes and reader templates are grouped here.</string>
+    <string name="decoration_resource_filter_empty">No matching resources</string>
+    <string name="decoration_resource_clear_filter">Clear filters</string>
+    <string name="decoration_resource_manage">Manage</string>
+    <string name="decoration_resource_manage_theme">Manage themes</string>
+    <string name="decoration_resource_manage_template">Manage templates</string>
+    <string name="decoration_resource_items">%1$d items</string>
+    <string name="resource_center_title">Resource center</string>
+    <string name="decoration_section_kits">Quick Apply</string>
+    <string name="decoration_section_layout">Main Layout</string>
+    <string name="decoration_layout_reset_confirm">Switching layout will reset the top bar and navigation bar to default. Continue?</string>
+    <string name="decoration_layout_floating">Floating</string>
+    <string name="decoration_layout_regular">Regular</string>
+    <string name="decoration_layout_sidebar">Sidebar</string>
+    <string name="decoration_section_categories">Sections</string>
+    <string name="decoration_category_theme">Theme Colors</string>
+    <string name="decoration_category_topbar">Top Bar</string>
+    <string name="decoration_category_navbar">Navigation &amp; Bottom Bar</string>
+    <string name="decoration_category_cover">Covers</string>
+    <string name="decoration_category_bubble">Bubbles</string>
+    <string name="decoration_category_reader">Reader Theme</string>
+    <string name="decoration_category_loading">Launch Template</string>
+    <string name="decoration_category_appearance">Appearance</string>
+    <string name="decoration_section_resources">Resources</string>
+    <string name="decoration_appearance_title">Appearance</string>
+    <string name="decoration_appearance_section_ui">Interface</string>
+    <string name="decoration_appearance_section_cover">Covers</string>
+    <string name="decoration_appearance_section_welcome">Welcome Screen</string>
+    <string name="decoration_appearance_shadow">Navigation Bar Shadow</string>
+    <string name="decoration_mode_follow_system">Follow System</string>
+    <string name="decoration_mode_light">Light</string>
+    <string name="decoration_mode_dark">Dark</string>
+    <string name="decoration_mode_eink">E-Ink</string>
+    <string name="decoration_empty_kits">No kits yet. Import from the top-right.</string>
+    <string name="decoration_summary_unknown">—</string>
+    <string name="decoration_summary_icon_immersive_alpha">Icon / Immersion / Transparency</string>
+    <string name="decoration_kit_manage">Manage kits</string>
+    <string name="decoration_layout_applied">Applied</string>
+    <string name="decoration_reader_template">Reader template</string>
+    <string name="decoration_summary_theme_colors">Primary, accent, background and bottom bar colors</string>
+    <string name="decoration_loading_template">Launch template</string>
+    <string name="decoration_resource_center">Resource Center</string>
+    <string name="decoration_resource_center_summary">Version, source and fingerprint of theme and reading template packages</string>
+    <string name="decoration_share_note_template">Excerpt share template</string>
+    <string name="decoration_share_note_template_summary">Manage the HTML template used for long-press share images</string>
 </resources>

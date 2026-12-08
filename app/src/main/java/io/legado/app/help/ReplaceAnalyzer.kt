@@ -12,7 +12,9 @@ object ReplaceAnalyzer {
             val items: List<Map<String, Any>> = jsonPath.parse(json).read("$")
             for (item in items) {
                 val jsonItem = jsonPath.parse(item)
-                jsonToReplaceRule(jsonItem.jsonString()).getOrThrow().let {
+                // 2026-12-02：单条结构非法（如 pattern 空且无 regex 别名）只跳过该条，
+                // 不得 getOrThrow 中断整批 —— 旧实现会让一条坏规则导致本次导入全部有效规则丢失。
+                jsonToReplaceRule(jsonItem.jsonString()).getOrNull()?.let {
                     if (it.isValid()) {
                         replaceRules.add(it)
                     }

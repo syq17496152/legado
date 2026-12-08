@@ -30,14 +30,18 @@ object BookmarkKernel {
 
     /** 新增 / 保存书签（`time` 为主键：已存在即更新）。 */
     suspend fun saveBookmark(bookmark: Bookmark): Bookmark = withContext(IO) {
-        if (appDb.bookmarkDao.getByBook(bookmark.bookName, bookmark.bookAuthor)
-                .any { it.time == bookmark.time }
+        // `time` 是主键：外部客户端（REST/MCP）未传或传 0 时补当前时间，避免与**别的书**的
+        // 既有书签主键相同 ⇒ insert 走 REPLACE 静默覆盖对方（数据丢失）。
+        val time = bookmarkTimeOrNow(bookmark.time, System.currentTimeMillis())
+        val safe = if (time == bookmark.time) bookmark else bookmark.copy(time = time)
+        if (appDb.bookmarkDao.getByBook(safe.bookName, safe.bookAuthor)
+                .any { it.time == safe.time }
         ) {
-            appDb.bookmarkDao.update(bookmark)
+            appDb.bookmarkDao.update(safe)
         } else {
-            appDb.bookmarkDao.insert(bookmark)
+            appDb.bookmarkDao.insert(safe)
         }
-        bookmark
+        safe
     }
 
     /** 删除书签（按主键 `time`）。 */
@@ -84,6 +88,36 @@ object BookmarkKernel {
     // ============================================================ 导出
 
     /**
+     * 书签 Markdown 渲染（纯函数；App「导出书签」与 MCP/Web 导出**同源同格式**）。
+     *
+     * 缺陷背景：原分组判据写成 `bookName != prevName && bookAuthor != prevAuthor`（语义相反）：
+     * 同一作者的不同书、或仅作者变化时不会输出新的 `## 书名 作者` 标题 ⇒ 后一本书的书签被
+     * 归到前一本书名下（多书导出时书名标题缺失/错位）。判据应为「书身份任一维变化」。
+     */
+    fun bookmarksToMarkdown(items: List<Bookmark>): String = buildString {
+        var name = ""
+        var author = ""
+        items.forEach {
+            if (it.bookName != name || it.bookAuthor != author) {
+                name = it.bookName
+                author = it.bookAuthor
+                append("## ${it.bookName} ${it.bookAuthor}\n\n")
+            }
+            append("#### ${it.chapterName}\n\n")
+            append("###### 原文\n ${it.bookText}\n\n")
+            append("###### 摘要\n ${it.content}\n\n")
+        }
+    }
+
+    /**
+     * 全量书签 Markdown 导出（读 DAO + 渲染一并下沉）。
+     *
+     * G-77：UI 不得直连 DAO —— App「导出书签」只调本函数，与 MCP/Web 导出共用同一渲染。
+     */
+    suspend fun exportAllAsMarkdown(): ByteArray =
+        bookmarksToMarkdown(appDb.bookmarkDao.all).toByteArray()
+
+    /**
      * 导出书签串（`format = json|md`）。
      *
      * 与 App 导出**同源同格式**：
@@ -93,20 +127,7 @@ object BookmarkKernel {
     suspend fun export(bookName: String?, bookAuthor: String?, format: String): Map<String, Any?> {
         val items = bookmarks(bookName, bookAuthor)
         val text = if (format.equals("md", ignoreCase = true)) {
-            buildString {
-                var name = ""
-                var author = ""
-                items.forEach {
-                    if (it.bookName != name && it.bookAuthor != author) {
-                        name = it.bookName
-                        author = it.bookAuthor
-                        append("## ${it.bookName} ${it.bookAuthor}\n\n")
-                    }
-                    append("#### ${it.chapterName}\n\n")
-                    append("###### 原文\n ${it.bookText}\n\n")
-                    append("###### 摘要\n ${it.content}\n\n")
-                }
-            }
+            bookmarksToMarkdown(items)
         } else {
             GSON.toJson(items)
         }
@@ -117,3 +138,10 @@ object BookmarkKernel {
         )
     }
 }
+
+/**
+ * 书签主键时间兜底：非正值（REST/MCP 客户端未传或传 0）改用当前时间。
+ *
+ * 主键是 `time`，若允许 0 落库，第二本不同书的 time=0 书签会以 REPLACE 覆盖第一本（数据丢失）。
+ */
+internal fun bookmarkTimeOrNow(time: Long, now: Long): Long = if (time > 0L) time else now

@@ -23,6 +23,7 @@ import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalModified
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.SourceSwitchHistory
+import io.legado.app.help.book.TocLoginWallPolicy
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfig
@@ -34,6 +35,7 @@ import io.legado.app.model.SourceCallBack
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.ui.book.info.BookInfoRefreshGuard
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.searchContent.SearchResult
 import io.legado.app.utils.DocumentUtils
@@ -45,6 +47,8 @@ import io.legado.app.utils.toStringArray
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
@@ -68,6 +72,11 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     var searchResultList: List<SearchResult>? = null
     var searchResultIndex: Int = 0
     private var changeSourceCoroutine: Coroutine<*>? = null
+    // NB-11 补齐：换源代次 + 互斥（连续换源串行化，旧任务不落地）
+    // 代次跨线程读写（主线程发起 / IO 任务落地前复检）⇒ @Volatile
+    @Volatile
+    private var changeSourceVersion = 0
+    private val changeSourceMutex = Mutex()
 
     init {
         AppConfig.detectClickArea()
@@ -106,9 +115,11 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             }
             val index = intent.getIntExtra("index", -1)
             val chapterPos = intent.getIntExtra("chapterPos", -1)
+            // W3-4.2：书签携带的源坐标（老书签无此 extra ⇒ -1，走原渲染坐标）
+            val sourcePos = intent.getIntExtra("sourcePos", -1)
             if (index >= 0 && chapterPos >= 0) { //从书签打开的正文，有进度传递
                 ReadBook.saveCurrentBookProgress() //启用恢复进度提示
-                openChapter(index, chapterPos)
+                openChapter(index, chapterPos, sourcePos)
             }
         }.onSuccess {
             success?.invoke()
@@ -223,6 +234,13 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     }
 
     /**
+     * NB-05a：目录需要登录（true=登录墙/验证页，false=已恢复/非登录问题）
+     *
+     * 由目录刷新失败时按 [TocLoginWallPolicy] 判定；UI 据此展示书源登录入口。
+     */
+    val tocLoginWallLiveData = MutableLiveData<Boolean>()
+
+    /**
      * 加载目录
      */
     fun loadChapterList(book: Book) {
@@ -273,6 +291,13 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                                 "last=${cList.lastOrNull()?.title}"
                         )
                         val oldChapterList = appDb.bookChapterDao.getChapterList(oldBook.bookUrl)
+                        // 插章/删章后旧下标会指向别章：先按章节地址重锚，保证落库的是新下标
+                        ReadBook.reanchorChapterIndex(oldBook.bookUrl, oldChapterList, cList)?.let { newIndex ->
+                            book.durChapterIndex = newIndex
+                            cList.getOrNull(newIndex)?.title
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { book.durChapterTitle = it }
+                        }
                         BookHelp.remapContentCache(oldBook, oldChapterList, cList)
                         if (oldBook.bookUrl == book.bookUrl) {
                             appDb.bookDao.update(book)
@@ -285,10 +310,20 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                             appDb.bookChapterDao.insert(*cList.toTypedArray())
                         }
                         ReadBook.onChapterListUpdated(book)
+                        // NB-05a：登录后重试成功 ⇒ 需要登录提示自动收起
+                        tocLoginWallLiveData.postValue(false)
                         return true
                     }.onFailure {
                         currentCoroutineContext().ensureActive()
-                        ReadBook.upMsg(context.getString(R.string.error_load_toc))
+                        // NB-05a：登录墙/验证页 ⇒ 展示「需要登录」并提供书源登录入口，不误报网络失败
+                        //（含目录解析为空但响应呈登录页特征的场景，见 TocLoginWallPolicy.shouldEscalateEmptyToc）
+                        val needLogin = TocLoginWallPolicy.isLoginWall(it)
+                        tocLoginWallLiveData.postValue(needLogin)
+                        if (needLogin) {
+                            ReadBook.upMsg(context.getString(R.string.toc_need_login))
+                        } else {
+                            ReadBook.upMsg(context.getString(R.string.error_load_toc))
+                        }
                         AppLog.put(
                             "read-toc: failed, book=${book.name}, bookUrl=${book.bookUrl}, " +
                                 "origin=${book.origin}\n${it.localizedMessage}",
@@ -344,21 +379,30 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 SourceSwitchHistory.remember(it)
             }
         }
+        // NB-11 补齐：换源任务代次（连续换源时旧任务不落地，与详情页换源同一口径）
+        val changeToken = ++changeSourceVersion
         changeSourceCoroutine = execute {
-            ReadBook.upMsg(context.getString(R.string.loading))
-            ReadBook.book?.migrateTo(book, toc)
-            book.removeType(BookType.updateError)
-            ReadBook.book?.delete()
-            appDb.bookDao.insert(book)
-            appDb.bookChapterDao.insert(*toc.toTypedArray())
-            ReadBook.resetData(book)
-            ReadBook.upMsg(null)
-            ReadBook.loadContent(resetPageOffset = true)
+            changeSourceMutex.withLock {
+                if (BookInfoRefreshGuard.isStaleChangeSource(changeToken, changeSourceVersion)) {
+                    return@withLock
+                }
+                ReadBook.upMsg(context.getString(R.string.loading))
+                ReadBook.book?.migrateTo(book, toc)
+                book.removeType(BookType.updateError)
+                ReadBook.book?.delete()
+                appDb.bookDao.insert(book)
+                appDb.bookChapterDao.insert(*toc.toTypedArray())
+                ReadBook.resetData(book)
+                ReadBook.upMsg(null)
+                ReadBook.loadContent(resetPageOffset = true)
+            }
         }.onError {
             AppLog.put("换源失败\n$it", it, true)
             ReadBook.upMsg(null)
         }.onFinally {
-            postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
+            if (!BookInfoRefreshGuard.isStaleChangeSource(changeToken, changeSourceVersion)) {
+                postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
+            }
         }
     }
 
@@ -423,19 +467,34 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         }
     }
 
-    fun openChapter(index: Int, durChapterPos: Int = 0, success: (() -> Unit)? = null) {
-        ReadBook.openChapter(index, durChapterPos, success = success)
+    fun openChapter(
+        index: Int,
+        durChapterPos: Int = 0,
+        sourcePos: Int = -1,
+        success: (() -> Unit)? = null
+    ) {
+        ReadBook.openChapter(index, durChapterPos, sourcePos = sourcePos, success = success)
     }
 
     fun removeFromBookshelf(success: (() -> Unit)?) {
-        val book = ReadBook.book
+        removeFromBookshelfByUrl(ReadBook.book?.bookUrl, success)
+    }
+
+    /**
+     * T0-15：按**显式 bookUrl** 清理未入架临时书。
+     *
+     * 旧实现直接读全局 `ReadBook.book`，快速切书后它已是新书 ⇒ 旧页销毁会误删新书。
+     * 这里按传入 url 取库记录与内存书（内存书仅在 url 匹配时才用）。
+     */
+    fun removeFromBookshelfByUrl(bookUrl: String?, success: (() -> Unit)?) {
         Coroutine.async {
-            val dbBook = book?.bookUrl?.let { appDb.bookDao.getBook(it) }
+            val dbBook = bookUrl?.let { appDb.bookDao.getBook(it) }
+            val memoryBook = ReadBook.book?.takeIf { it.bookUrl == bookUrl }
             when {
                 dbBook?.isNotShelf == true -> dbBook.delete()
-                book?.isNotShelf == true && dbBook == null -> book.delete()
-                book != null -> AppLog.put(
-                    "跳过删除正式书架书: ${book.name}, bookUrl=${book.bookUrl}, inBookshelf=${ReadBook.inBookshelf}"
+                memoryBook?.isNotShelf == true && dbBook == null -> memoryBook.delete()
+                dbBook != null || memoryBook != null -> AppLog.put(
+                    "跳过删除正式书架书: bookUrl=$bookUrl, inBookshelf=${ReadBook.inBookshelf}"
                 )
             }
         }.onSuccess {
@@ -649,7 +708,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     fun replaceRuleChanged() {
         execute {
             ReadBook.book?.let {
-                ContentProcessor.get(it.name, it.origin).upReplaceRules()
+                ContentProcessor.get(it).upReplaceRules()
                 ReadBook.reloadCurrentContent("replace-rule")
             }
         }

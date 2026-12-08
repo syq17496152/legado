@@ -61,9 +61,13 @@ object RenderingControlClient {
     }
 
     private fun call(url: String, device: DlnaDevice, action: String, body: String): SoapResult {
+        // 与 AvTransportClient 同口径：设备给出的控制地址不可信，非 http(s)/畸形地址
+        // 会在 Request 构造阶段抛异常且不在 DlnaSoapExecutor 的 runCatching 内 ⇒ 归一为失败。
+        val parsedUrl = parseControlUrl(url)
+            ?: return SoapResult(success = false, httpCode = -1, fault = null, raw = null)
         val envelope = SoapEnvelope.build(DlnaConstants.SERVICE_RENDERING_CONTROL, action, body)
         val request = Request.Builder()
-            .url(url)
+            .url(parsedUrl)
             .post(envelope.toRequestBody(XML_MEDIA_TYPE))
             .header(
                 "SOAPACTION",

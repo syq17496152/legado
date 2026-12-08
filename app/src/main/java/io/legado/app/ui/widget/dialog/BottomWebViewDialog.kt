@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
@@ -41,10 +42,12 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.databinding.DialogWebViewBinding
 import io.legado.app.help.WebCacheManager
+import io.legado.app.help.book.BubbleHtmlSanitizer
 import io.legado.app.help.source.SourceCacheManager
 import io.legado.app.help.source.SourceContentFilter
 import io.legado.app.help.source.SourceWebViewController
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.webView.PooledWebView
 import io.legado.app.help.webView.SilentSslWebViewClient
 import io.legado.app.help.webView.WebViewHtmlStore
@@ -59,6 +62,7 @@ import io.legado.app.help.webView.WebViewPool
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.ui.association.OnLineImportActivity
 import io.legado.app.utils.invisible
+import io.legado.app.utils.applySafeInsetPadding
 import io.legado.app.utils.keepScreenOn
 import io.legado.app.utils.longSnackbar
 import io.legado.app.utils.openUrl
@@ -82,8 +86,10 @@ import io.legado.app.help.webView.WebViewPool.DATA_HTML
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.model.Download
 import io.legado.app.ui.file.HandleFileContract
+import io.legado.app.ui.widget.compose.ReaderDialogContrast
 import io.legado.app.ui.widget.compose.showComposeActionListDialog
 import io.legado.app.utils.ACache
+import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.get
@@ -108,7 +114,9 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         preloadJs: String? = null,
         config: String? = null,
         webViewSession: CommentWebViewSession? = null,
-        onDismiss: (() -> Unit)? = null
+        onDismiss: (() -> Unit)? = null,
+        /** W4-5.14（R-MD3-04）：段评气泡模式，仅保留文本与站内锚点 */
+        sanitizeBubbleHtml: Boolean = false
     ) : this() {
         this.webViewSession = webViewSession
         this.onDismissAction = onDismiss
@@ -119,6 +127,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
             putString("html", html)
             putString("preloadJs", preloadJs)
             putString("config", config)
+            putBoolean("sanitizeBubbleHtml", sanitizeBubbleHtml)
             putBoolean("useCommentWebViewSession", webViewSession != null)
         }
     }
@@ -420,7 +429,20 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         view.setBackgroundColor(0)
+        // 段评气泡弹窗：表面色跟随阅读背景/夜间（否则深色或浅绿阅读背景下会露出白框）。
+        // 只对段评 HTML 生效，普通网页弹窗保持原样。
+        if (arguments?.getBoolean("sanitizeBubbleHtml", false) == true) {
+            val surface = ReadBookConfig.currentSurfaceColor()
+            bottomSheet?.backgroundTintList = ColorStateList.valueOf(surface)
+            binding.webViewContainer.setBackgroundColor(surface)
+            currentWebView.setBackgroundColor(surface)
+        }
         binding.webViewContainer.addView(currentWebView)
+        // 非全屏网页内容避开状态栏/挖孔与导航栏（Android 15+ edge-to-edge）。
+        // 仅作用于普通网页容器；custom_web_view（网页全屏视频/大图）保持沉浸，不加 padding。
+        binding.webViewContainer.applySafeInsetPadding(
+            top = true, bottom = true, horizontal = true
+        )
         // 大 HTML 落盘：构造器传入的 legacy "html" 键换存文件引用，避免状态保存时全量序列化
         viewLifecycleOwner.lifecycleScope.launch {
             val raw = arguments?.getString("html")
@@ -476,21 +498,28 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                 if (html.isNullOrEmpty()) {
                     throw NoStackTraceException("html is NullOrEmpty")
                 }
+                // W4-5.14（R-MD3-04）：段评气泡只保留文本与站内锚点（正文普通网页不走此分支）
+                val visibleHtml = if (args.getBoolean("sanitizeBubbleHtml", false)) {
+                    val sanitized = BubbleHtmlSanitizer.sanitize(html) ?: html
+                    injectBubbleTheme(sanitized)
+                } else {
+                    html
+                }
                 preloadJs = args.getString("preloadJs")
                 val spliceHtml = if (preloadJs.isNullOrEmpty()) {
-                    html
+                    visibleHtml
                 } else {
-                    val headIndex = html.indexOf("<head", ignoreCase = true)
+                    val headIndex = visibleHtml.indexOf("<head", ignoreCase = true)
                     if (headIndex >= 0) {
-                        val closingHeadIndex = html.indexOf('>', startIndex = headIndex)
+                        val closingHeadIndex = visibleHtml.indexOf('>', startIndex = headIndex)
                         if (closingHeadIndex >= 0) {
                             val insertPos = closingHeadIndex + 1
-                            StringBuilder(html).insert(insertPos, JS_URL).toString()
+                            StringBuilder(visibleHtml).insert(insertPos, JS_URL).toString()
                         } else {
-                            JS_URL + html
+                            JS_URL + visibleHtml
                         }
                     } else {
-                        JS_URL + html
+                        JS_URL + visibleHtml
                     }
                 }
                 appDb.bookSourceDao.getBookSource(sourceKey).let {
@@ -566,6 +595,39 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                 return@setOnKeyListener true
             }
             false
+        }
+    }
+
+    /**
+     * 段评气泡 HTML 的主题注入。
+     *
+     * 书源侧 `<style>` 固定为浅色（`#333` + 白底），夜间/深色阅读背景下会出现
+     * 「白底浅灰字」。这里按阅读背景与正文色覆盖，并用 `!important` 压过源内联样式；
+     * 只改视觉，不改动结构与文本。
+     */
+    private fun injectBubbleTheme(html: String): String {
+        val surface = ReadBookConfig.currentSurfaceColor()
+        val text = ReaderDialogContrast.readableText(surface, ReadBookConfig.textColor)
+        val accent = ReadBookConfig.textAccentColor
+        val secondary = ColorUtils.withAlpha(text, 0.62f)
+        val divider = ColorUtils.withAlpha(text, 0.14f)
+        fun hex(color: Int) = String.format("#%06X", 0xFFFFFF and color)
+        val css = "<style>" +
+            "html,body{background:${hex(surface)}!important;color:${hex(text)}!important;" +
+            "padding:14px 16px!important;}" +
+            ".t{color:${hex(text)}!important;font-size:15px!important;font-weight:600!important;" +
+            "margin:0 0 12px!important;}" +
+            ".c{border-bottom:1px solid ${hex(divider)}!important;padding:12px 0!important;}" +
+            ".c:last-child{border-bottom:0!important;}" +
+            ".h{color:${hex(secondary)}!important;font-size:12px!important;margin-bottom:6px!important;}" +
+            ".b{color:${hex(text)}!important;line-height:1.7!important;}" +
+            "::selection{background:${hex(accent)}55!important;}" +
+            "</style>"
+        val headEnd = html.indexOf("</head>", ignoreCase = true)
+        return if (headEnd >= 0) {
+            StringBuilder(html).insert(headEnd, css).toString()
+        } else {
+            css + html
         }
     }
 

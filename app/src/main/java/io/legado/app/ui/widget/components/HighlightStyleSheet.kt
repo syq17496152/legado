@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +73,12 @@ fun HighlightStyleSheet(
     onPickFont: (current: String) -> Unit,
     fontDisplayName: String,
     scrollable: Boolean = true,
+    /** R-03：选择背景图（current 为当前路径）；null = 宿主不支持选图，则不展示入口 */
+    onPickBgImage: ((current: String) -> Unit)? = null,
+    /** R-03：当前背景图可读名（宿主算好传入；空 = 未设置） */
+    bgImageDisplayName: String = "",
+    /** R-03：是否允许编辑背景图（夜间独立配色面板只改颜色时不展示，避免误改共用纹理） */
+    allowBgImage: Boolean = true
 ) {
     // 弹层取色单源（AD-06）：文字/强调色走 AppDialogStyle 直色，禁 M3 派生色
     // （命名 dialogStyle 以避免与本组件的样式参数 `style: HighlightStyle` 冲突）
@@ -187,8 +194,112 @@ fun HighlightStyleSheet(
                 modifier = Modifier.width(180.dp)
             )
         }
+
+        // ---------- R-03：背景图（点九 + 外扩） ----------
+        val pickBgImage = onPickBgImage
+        if (allowBgImage && pickBgImage != null) {
+            // 先取文案（避免在 ifBlank 的 lambda 里调用 @Composable，规避组合器上下文风险）
+            val noneText = stringResource(R.string.highlight_bg_image_none)
+            HorizontalDivider(
+                color = androidx.compose.ui.graphics.Color(
+                    io.legado.app.lib.theme.rememberThemeUiPalette().dividerColor
+                ),
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .combinedClickable(
+                        onClick = { pickBgImage(style.bgImage.orEmpty()) },
+                        onLongClick = {
+                            // 长按清除（与字体行同交互口径）
+                            if (style.hasBgImage) onStyleChange(style.copy(bgImage = null))
+                        }
+                    )
+                    .padding(horizontal = 16.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.highlight_bg_image),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = dialogStyle.primaryText,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = bgImageDisplayName.ifBlank { noneText },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = dialogStyle.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(150.dp)
+                )
+            }
+            if (style.hasBgImage) {
+                // 填充方式（四档）
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    BgFitOptions.forEach { option ->
+                        AppFilterChip(
+                            text = stringResource(option.labelRes),
+                            selected = style.resolvedBgImageFit == option.fit,
+                            onClick = {
+                                onStyleChange(style.copy(bgImageFit = option.fit))
+                            }
+                        )
+                    }
+                }
+                // 外扩（三档）
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.highlight_bg_image_extend),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = dialogStyle.secondaryText,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                    BgExtendOptions.forEach { option ->
+                        AppFilterChip(
+                            text = stringResource(option.labelRes),
+                            selected = style.resolvedBgImageExtend == option.level,
+                            onClick = {
+                                onStyleChange(style.copy(bgImageExtend = option.level))
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
+
+/** R-03：背景图填充方式选项（与 [HighlightStyle.BgFit] 一一对应） */
+private data class BgFitOption(val fit: Int, val labelRes: Int)
+
+private val BgFitOptions = listOf(
+    BgFitOption(HighlightStyle.BgFit.TILE, R.string.highlight_bg_fit_tile),
+    BgFitOption(HighlightStyle.BgFit.STRETCH, R.string.highlight_bg_fit_stretch),
+    BgFitOption(HighlightStyle.BgFit.CENTER_CROP, R.string.highlight_bg_fit_crop),
+    BgFitOption(HighlightStyle.BgFit.FIT_CENTER, R.string.highlight_bg_fit_fit)
+)
+
+/** R-03：背景图外扩档位选项（与 [HighlightStyle.BgExtend] 一一对应） */
+private data class BgExtendOption(val level: Int, val labelRes: Int)
+
+private val BgExtendOptions = listOf(
+    BgExtendOption(HighlightStyle.BgExtend.SMALL, R.string.highlight_bg_extend_small),
+    BgExtendOption(HighlightStyle.BgExtend.MEDIUM, R.string.highlight_bg_extend_medium),
+    BgExtendOption(HighlightStyle.BgExtend.LARGE, R.string.highlight_bg_extend_large)
+)
 
 /** 单色格：语义预设色 40dp×40dp 圆角，命中当前样式时描边 primary 2dp。 */
 @Composable

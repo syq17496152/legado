@@ -26,4 +26,13 @@ object AutoBackupDecision {
      */
     fun normalizeLastBackupTime(cloudLastModifyMs: Long, nowMs: Long): Long =
         minOf(cloudLastModifyMs, nowMs)
+
+    /**
+     * T1-37：跨设备判据的兜底 —— 文件名形如 `backup{yyyy-MM-dd}-{设备名}.zip`，
+     * 精确文件名跨设备永不相等，故只比「日期前缀」。
+     */
+    fun matchesDayPrefix(displayName: String?, datePrefix: String): Boolean {
+        if (displayName.isNullOrBlank() || datePrefix.isBlank()) return false
+        return displayName.startsWith(datePrefix)
+    }
 }

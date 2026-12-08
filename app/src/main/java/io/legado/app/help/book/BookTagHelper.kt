@@ -11,14 +11,14 @@ object BookTagHelper {
             .split(splitter)
             .map { it.trim() }
             .filter { it.isNotBlank() }
-            .distinctBy { it.lowercase(Locale.getDefault()) }
+            .distinctBy { it.lowercase(Locale.ROOT) }
     }
 
     fun join(tags: Collection<String>): String? {
         return tags
             .map { it.trim() }
             .filter { it.isNotBlank() }
-            .distinctBy { it.lowercase(Locale.getDefault()) }
+            .distinctBy { it.lowercase(Locale.ROOT) }
             .joinToString(",")
             .ifBlank { null }
     }

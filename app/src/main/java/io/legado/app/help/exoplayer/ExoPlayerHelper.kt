@@ -40,9 +40,11 @@ import io.legado.app.BuildConfig
 import io.legado.app.constant.AppLog
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.okHttpClient
+import io.legado.app.help.http.excludeHostConcurrencyForVideo
 import io.legado.app.help.http.videoStreamClient
 import io.legado.app.help.player.SniffRace
 import io.legado.app.help.player.SniffRaceLimiter
+import io.legado.app.help.video.SegmentDurationPolicy
 import io.legado.app.help.video.VideoBufferPolicy
 import io.legado.app.model.VideoPlay
 import io.legado.app.utils.GSON
@@ -58,6 +60,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import splitties.init.appCtx
 import java.io.File
@@ -257,10 +260,18 @@ object ExoPlayerHelper {
             minBufferMs = scaledMin,
             maxBufferMs = SpeedBufferPolicy.scaledMaxBufferMs(profile.maxBufferMs, speed),
         )
-        val targetBytes = VideoBufferPolicy.targetBufferBytes(effectiveProfile.maxBufferMs)
+        val baseTargetBytes = VideoBufferPolicy.targetBufferBytes(effectiveProfile.maxBufferMs)
+        // OOM v6.6 M1：按当前压力档收敛字节上限（构建期生效；在途播放器由下一次 build 接管）。
+        val targetBytes = io.legado.app.help.video.VideoBufferBudget.targetBytes(
+            baseTargetBytes,
+            io.legado.app.help.MemoryPressure.currentLevel
+        )
         builder.setTargetBufferBytes(targetBytes)
-        // 加深时按字节优先（保证 256MB 上限真正生效）；否则保持基线「时间优先」
-        builder.setPrioritizeTimeOverSizeThresholds(!deepenBucket)
+        // 加深时按字节优先（保证 256MB 上限真正生效）；未加深时始终保持基线「时间优先」。
+        // 回归修复（2026-12-06）：不再因内存压力档把正常播放切成「字节优先」——
+        // 后者会让加载器在字节阈值处提前停载，灰条变短/补不动（用户观感为缓冲变慢）。
+        val prioritizeTime = !deepenBucket
+        builder.setPrioritizeTimeOverSizeThresholds(prioritizeTime)
         currentMaxBufferMs = effectiveProfile.maxBufferMs
         val loadControl = builder.setBufferDurationsMs(
             effectiveProfile.minBufferMs,
@@ -273,7 +284,7 @@ object ExoPlayerHelper {
             "[BufferSpeed] LoadControl tier=$tier strategy=$strategy speed=$speed " +
                 "minBufferMs=${effectiveProfile.minBufferMs} maxBufferMs=${effectiveProfile.maxBufferMs} " +
                 "playMs=${effectiveProfile.bufferForPlaybackMs} targetBufferBytes=$targetBytes " +
-                "prioritizeTime=${!deepenBucket} deepen=$deepenBucket netTier=$networkTier " +
+                "prioritizeTime=$prioritizeTime deepen=$deepenBucket netTier=$networkTier " +
                 "bitrate=${bitrateForBucket()}"
         )
         return loadControl
@@ -907,13 +918,12 @@ object ExoPlayerHelper {
         if (mimeType != null) {
             mediaItemBuilder.setMimeType(mimeType)
         }
-        // headers 通过 setDefaultHeaders 注入 okhttpDataFactory（等价原 SPLIT_TAG 路径的行为）
+        // T1-19：headers 不再写入共享工厂的默认请求属性（多播放器会互相覆盖），
+        // 改为按 URL 登记，由 resolvingDataSource 在每次请求时注入 DataSpec。
         // HLS AES-128 清单的 key 请求常要求 Referer（真机铁证：无 Referer 时 key 请求 URLError）；
         // 由 M3u8UrlShape.headersWithHlsReferer 兜底：已有 Referer 不覆盖、非 HLS 不注入。
         val effectiveHeaders = M3u8UrlShape.headersWithHlsReferer(headers, url)
-        if (effectiveHeaders.isNotEmpty()) {
-            setDefaultHeaders(effectiveHeaders)
-        }
+        MediaHeaderRegistry.put(url, effectiveHeaders)
         val source = when {
             sniffedMimeType != null -> "sniffed"
             suffixMime != null -> "url-shape"
@@ -1222,17 +1232,26 @@ object ExoPlayerHelper {
     }
 
 
+    /**
+     * 请求级 Header 注入（T1-19）。
+     *
+     * ResolvingDataSource 每次 open 都会回调本解析器，因此这里注入的头只作用于**本次请求**，
+     * 不再改写共享 `okhttpDataFactory` / `cronetDataFactory` 的默认属性（多播放器互相覆盖的根因）。
+     *
+     * 注入优先级：显式 DataSpec 头（SPLIT_TAG）> [MediaHeaderRegistry] 登记值 > 工厂默认头。
+     */
     val resolvingDataSource: ResolvingDataSource.Factory by lazy {
-        ResolvingDataSource.Factory(cacheDataSourceFactory) {
-            var res = it
+        ResolvingDataSource.Factory(cacheDataSourceFactory) { dataSpec ->
+            var res = dataSpec
 
-            if (it.uri.toString().contains(SPLIT_TAG)) {
-                val urls = it.uri.toString().split(SPLIT_TAG)
+            // 旧 SPLIT_TAG 兼容：headers JSON 内嵌在 URI 尾部
+            if (res.uri.toString().contains(SPLIT_TAG)) {
+                val urls = res.uri.toString().split(SPLIT_TAG)
                 val url = urls[0]
-                res = res.withUri(Uri.parse(url))
+                res = res.buildUpon().setUri(Uri.parse(url)).build()
                 try {
                     val headers: Map<String, String> = GSON.fromJson(urls[1], mapType)
-                    okhttpDataFactory.setDefaultRequestProperties(headers)
+                    res = res.buildUpon().setHttpRequestHeaders(headers).build()
                     // P0 日志规范：Header 注入成功确认（Tag=ExoHeader）
                     AppLog.putDebug("ExoHeader: Headers injected via SPLIT_TAG, keys=${headers.keys}, urlLen=${url.length}")
                 } catch (e: Exception) {
@@ -1241,8 +1260,16 @@ object ExoPlayerHelper {
                 }
             }
 
-            res
+            // T1-19：按请求注入登记表头（精确 URL → 去 query 同路径 → host 兜底）
+            val registered = MediaHeaderRegistry.resolve(res.uri.toString())
+            if (registered != null) {
+                // 显式头优先：注册表作为底座，已有 DataSpec 头覆盖其上
+                val merged = LinkedHashMap(registered)
+                merged.putAll(res.httpRequestHeaders)
+                res = res.buildUpon().setHttpRequestHeaders(merged).build()
+            }
 
+            res
         }
     }
 
@@ -1319,9 +1346,18 @@ object ExoPlayerHelper {
         // video-proxy-m3u8-403 AD-04（2026-09-12）：Cronet TLS 握手被部分 CDN 拒绝（ERR_SSL_VERSION_OR_CIPHER_MISMATCH，
         // 实测：壳域名可过、站点B 密钥域名被拒），与既有铁证（部分 CDN 拒 OkHttp 仅 Cronet 能过）方向相反——
         // 两类 CDN 各拒一种 TLS 栈。Cronet 优先 + TLS 失败自动回退 OkHttp，单请求粒度、无状态
-        val upstreamFactory: DataSource.Factory = cronetDataFactory?.let { cronet ->
+        val tlsUpstreamFactory: DataSource.Factory = cronetDataFactory?.let { cronet ->
             TlsFallbackDataSourceFactory(cronet, okhttpDataFactory)
         } ?: okhttpDataFactory
+        // SD-02 流式兜底（第 2 级）：仅在「声明地址 + 瞬时 key」同时存在时启用；
+        // 解密层位于 Cache 之下（缓存密文，符合 design §2.3.1）。
+        // 命名保持为 upstreamFactory：下游唯一上游链（含 TLS 回退 → CENC 解密）复用同一实例，
+        // 避免清单直连路径绕过解密层（ManifestBypassWiringTest 的接线不变量）。
+        val upstreamFactory: DataSource.Factory = CencStreamingDataSourceFactory(
+            tlsUpstreamFactory,
+            { VideoPlay.cencStreamingUrl },
+            { VideoPlay.cencKeyTransient }
+        )
         // fix-live-hls-manifest-cache：清单直连用的上游（不含 CacheDataSource）
         val directFactory = DefaultDataSource.Factory(appCtx, upstreamFactory)
         // P0-3-cache-play 接线：视频缓存总开关（VideoPlay.videoCache，默认开启）
@@ -1417,31 +1453,36 @@ object ExoPlayerHelper {
             null
         } else {
             // P0-4: 注入防盗链默认请求头（UA + Referer 兜底）
-            // 说明：setDefaultHeaders 被调用时会覆盖此默认值；此默认值仅用于未被 setDefaultHeaders 显式覆盖的请求
+            // T1-19：本默认值仅作兜底，业务 Header 由 resolvingDataSource 按请求注入（不再改写此处）
             // §13.6（B4）：原 newSingleThreadExecutor 单线程供给不足（长视频高吞吐 + 缓存写调度共用）
-            // ⇒ 固定 3 线程；HTTP/1.1 与 TLS 回退策略不变
+            // 回归修复（2026-12-07 R10）：3 线程仍是播放侧并发天花板（多分片/音视频双轨被串行化）
+            // ⇒ 提升到 8；HTTP/1.1 与 TLS 回退策略不变
             androidx.media3.datasource.cronet.CronetDataSource.Factory(
                 engine,
-                java.util.concurrent.Executors.newFixedThreadPool(3)
+                java.util.concurrent.Executors.newFixedThreadPool(8)
             )
                 .setDefaultRequestProperties(buildAntiLeechHeaders())
         }
     }
 
     /**
-     * Okhttp DataSource.Factory
+     * 视频链路专用 OkHttp 客户端。
      *
      * P2-C 修复：强制 HTTP/1.1，规避 HTTP/2 PROTOCOL_ERROR
      * 根因：部分视频 CDN 的 HTTP/2 实现对 mp4 流式响应处理有 bug，
      *      主动发送 RST_STREAM(PROTOCOL_ERROR)，导致 OkHttp 抛 StreamResetException，
      *      视频播放失败（ERROR_CODE_IO_NETWORK_CONNECTION_FAILED 2001）。
      * 证据：appLog-26-07-12 + logcat 中 22 条 StreamResetException
-     * 方案：ExoPlayer 客户端限制 protocols=[HTTP_1_1]，绕开 HTTP/2 协商。
      * 影响范围：仅视频播放，不影响书源/订阅源请求（仍用默认 OkHttp + Cronet）。
      * 已知上限：HTTP/1.1 无多路复用，但视频流是单长连接，性能影响可忽略。
+     *
+     * `okhttpDataFactory`（共享播放工厂）与 `createPreloadDataSource`（每次预载独立工厂）
+     * 共用同一客户端实例，保证连接池与超时/协议配置一致，不再复制一份配置。
      */
-    private val okhttpDataFactory by lazy {
-        val client = okHttpClient.newBuilder()
+    private val videoOkHttpClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            // 回归修复（2026-12-06）：视频分片下载依赖并发，剔除全局「同 host 并发上限」限流器
+            .excludeHostConcurrencyForVideo()
             .callTimeout(0, TimeUnit.SECONDS)
             // 缓冲速度优化（P0）：超时配置统一 10s/15s/15s，容忍慢速 CDN
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -1450,10 +1491,19 @@ object ExoPlayerHelper {
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))  // P2-C: 强制 HTTP/1.1
             .followRedirects(true)  // R4-T6: 跟随重定向，感知最终 URL
             .build()
-        OkHttpDataSource.Factory(client)
+    }
+
+    /**
+     * 共享播放工厂。
+     *
+     * T1-19：默认头只保留 UA/Referer 兜底，业务 Header 不再写入本工厂
+     * （多播放器会互相覆盖），改由 [resolvingDataSource] 按请求注入。
+     */
+    private val okhttpDataFactory by lazy {
+        OkHttpDataSource.Factory(videoOkHttpClient)
             .setUserAgent(BROWSER_UA)  // R4-T6: 浏览器 UA，提升 CDN 抓取成功率
             // P0-4: 注入防盗链默认请求头（Referer + UA 兜底，解决 CDN 防盗链 403）
-            // 说明：setDefaultHeaders 被调用时会覆盖此默认值；此默认值仅用于未被显式覆盖的请求
+            // T1-19：默认头仅作兜底（UA + 播放页 Referer），业务 Header 走 MediaHeaderRegistry 按请求注入
             .setDefaultRequestProperties(buildAntiLeechHeaders())
             // P1: 移除 setCacheControl —— 视频缓存由 SimpleCache 层处理，
             // Cache-Control: max-age=86400 对密钥请求和 TS 分片请求无价值，
@@ -1466,7 +1516,7 @@ object ExoPlayerHelper {
      * P0-4: 构建防盗链默认请求头（User-Agent + Referer 兜底）
      *
      * 用于 cronetDataFactory / okhttpDataFactory lazy 初始化时的默认请求头，确保即使
-     * setDefaultHeaders 未被调用（如嗅探阶段、直链播放场景），请求也带浏览器 UA +
+     * 没有任何按请求注入（如嗅探阶段、直链播放场景），请求也带浏览器 UA +
      * 当前播放页 Referer，突破 CDN 防盗链（403/404）。
      *
      * 优先级：
@@ -1475,8 +1525,9 @@ object ExoPlayerHelper {
      *
      * 说明：
      * - User-Agent 始终注入 BROWSER_UA（模拟 Chrome 120 移动版）
-     * - setDefaultHeaders 被调用时会覆盖此默认值（覆盖式更新，非追加）
-     * - 每次 lazy 初始化时读取一次 VideoPlay.currentPlayHeaders（后续 setDefaultHeaders 刷新）
+     * - T1-19 起业务 Header 走 [MediaHeaderRegistry] 按请求注入，本函数只提供兜底；
+     *   DataSpec 显式头 > 登记表头 > 本默认头
+     * - 每次 lazy 初始化时读取一次 VideoPlay.currentPlayHeaders
      *
      * 成熟方案参考：ExoPlayer 官方文档 "Playing media with anti-leech headers" +
      *   Chromium MediaDataSource 默认 UA 策略
@@ -1498,22 +1549,6 @@ object ExoPlayerHelper {
         // P0 日志规范：只记录是否注入，不记录 Referer 完整值（防止泄漏）
         AppLog.putDebug("buildAntiLeechHeaders: hasReferer=${headers.containsKey("Referer")}, headerKeys=${headers.keys}")
         return headers
-    }
-
-    /**
-     * R5 Header 修复：设置 okhttpDataFactory 的默认请求头
-     *
-     * Exo2MediaPlayer.prepareAsyncInternal 使用 no-op resolver（不处理 Header），
-     * 但其 MediaSource 使用 cacheDataSourceFactory（upstream 是 okhttpDataFactory）。
-     * 在 ExoPlayerManager.initVideoPlayer 中 setDataSource 前调用此方法，
-     * 可确保 Header 到达 HTTP 请求（解决 CDN 防盗链 404 问题）。
-     *
-     * 简化说明：单播放器场景，Header 覆盖不影响 | 已知上限：多播放器并发会互相覆盖 | 升级路径：改用 per-request Header 注入
-     */
-    fun setDefaultHeaders(headers: Map<String, String>) {
-        okhttpDataFactory.setDefaultRequestProperties(headers)
-        // P0: 同时注入 Cronet 数据源（解决 CDN TLS 指纹检测）
-        cronetDataFactory?.setDefaultRequestProperties(headers)
     }
 
     /**
@@ -1563,10 +1598,15 @@ object ExoPlayerHelper {
      * @return OkHttpDataSource 实例（实现 DataSource 接口）
      */
     internal fun createPreloadDataSource(headers: Map<String, String> = emptyMap()): OkHttpDataSource {
-        if (headers.isNotEmpty()) {
-            okhttpDataFactory.setDefaultRequestProperties(headers)
+        if (headers.isEmpty()) {
+            return okhttpDataFactory.createDataSource()
         }
-        return okhttpDataFactory.createDataSource()
+        // T1-19：预载不能改写共享工厂的默认头（否则播放/嗅探会带上预载的 Referer/Cookie）。
+        // 每次预载用独立 Factory 实例（与 VideoPrefiller 的「预填头污染防线」同口径）。
+        return OkHttpDataSource.Factory(videoOkHttpClient)
+            .setUserAgent(BROWSER_UA)
+            .setDefaultRequestProperties(buildAntiLeechHeaders() + headers)
+            .createDataSource()
     }
 
     /**
@@ -1593,10 +1633,41 @@ object ExoPlayerHelper {
         for (uri in uris) {
             mediaSourceBuilder.add(
                 ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(uri)), 3000
+                    .createMediaSource(MediaItem.fromUri(uri)),
+                resolveSegmentDurationMs(context, uri)
             )
         }
         return mediaSourceBuilder.build()
+    }
+
+    /** 单段时长缓存：同一 URI 只探测一次（本地文件探测也有开销）。 */
+    private val segmentDurationCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * V-14：解析合并源单段真实时长（毫秒）。
+     *
+     * 修复前每段硬编码 `3000`，合并源总时长与段时长全失真（进度/seek/上下集判定出错）。
+     * 远端地址不做同步探测（阻塞调用线程 + 额外网络请求），直接返回 [C.TIME_UNSET] 交给播放器自行探测。
+     */
+    private fun resolveSegmentDurationMs(context: Context, uri: String): Long {
+        if (!SegmentDurationPolicy.requiresProbe(uri)) return C.TIME_UNSET
+        return segmentDurationCache.getOrPut(uri) {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, Uri.parse(uri))
+                SegmentDurationPolicy.normalize(
+                    retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+                    )?.toLongOrNull() ?: 0L,
+                    C.TIME_UNSET
+                )
+            } catch (e: Exception) {
+                AppLog.put("合并源分段时长探测失败: $uri", e)
+                C.TIME_UNSET
+            } finally {
+                kotlin.runCatching { retriever.release() }
+            }
+        }
     }
 
     // ===================== 音频离线缓存（Archive 回退引入） =====================

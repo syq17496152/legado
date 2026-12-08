@@ -3,9 +3,9 @@ package io.legado.app.ui.replace
 import android.app.Application
 import android.text.TextUtils
 import io.legado.app.base.BaseViewModel
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.help.source.SourceRecycleBinHelp
+import io.legado.app.service.kernel.ReplaceRuleKernel
 import io.legado.app.utils.splitNotBlank
 
 /**
@@ -16,7 +16,7 @@ class ReplaceRuleViewModel(application: Application) : BaseViewModel(application
 
     fun update(vararg rule: ReplaceRule) {
         execute {
-            appDb.replaceRuleDao.update(*rule)
+            ReplaceRuleKernel.updateRules(rule.toList())
         }
     }
 
@@ -24,41 +24,58 @@ class ReplaceRuleViewModel(application: Application) : BaseViewModel(application
         execute {
             // B7 回收站：删除前回收（开关关时 recycle 内部直接 return，不影响原行为）
             kotlin.runCatching { SourceRecycleBinHelp.recycleReplaceRules(listOf(rule)) }
-            appDb.replaceRuleDao.delete(rule)
+            ReplaceRuleKernel.deleteRules(listOf(rule))
+        }
+    }
+
+    /** 显式移入回收站：强制入库（忽略开关）后从原表删除。 */
+    fun moveToRecycleBin(rule: ReplaceRule) {
+        execute {
+            kotlin.runCatching { SourceRecycleBinHelp.recycleReplaceRules(listOf(rule), force = true) }
+            ReplaceRuleKernel.deleteRules(listOf(rule))
+        }
+    }
+
+    /** 批量显式移入回收站。 */
+    fun moveToRecycleBin(rules: List<ReplaceRule>) {
+        if (rules.isEmpty()) return
+        execute {
+            kotlin.runCatching { SourceRecycleBinHelp.recycleReplaceRules(rules, force = true) }
+            ReplaceRuleKernel.deleteRules(rules)
         }
     }
 
     fun toTop(rule: ReplaceRule) {
         execute {
-            rule.order = appDb.replaceRuleDao.minOrder - 1
-            appDb.replaceRuleDao.update(rule)
+            rule.order = ReplaceRuleKernel.minOrder() - 1
+            ReplaceRuleKernel.updateRules(listOf(rule))
         }
     }
 
     fun topSelect(rules: List<ReplaceRule>) {
         execute {
-            var minOrder = appDb.replaceRuleDao.minOrder - rules.size
+            var minOrder = ReplaceRuleKernel.minOrder() - rules.size
             rules.forEach {
                 it.order = ++minOrder
             }
-            appDb.replaceRuleDao.update(*rules.toTypedArray())
+            ReplaceRuleKernel.updateRules(rules)
         }
     }
 
     fun toBottom(rule: ReplaceRule) {
         execute {
-            rule.order = appDb.replaceRuleDao.maxOrder + 1
-            appDb.replaceRuleDao.update(rule)
+            rule.order = ReplaceRuleKernel.maxOrder() + 1
+            ReplaceRuleKernel.updateRules(listOf(rule))
         }
     }
 
     fun bottomSelect(rules: List<ReplaceRule>) {
         execute {
-            var maxOrder = appDb.replaceRuleDao.maxOrder
+            var maxOrder = ReplaceRuleKernel.maxOrder()
             rules.forEach {
                 it.order = maxOrder++
             }
-            appDb.replaceRuleDao.update(*rules.toTypedArray())
+            ReplaceRuleKernel.updateRules(rules)
         }
     }
 
@@ -68,7 +85,7 @@ class ReplaceRuleViewModel(application: Application) : BaseViewModel(application
             rule.copy(order = index + 1)
         }
         execute {
-            appDb.replaceRuleDao.update(*normalized.toTypedArray())
+            ReplaceRuleKernel.updateRules(normalized)
         }
     }
 
@@ -77,7 +94,7 @@ class ReplaceRuleViewModel(application: Application) : BaseViewModel(application
             val array = Array(rules.size) {
                 rules[it].copy(isEnabled = true)
             }
-            appDb.replaceRuleDao.update(*array)
+            ReplaceRuleKernel.updateRules(array.toList())
         }
     }
 
@@ -86,7 +103,7 @@ class ReplaceRuleViewModel(application: Application) : BaseViewModel(application
             val array = Array(rules.size) {
                 rules[it].copy(isEnabled = false)
             }
-            appDb.replaceRuleDao.update(*array)
+            ReplaceRuleKernel.updateRules(array.toList())
         }
     }
 
@@ -94,23 +111,23 @@ class ReplaceRuleViewModel(application: Application) : BaseViewModel(application
         execute {
             // B7 回收站：删除前回收（开关关时 recycle 内部直接 return，不影响原行为）
             kotlin.runCatching { SourceRecycleBinHelp.recycleReplaceRules(rules) }
-            appDb.replaceRuleDao.delete(*rules.toTypedArray())
+            ReplaceRuleKernel.deleteRules(rules)
         }
     }
 
     fun addGroup(group: String) {
         execute {
-            val sources = appDb.replaceRuleDao.noGroup
+            val sources = ReplaceRuleKernel.noGroupRules()
             sources.forEach { source ->
                 source.group = group
             }
-            appDb.replaceRuleDao.update(*sources.toTypedArray())
+            ReplaceRuleKernel.updateRules(sources)
         }
     }
 
     fun upGroup(oldGroup: String, newGroup: String?) {
         execute {
-            val sources = appDb.replaceRuleDao.getByGroup(oldGroup)
+            val sources = ReplaceRuleKernel.rulesByGroup(oldGroup)
             sources.forEach { source ->
                 source.group?.splitNotBlank(",")?.toHashSet()?.let {
                     it.remove(oldGroup)
@@ -119,21 +136,21 @@ class ReplaceRuleViewModel(application: Application) : BaseViewModel(application
                     source.group = TextUtils.join(",", it)
                 }
             }
-            appDb.replaceRuleDao.update(*sources.toTypedArray())
+            ReplaceRuleKernel.updateRules(sources)
         }
     }
 
     fun delGroup(group: String) {
         execute {
             execute {
-                val sources = appDb.replaceRuleDao.getByGroup(group)
+                val sources = ReplaceRuleKernel.rulesByGroup(group)
                 sources.forEach { source ->
                     source.group?.splitNotBlank(",")?.toHashSet()?.let {
                         it.remove(group)
                         source.group = TextUtils.join(",", it)
                     }
                 }
-                appDb.replaceRuleDao.update(*sources.toTypedArray())
+                ReplaceRuleKernel.updateRules(sources)
             }
         }
     }

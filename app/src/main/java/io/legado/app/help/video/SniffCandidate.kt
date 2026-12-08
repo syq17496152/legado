@@ -1,6 +1,7 @@
 package io.legado.app.help.video
 
 import android.webkit.CookieManager
+import java.util.Locale
 
 /**
  * 嗅探候选（video-sniff-403-and-rss-classic-fix R-P1-1 / AD-01）
@@ -64,10 +65,15 @@ data class SniffCandidate(
             }
             requestHeaders?.let { extra ->
                 extra.forEach { (k, v) ->
-                    if (headers[k] == null && !v.isNullOrBlank() &&
-                        k !in FORBIDDEN_CAPTURE_HEADERS
-                    ) {
-                        headers[k] = v
+                    // HTTP 头名大小写不敏感：WebView 实际下发的是 `Range`/`Host`/`Accept-Encoding`
+                    // 等规范大小写，旧实现用小写集合做 `in` 判断 ⇒ 这些头被原样采集，
+                    // 其中 `Range` 会让播放/下载拿到 206 片段（成品视频被截断）。必须忽略大小写过滤。
+                    val name = k.trim()
+                    if (name.isEmpty() || v.isNullOrBlank()) return@forEach
+                    if (name.lowercase(Locale.ROOT) in FORBIDDEN_CAPTURE_HEADERS) return@forEach
+                    // 已有头（Referer/User-Agent/Cookie）按忽略大小写判重，避免同一头两种写法并存
+                    if (headers.keys.none { it.equals(name, ignoreCase = true) }) {
+                        headers[name] = v
                     }
                 }
             }

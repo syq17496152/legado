@@ -3,10 +3,9 @@ package io.legado.app.ui.rss.source.manage
 import android.app.Application
 import android.text.TextUtils
 import io.legado.app.base.BaseViewModel
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.DefaultData
-import io.legado.app.help.source.SourceHelp
+import io.legado.app.service.kernel.RssSourceKernel
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.normalizeFileName
@@ -26,67 +25,62 @@ class RssSourceViewModel(application: Application) : BaseViewModel(application) 
     fun topSource(vararg sources: RssSource) {
         execute {
             sources.sortBy { it.customOrder }
-            val minOrder = appDb.rssSourceDao.minOrder - 1
+            val minOrder = RssSourceKernel.minOrder() - 1
             val array = Array(sources.size) {
                 sources[it].copy(customOrder = minOrder - it)
             }
-            appDb.rssSourceDao.update(*array)
+            RssSourceKernel.updateSources(array.toList())
         }
     }
 
     fun bottomSource(vararg sources: RssSource) {
         execute {
             sources.sortBy { it.customOrder }
-            val maxOrder = appDb.rssSourceDao.maxOrder + 1
+            val maxOrder = RssSourceKernel.maxOrder() + 1
             val array = Array(sources.size) {
                 sources[it].copy(customOrder = maxOrder + it)
             }
-            appDb.rssSourceDao.update(*array)
+            RssSourceKernel.updateSources(array.toList())
         }
     }
 
     fun del(vararg rssSource: RssSource) {
         execute {
-            SourceHelp.deleteRssSources(rssSource.toList())
+            RssSourceKernel.deleteSources(rssSource.toList())
+        }
+    }
+
+    /** 显式/批量移入回收站（最终从原表删除，原列表/搜索立即不可见）。 */
+    fun moveToRecycleBin(sources: List<RssSource>) {
+        execute {
+            io.legado.app.help.source.SourceHelp.moveRssSourcesToRecycleBin(sources)
         }
     }
 
     fun update(vararg rssSource: RssSource) {
-        execute { appDb.rssSourceDao.update(*rssSource) }
+        execute { RssSourceKernel.updateSources(rssSource.toList()) }
     }
 
     fun upOrder() {
-        execute {
-            val sources = appDb.rssSourceDao.all
-            for ((index: Int, source: RssSource) in sources.withIndex()) {
-                source.customOrder = index + 1
-            }
-            appDb.rssSourceDao.update(*sources.toTypedArray())
-        }
+        execute { RssSourceKernel.renumberOrders() }
     }
 
     fun upOrder(sources: List<RssSource>) {
         if (sources.isEmpty()) return
         execute {
-            appDb.rssSourceDao.upOrder(sources)
+            RssSourceKernel.upOrderSources(sources)
         }
     }
 
     fun enableSelection(sources: List<RssSource>) {
         execute {
-            val array = Array(sources.size) {
-                sources[it].copy(enabled = true)
-            }
-            appDb.rssSourceDao.update(*array)
+            RssSourceKernel.updateSources(sources.map { it.copy(enabled = true) })
         }
     }
 
     fun disableSelection(sources: List<RssSource>) {
         execute {
-            val array = Array(sources.size) {
-                sources[it].copy(enabled = false)
-            }
-            appDb.rssSourceDao.update(*array)
+            RssSourceKernel.updateSources(sources.map { it.copy(enabled = false) })
         }
     }
 
@@ -112,35 +106,27 @@ class RssSourceViewModel(application: Application) : BaseViewModel(application) 
 
     fun selectionAddToGroups(sources: List<RssSource>, groups: String) {
         execute {
-            val array = Array(sources.size) {
-                sources[it].copy().addGroup(groups)
-            }
-            appDb.rssSourceDao.update(*array)
+            RssSourceKernel.updateSources(sources.map { it.copy().addGroup(groups) })
         }
     }
 
     fun selectionRemoveFromGroups(sources: List<RssSource>, groups: String) {
         execute {
-            val array = Array(sources.size) {
-                sources[it].copy().removeGroup(groups)
-            }
-            appDb.rssSourceDao.update(*array)
+            RssSourceKernel.updateSources(sources.map { it.copy().removeGroup(groups) })
         }
     }
 
     fun addGroup(group: String) {
         execute {
-            val sources = appDb.rssSourceDao.noGroup
-            sources.forEach { source ->
-                source.sourceGroup = group
-            }
-            appDb.rssSourceDao.update(*sources.toTypedArray())
+            val sources = RssSourceKernel.noGroupSources()
+            sources.forEach { source -> source.sourceGroup = group }
+            RssSourceKernel.updateSources(sources)
         }
     }
 
     fun upGroup(oldGroup: String, newGroup: String?) {
         execute {
-            val sources = appDb.rssSourceDao.getByGroup(oldGroup)
+            val sources = RssSourceKernel.sourcesByGroup(oldGroup)
             sources.forEach { source ->
                 source.sourceGroup?.splitNotBlank(",")?.toHashSet()?.let {
                     it.remove(oldGroup)
@@ -149,22 +135,20 @@ class RssSourceViewModel(application: Application) : BaseViewModel(application) 
                     source.sourceGroup = TextUtils.join(",", it)
                 }
             }
-            appDb.rssSourceDao.update(*sources.toTypedArray())
+            RssSourceKernel.updateSources(sources)
         }
     }
 
     fun delGroup(group: String) {
         execute {
-            execute {
-                val sources = appDb.rssSourceDao.getByGroup(group)
-                sources.forEach { source ->
-                    source.sourceGroup?.splitNotBlank(",")?.toHashSet()?.let {
-                        it.remove(group)
-                        source.sourceGroup = TextUtils.join(",", it)
-                    }
+            val sources = RssSourceKernel.sourcesByGroup(group)
+            sources.forEach { source ->
+                source.sourceGroup?.splitNotBlank(",")?.toHashSet()?.let {
+                    it.remove(group)
+                    source.sourceGroup = TextUtils.join(",", it)
                 }
-                appDb.rssSourceDao.update(*sources.toTypedArray())
             }
+            RssSourceKernel.updateSources(sources)
         }
     }
 
@@ -177,7 +161,7 @@ class RssSourceViewModel(application: Application) : BaseViewModel(application) 
     fun disable(rssSource: RssSource) {
         execute {
             rssSource.enabled = false
-            appDb.rssSourceDao.update(rssSource)
+            RssSourceKernel.updateSources(listOf(rssSource))
         }
     }
 

@@ -1,7 +1,6 @@
 package io.legado.app.data.entities
 
 import android.os.Parcelable
-import android.text.TextUtils
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Ignore
@@ -86,7 +85,9 @@ data class ReplaceRule(
     }
 
     fun isValid(): Boolean {
-        if (TextUtils.isEmpty(pattern)) {
+        // 2026-12-02：改用 Kotlin `isEmpty()`（pattern 为非空 String）——纯 JVM 单测下
+        // `TextUtils` 是默认值桩（恒 false），该分支无法被测试覆盖；行为与 TextUtils.isEmpty 等价。
+        if (pattern.isEmpty()) {
             return false
         }
         //判断正则表达式是否正确

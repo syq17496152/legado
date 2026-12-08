@@ -140,6 +140,8 @@ object BookCover {
         loadOnlyWifi: Boolean = false,
         sourceOrigin: String? = null,
         transformation: Transformation<Bitmap>? = null,
+        /** 解码高度上限（屏高倍数）；宽裕时允许放宽，压力档保持原值。 */
+        maxHeightMultiplier: Int = ImagePyramidLoader.NORMAL_MAX_HEIGHT_SCREEN_MULTIPLIER,
     ): RequestBuilder<Drawable> {
         var options = RequestOptions().set(OkHttpModelLoader.loadOnlyWifiOption, loadOnlyWifi)
             .set(OkHttpModelLoader.mangaOption, true)
@@ -153,7 +155,7 @@ object BookCover {
         // 对 ≤4 屏的图**零变化**（Glide 不放大），超限长图按 4 屏收敛。
         val metrics = context.resources.displayMetrics
         val maxDecodeHeight =
-            metrics.heightPixels * ImagePyramidLoader.NORMAL_MAX_HEIGHT_SCREEN_MULTIPLIER
+            metrics.heightPixels * maxHeightMultiplier.coerceAtLeast(1)
         return ImageLoader.load(context, path)
             .apply(options)
             .override(metrics.widthPixels, maxDecodeHeight)

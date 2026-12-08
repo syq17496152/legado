@@ -1,6 +1,7 @@
 package io.legado.app.ui.widget.components
 
 import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.theme.LocalEinkVisual
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -28,6 +29,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 
 /**
+ * 骨架屏亮度（CT-F-03 / 8F.3.2，纯函数便于单测）。
+ *
+ * @return null 表示走呼吸动画；非 null 表示静止在该亮度（墨水屏）
+ */
+internal fun staticSkeletonAlpha(animationsEnabled: Boolean): Float? =
+    if (animationsEnabled) null else 0.75f
+
+/**
  * 书架骨架屏（加载占位，MoRealm shimmer 思路轻量版：呼吸淡入淡出）
  */
 @Composable
@@ -36,16 +45,24 @@ fun ShelfGridSkeleton(
     itemCount: Int = 9,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "skeleton")
-    val alpha by transition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "skeletonAlpha"
-    )
+    // CT-F-03 / 8F.3.2：墨水屏关闭滤波动画 ⇒ 骨架构图静止（固定 0.75 亮度，不产生持续重组/全刷）
+    val eink = LocalEinkVisual.current
+    val staticAlpha = staticSkeletonAlpha(eink.animationsEnabled)
+    val alpha = if (staticAlpha == null) {
+        val transition = rememberInfiniteTransition(label = "skeleton")
+        val animated by transition.animateFloat(
+            initialValue = 0.4f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "skeletonAlpha"
+        )
+        animated
+    } else {
+        0.75f
+    }
 
     // R28（2026-09-23）：骨架屏占位底改走面 token tabBackgroundColor（原取 M3 派生键 surfaceVariant）
     val base = androidx.compose.ui.graphics.Color(
@@ -112,16 +129,24 @@ fun ShelfListSkeleton(
     itemCount: Int = 6,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "skeletonList")
-    val alpha by transition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "skeletonListAlpha"
-    )
+    // CT-F-03 / 8F.3.2：墨水屏下列表骨架同样静止
+    val eink = LocalEinkVisual.current
+    val staticAlpha = staticSkeletonAlpha(eink.animationsEnabled)
+    val alpha = if (staticAlpha == null) {
+        val transition = rememberInfiniteTransition(label = "skeletonList")
+        val animated by transition.animateFloat(
+            initialValue = 0.4f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "skeletonListAlpha"
+        )
+        animated
+    } else {
+        staticAlpha
+    }
 
     // R28（2026-09-23）：骨架屏占位底改走面 token tabBackgroundColor（原取 M3 派生键 surfaceVariant）
     val base = androidx.compose.ui.graphics.Color(

@@ -66,6 +66,24 @@ private fun String.isValidExploreKindsRule(): Boolean {
     }
 }
 
+/**
+ * 文本形态发现分类规则解析：`分类名::url`，行/`&&` 分隔。
+ *
+ * 修复两个真实缺陷（此前零测试）：
+ * ① 末尾换行、末尾 `&&`、纯空白行会 split 出空串 ⇒ 生成**空名分类**，发现页多出一个空白标签；
+ * ② 源 JSON 内常见 CRLF（Windows 编辑器/导入工具）：只按 `\n` 切分会把 `\r` 留在上一段 url 末尾
+ *    ⇒ 请求地址带控制字符（服务端 400 / 规则匹配失败）。
+ */
+internal fun parseExploreKindsRuleText(ruleStr: String): List<ExploreKind> {
+    return ruleStr.replace("\r\n", "\n").replace('\r', '\n')
+        .split("(&&|\n)+".toRegex())
+        .filter { it.isNotBlank() }
+        .map { kindStr ->
+            val kindCfg = kindStr.split("::")
+            ExploreKind(kindCfg.first().trim(), kindCfg.getOrNull(1)?.trim())
+        }
+}
+
 suspend fun BookSourcePart.exploreKinds(): List<ExploreKind> {
     return getBookSource()!!.exploreKinds()
 }
@@ -126,10 +144,7 @@ suspend fun BookSource.exploreKinds(): List<ExploreKind> {
                         kinds.addAll(it)
                     }
                 } else {
-                    ruleStr.split("(&&|\n)+".toRegex()).forEach { kindStr ->
-                        val kindCfg = kindStr.split("::")
-                        kinds.add(ExploreKind(kindCfg.first(), kindCfg.getOrNull(1)))
-                    }
+                    kinds.addAll(parseExploreKindsRuleText(ruleStr))
                 }
             }.onFailure {
                 kinds.add(ExploreKind("ERROR:${it.localizedMessage}", it.stackTraceToString()))

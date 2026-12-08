@@ -16,18 +16,24 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.AppCloudStorage
 import io.legado.app.help.DefaultData
+import io.legado.app.help.book.AutoFollowCacheBudget
+import io.legado.app.help.book.AutoFollowCachePolicy
+import io.legado.app.help.book.AutoFollowWindow
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.book.isUpError
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.sync
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.memory.FairMemoryGate
 import io.legado.app.model.CacheBook
 import io.legado.app.model.ReadBook
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.CacheBookService
-import io.legado.app.utils.onEachParallel
+import io.legado.app.service.kernel.BookKernel
+import io.legado.app.utils.onEachParallelSafe
 import io.legado.app.utils.postEvent
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -44,7 +50,6 @@ import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.LinkedList
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.collections.forEach
@@ -56,7 +61,13 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
     private var threadCount = AppConfig.threadCount
     private var poolSize = min(threadCount, AppConst.MAX_THREAD)
     private var upTocPool = Executors.newFixedThreadPool(poolSize).asCoroutineDispatcher()
-    private val waitUpTocBooks = LinkedList<String>()
+    /**
+     * 待更新目录队列。并发口径：入队/取消在 @Synchronized 方法内，而 `startUpTocJob` 的
+     * flow 协程（upTocPool 线程）用 `poll()` 取队首、`onCompletion` 判空、`postUpBooksLiveData`
+     * 读 size —— 这些路径**不持锁**。原 `LinkedList` 非线程安全，并发 add/poll 可能丢节点/损坏链
+     *（表现为「部分书永远不更新」甚至 NPE），故改为无锁并发队列（FIFO 语义不变）。
+     */
+    private val waitUpTocBooks = java.util.concurrent.ConcurrentLinkedQueue<String>()
     private val onUpTocBooks = ConcurrentHashMap.newKeySet<String>()
     private val eventListenerSource = ConcurrentHashMap<BookSource, Boolean>()
     val onUpBooksLiveData = MutableLiveData<Int>()
@@ -137,6 +148,8 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
 
     fun ruleSubsUp() {
         execute {
+            // T1-15：先把历史 interval=0 的自动订阅一次性归一化（否则「0=仅手动」会让它们永不再更新）
+            RuleUpdate.normalizeAutoUpdateInterval()
             val ruleSubs = appDb.ruleSubDao.all
             for (ruleSub in ruleSubs) {
                 if (ruleSub.autoUpdate) {
@@ -202,12 +215,22 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         upTocJob = viewModelScope.launch(upTocPool) {
             flow {
                 while (true) {
+                    // W3-4.3（R-NS-02）：CRITICAL 时暂停整条书架更新队列（队列保留，恢复后继续）
+                    val plan = FairMemoryGate.plan()
+                    FairMemoryGate.logIfChanged("upToc", plan)
+                    if (FairMemoryGate.isAllBackgroundPaused(plan)) {
+                        delay(1000)
+                        continue
+                    }
                     emit(waitUpTocBooks.poll() ?: break)
                 }
-            }.onEachParallel(threadCount) {
+            }.onEachParallelSafe(threadCount) {
                 onUpTocBooks.add(it)
                 postEvent(EventBus.UP_BOOKSHELF, it)
-                updateToc(it)
+                // Safe 版：单项失败仍 emit ⇒ 下方 onEach 必做清理与进度同步，
+                // 否则该 url 会永久滞留 onUpTocBooks（isUpdate 恒真、自动缓存不再启动）
+                kotlin.runCatching { updateToc(it) }
+                    .onFailure { e -> AppLog.put("更新目录出错\n${e.localizedMessage}", e) }
             }.onEach {
                 onUpTocBooks.remove(it)
                 postEvent(EventBus.UP_BOOKSHELF, it)
@@ -258,12 +281,28 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                 WebBook.runPreUpdateJs(source, book)
             }
             val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
+            // 批更新期间用户可能已删除该书：立即中止——否则 book.sync 的非空断言会 NPE，
+            // 且后续 delByBook/insert 会给已删书籍写入孤儿章节
+            if (!BookKernel.bookExists(bookUrl)) {
+                AppLog.put("${book.name} 更新目录中止：书籍已被删除")
+                return
+            }
             book.sync(oldBook)
+            // W4-5.3：追更前置条件「更新前已有正文缓存」必须在 addDownload 之前取（后者会建目录）
+            val hadCacheBefore = BookHelp.hasAnyCachedContent(book)
             // F5：目录章节数真的变多 = 本书有新章（仅书架任务条会话进行中累计，其他更新路径不统计）
             if (book.totalChapterNum > oldBook.totalChapterNum) {
                 markUpTocNewChapter()
             }
             book.removeType(BookType.updateError)
+            // 插章/删章后旧下标会指向别章：先重锚（仅当本机正在读该书时生效），再写库
+            val oldChapters = BookKernel.chapterList(bookUrl)
+            ReadBook.reanchorChapterIndex(bookUrl, oldChapters, toc)?.let { newIndex ->
+                book.durChapterIndex = newIndex
+                toc.getOrNull(newIndex)?.title
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { book.durChapterTitle = it }
+            }
             if (book.bookUrl == bookUrl) {
                 appDb.bookDao.update(book)
             } else {
@@ -273,7 +312,32 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
             appDb.bookChapterDao.delByBook(bookUrl)
             appDb.bookChapterDao.insert(*toc.toTypedArray())
             ReadBook.onChapterListUpdated(book)
-            addDownload(source, book)
+            // N-05（R5）：仅当目录确有更新（新章）时才做预下载缓存，避免每次目录刷新重复缓存。
+            // `latestChapterTime` 只在章节数增长时更新（BookChapterList.updateBookTocInfo），
+            // 与持久化的 `totalChapterNum` 共同作为跨会话更新代次（旧值来自 DB 的 oldBook），
+            // 无需额外 autoCacheMark 表/配置；手动缓存走 CacheBookService，不受此处门控影响。
+            val tocUpdated = isTocUpdatedForAutoCache(
+                oldTotal = oldBook.totalChapterNum,
+                newTotal = book.totalChapterNum,
+                oldLatestChapterTime = oldBook.latestChapterTime,
+                newLatestChapterTime = book.latestChapterTime,
+            )
+            // 预缓存自愈（回归修复）：原实现只在「有新章」时投预缓存，导致用户清缓存/缓存被
+            // 逐出/跳读后不再补投，阅读时常撞到未缓存章等加载。无新章但整书无任何缓存时也投一次
+            // （CacheBook 内部会跳过已缓存章，重复投递代价很低）。
+            if (tocUpdated || !hadCacheBefore) {
+                addDownload(source, book)
+            }
+            // W4-5.3（R-NS-23）：新章自动追更缓存（单轮 ≤10 章、日上限 200，只缓存新增章节）
+            autoFollowCachePlan(
+                book = book,
+                oldTotal = oldBook.totalChapterNum,
+                hadCacheBefore = hadCacheBefore,
+                dailyBudgetLeft = AutoFollowCacheBudget.remaining()
+            )?.let { plan ->
+                AutoFollowCacheBudget.record(plan.count)
+                CacheBook.getOrCreate(source, book).addDownload(plan.startIndex, plan.endIndex)
+            }
         }.onFailure {
             currentCoroutineContext().ensureActive()
             AppLog.put("${book.name} 更新目录失败\n${it.localizedMessage}", it)
@@ -357,6 +421,9 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
     @Synchronized
     private fun addDownload(source: BookSource, book: Book) {
         if (AppConfig.preDownloadNum == 0) return
+        // T1-02：只有在线文本需要正文缓存；音频/视频/图片/网页/归档书的「正文」是列表页或占位，
+        // 入队只会白耗流量与磁盘（阅读页按需加载不受影响）
+        if (!book.isOnLineTxt) return
         val endIndex = min(
             book.totalChapterNum - 1,
             book.durChapterIndex.plus(AppConfig.preDownloadNum)
@@ -430,4 +497,42 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         fun openImportUi(type: Int, source: String)
     }
 
+}
+
+/**
+ * N-05（R5）：目录是否确有更新，决定是否触发自动预下载缓存。
+ *
+ * 判定口径：章节总数变化 **或** 最新章更新时间变化即视为「已更新」。
+ * `latestChapterTime` 在现有链路中仅在章节数增长时才刷新（`BookChapterList.updateBookTocInfo`），
+ * 与持久化的 `totalChapterNum` 共同构成跨会话更新代次，故无需另存标记。
+ */
+internal fun isTocUpdatedForAutoCache(
+    oldTotal: Int,
+    newTotal: Int,
+    oldLatestChapterTime: Long,
+    newLatestChapterTime: Long,
+): Boolean = newTotal != oldTotal || newLatestChapterTime != oldLatestChapterTime
+
+/**
+ * W4-5.3（R-NS-23）：自动追更缓存的落点判定（抽成纯函数便于 JVM 单测）。
+ *
+ * 「读过」= 阅读进度已推进，或本就留有正文缓存（两者皆无 ⇒ 用户从未读过，不打扰）。
+ */
+internal fun autoFollowCachePlan(
+    book: Book,
+    oldTotal: Int,
+    hadCacheBefore: Boolean,
+    dailyBudgetLeft: Int,
+    nowMs: Long = System.currentTimeMillis()
+): AutoFollowCachePolicy.Plan? {
+    val raw = AutoFollowCachePolicy.plan(
+        isOnlineText = book.isOnLineTxt,
+        hasRead = book.durChapterIndex > 0 || hadCacheBefore,
+        hasCachedBefore = hadCacheBefore,
+        oldTotal = oldTotal,
+        newTotal = book.totalChapterNum,
+        dailyBudgetLeft = dailyBudgetLeft
+    ) ?: return null
+    // CT-15：时效窗口 + 就近窗口（只补最近 N 章）
+    return AutoFollowWindow.apply(raw, book.latestChapterTime, nowMs)
 }

@@ -49,21 +49,25 @@ object RedirectCacheInterceptor : Interceptor {
         val cookie = request.header("Cookie")
         val cacheKey = buildCacheKey(originalUrl, referer, cookie)
 
-        // 缓存命中检查
-        synchronized(cache) {
-            cache.get(cacheKey)?.let { entry ->
-                if (System.currentTimeMillis() < entry.expireAt) {
-                    // 命中：改写请求 URL 为 finalUrl，跳过 302 往返
-                    val newRequest = request.newBuilder()
-                        .url(entry.finalUrl)
-                        .build()
-                    AppLog.putDebug("RedirectCache: hit, skipping 302, cacheSize=${cache.size()}")
-                    return chain.proceed(newRequest)
-                } else {
-                    // 过期：移除
-                    cache.remove(cacheKey)
-                }
+        // 缓存命中检查：锁内只做 map 读写，chain.proceed 必须在锁外。
+        // 旧实现把 proceed 放在 synchronized(cache) 内，导致一条命中请求的网络往返全程持锁，
+        // 该 host 卡到 callTimeout 时会把全 App 所有请求串行阻塞（放大成全站卡死）。
+        val hit = synchronized(cache) {
+            val entry = cache.get(cacheKey)
+            if (entry != null && System.currentTimeMillis() < entry.expireAt) {
+                entry
+            } else {
+                if (entry != null) cache.remove(cacheKey)
+                null
             }
+        }
+        if (hit != null) {
+            // 命中：改写请求 URL 为 finalUrl，跳过 302 往返
+            val newRequest = request.newBuilder()
+                .url(hit.finalUrl)
+                .build()
+            AppLog.putDebug("RedirectCache: hit, skipping 302, cacheSize=${cache.size()}")
+            return chain.proceed(newRequest)
         }
 
         // 缓存未命中：正常发起请求（OkHttp followRedirects=true 会自动跟随重定向）
@@ -84,17 +88,29 @@ object RedirectCacheInterceptor : Interceptor {
     }
 
     /**
-     * 构建缓存 key（URL + Referer 维度 + Cookie 维度前 8 字符）
+     * 构建缓存 key（URL + Referer 维度 + Cookie 维度）。
      *
      * 防盗链场景 finalUrl 可能随 header 变化：
      * - 不同 Referer 可能得到不同 finalUrl（CDN 基于 Referer 返回不同 CDN 节点）
      * - 不同 Cookie 可能得到不同 finalUrl（登录态影响重定向目标）
+     *
+     * **必须对完整 header 取摘要**：旧实现只取前 20/8 个字符，而同类 Cookie 前缀完全相同
+     * （如 `JSESSIONID=`）、同类站点 Referer 前缀也高度相似 ⇒ 不同登录态共用同一条重定向映射，
+     * 会把 A 的签名/时效地址发给 B。摘要只保留 16 位十六进制（不落明文，避免凭证入 key/日志）。
      */
     private fun buildCacheKey(url: String, referer: String?, cookie: String?): String {
-        // URL 维度 + Referer 维度（取 path 前 20 字符避免完整 Referer 泄漏） + Cookie 维度（取前 8 字符）
-        val refererKey = referer?.let { it.take(20) } ?: ""
-        val cookieKey = cookie?.let { it.take(8) } ?: ""
-        return "$url|referer=$refererKey|cookie=$cookieKey"
+        return "$url|referer=${digest(referer)}|cookie=${digest(cookie)}"
+    }
+
+    /** 对 header 值取 SHA-256 前 16 位十六进制；空值返回空串。 */
+    private fun digest(value: String?): String {
+        if (value.isNullOrEmpty()) return ""
+        return runCatching {
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(value.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(16)
+        }.getOrDefault("")
     }
 
     private const val MAX_CACHE_SIZE = 500

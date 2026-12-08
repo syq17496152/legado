@@ -112,8 +112,7 @@ object UrlUtil {
                         .replace("^\"".toRegex(), "")
                         .replace("\"$".toRegex(), "")
                     if (it.contains("filename*")) {
-                        val data = fileName.split("''")
-                        names.add(URLDecoder.decode(data[1], data[0]))
+                        names.add(decodeContentDispositionExtendedFileName(fileName))
                     } else {
                         names.add(fileName)
                     }
@@ -162,4 +161,18 @@ object UrlUtil {
         }
     }
 
+}
+
+/**
+ * 解析 `filename*=charset''encoded` 形式（RFC 5987 简化版）。
+ *
+ * 缺陷背景：旧实现直接 `split("''")` 取 `data[1]`：畸形头（不含 `''`）会 IndexOutOfBounds，
+ * 未知字符集/非法百分号编码会抛 IllegalArgumentException；两者都会让文件名整体丢失。
+ * 现按「无法解析即回退原始值」处理（纯函数，JVM 可测）。
+ */
+internal fun decodeContentDispositionExtendedFileName(fileName: String): String {
+    val data = fileName.split("''")
+    if (data.size != 2) return fileName
+    return kotlin.runCatching { java.net.URLDecoder.decode(data[1], data[0]) }
+        .getOrDefault(fileName)
 }

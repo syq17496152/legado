@@ -223,7 +223,7 @@ class RssSearchModel(
         val readLinksByOrigin = mutableMapOf<String, HashSet<String>>()
         filteredArticles.groupBy { it.origin }.forEach { (origin, articles) ->
             val links = articles.map { it.link }
-            val readLinks = appDb.rssArticleDao.getReadLinks(origin, links).toHashSet()
+            val readLinks = appDb.rssArticleDao.getReadLinks(links).toHashSet()
             readLinksByOrigin[origin] = readLinks
         }
 

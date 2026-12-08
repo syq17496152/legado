@@ -4,6 +4,8 @@
     <item name="tag" type="id" />
     <item name="tag1" type="id" />
     <item name="tag2" type="id" />
+    <!-- edge-to-edge inset 工具：记录 View 首次 padding 基线，保证重复应用幂等 -->
+    <item name="tag_safe_inset_initial" type="id" />
 
     <item name="menu_group_1" type="id" />
     <item name="menu_group_2" type="id" />

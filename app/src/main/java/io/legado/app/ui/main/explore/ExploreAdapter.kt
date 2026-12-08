@@ -78,6 +78,19 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
     private var scrollTo = -1
     private var lastClickTime: Long = 0
     private val sourceKinds = ConcurrentHashMap<String, List<ExploreKind>>()
+
+    /**
+     * 完整书源对象缓存（**实例级**，随 Adapter 重建自动失效）。
+     *
+     * 背景：`upKindList` 的 `source` 原先每次展开都用 `runBlocking(IO){dao.getBookSource}` 现查，
+     * 收敛后再展开/滚动回来会重复查库并重复反序列化全部规则 JSON。`BookSourcePart` 只有
+     * url/name，拿不到规则，故必须补一次完整查询。
+     *
+     * 只缓存非 null 结果（`ConcurrentHashMap` 不接受 null 值）；查询命中时不写日志、不抛异常，
+     * 与原有 `lazy` 语义一致。**不做跨 Adapter 共享**：书源规则可被编辑，实例级缓存随页面重建失效，
+     * 不会读到过期规则。
+     */
+    private val sourceCache = ConcurrentHashMap<String, BookSource>()
     private var saveInfoMapJob: Job? = null
     private var menuPopup: ModernActionPopup.Handle? = null
 
@@ -129,6 +142,19 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
         }
     }
 
+    /**
+     * 取完整书源：优先 [sourceCache]，未命中才走一次 `runBlocking(IO)` 查库并回填。
+     *
+     * 调用方（`evalUiJs`/`evalButtonClick`/`SourceLoginJsExtensions`）**均已在 IO 协程内**，
+     * 故这里的 `runBlocking` 不会阻塞主线程（改造前也是如此，区别仅在于不再重复查库）。
+     */
+    private fun loadSource(sourceUrl: String): BookSource? {
+        sourceCache[sourceUrl]?.let { return it }
+        return runBlocking(IO) { appDb.bookSourceDao.getBookSource(sourceUrl) }?.also {
+            sourceCache[sourceUrl] = it
+        }
+    }
+
     @SuppressLint("SetTextI18n", "ClickableViewAccessibility")
     private fun upKindList(binding: ItemFindBookBinding, item: BookSourcePart, kinds: List<ExploreKind>, exIndex: Int) {
         if (kinds.isEmpty()) {
@@ -139,7 +165,7 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
         kotlin.runCatching {
             recyclerFlexbox(flexbox)
             flexbox.visible()
-            val source by lazy { runBlocking(IO) { appDb.bookSourceDao.getBookSource(sourceUrl) } }
+            val source by lazy { loadSource(sourceUrl) }
             val infoMap by lazy {
                 exploreInfoMapList[sourceUrl] ?:  InfoMap(sourceUrl).also {
                     exploreInfoMapList.put(sourceUrl, it)

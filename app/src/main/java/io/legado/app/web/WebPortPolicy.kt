@@ -19,4 +19,18 @@ object WebPortPolicy {
 
     /** 端口归一：落在 [RANGE] 外一律回落 [DEFAULT]。 */
     fun normalize(raw: Int): Int = if (raw in RANGE) raw else DEFAULT
+
+    /**
+     * 顺延下一个候选端口（R-NS-47 / R4.2）。
+     *
+     * 仅当绑定失败原因是「端口被占用」（AddrInUse / WinSock 10048）时由 `WebService` 启动循环调用；
+     * 非占用类错误（权限等）**不得**调用本函数，应立即失败。
+     *
+     * 纯函数：给定当前端口返回下一个仍在 [RANGE] 内的候选；已到区间末尾（或入参溢出）返回 `null`，
+     * 由调用方据此判定「区间占满」并报错。
+     */
+    fun nextCandidate(port: Int): Int? {
+        val next = port + 1
+        return if (next in RANGE) next else null
+    }
 }

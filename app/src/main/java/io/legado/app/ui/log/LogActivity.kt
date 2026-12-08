@@ -4,6 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.AppLog
@@ -13,6 +16,7 @@ import io.legado.app.base.composeShell
 import io.legado.app.help.CrashHandler
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.log.LogRedactor
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.utils.FileDoc
@@ -25,6 +29,7 @@ import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import splitties.init.appCtx
 import java.io.File
 import java.io.FileFilter
@@ -73,6 +78,17 @@ class LogActivity : BaseActivity<ViewBinding>() {
             }
         }
         refreshAll()
+        // W4-5.15（R-NS-04）：应用日志实时刷新（仅 APP Tab；1s 读内存环形缓冲，不触 IO）
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    delay(1000)
+                    if (state.tab == LogTab.APP) {
+                        state.appLogs = AppLog.logs
+                    }
+                }
+            }
+        }
     }
 
     // ===================== 数据扫描 =====================
@@ -224,9 +240,11 @@ class LogActivity : BaseActivity<ViewBinding>() {
         showDialogFragment(dialog)
     }
 
-    /** 应用日志正文（消息 + 堆栈文本）：详情与翻阅共用同一构造口径 */
+    /** 应用日志正文（消息 + 堆栈文本）：详情与翻阅共用同一构造口径；W4-5.15 默认脱敏 */
     private fun formatAppLogContent(entry: AppLog.LogEntry): String =
-        entry.message + (entry.throwable?.let { "\n\n${it.stackTraceToString()}" } ?: "")
+        LogRedactor.redact(
+            entry.message + (entry.throwable?.let { "\n\n${it.stackTraceToString()}" } ?: "")
+        )
 
     /** 文件查看：尾部 TAIL_LINES 行截断（AD-05），防大文件 OOM */
     private fun viewFile(item: LogFileItem) {
@@ -264,7 +282,7 @@ class LogActivity : BaseActivity<ViewBinding>() {
     }
 
     private fun copyAppLog(entry: AppLog.LogEntry) {
-        sendToClip(entry.message)
+        sendToClip(LogRedactor.redact(entry.message))
         toastOnUi(getString(R.string.log_copy_done))
     }
 

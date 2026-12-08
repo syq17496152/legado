@@ -14,10 +14,13 @@ class EpubTocParser {
 
     fun parse(archive: EpubArchive, pkg: EpubPackage): List<TocItem> {
         pkg.navHref?.let { href ->
-            parseNav(archive, href).takeIf { it.isNotEmpty() }?.let { return it }
+            // 单级目录源损坏（entry 缺失/畸形 XML）不得让整本打不开：吞掉并降级到下一级
+            runCatching { parseNav(archive, href) }.getOrNull()
+                ?.takeIf { it.isNotEmpty() }?.let { return it }
         }
         pkg.ncxHref?.let { href ->
-            parseNcx(archive, href).takeIf { it.isNotEmpty() }?.let { return it }
+            runCatching { parseNcx(archive, href) }.getOrNull()
+                ?.takeIf { it.isNotEmpty() }?.let { return it }
         }
         return pkg.spine.map { TocItem("Chapter ${it.index + 1}", it.href) }
     }
@@ -41,7 +44,7 @@ class EpubTocParser {
             TocItem(
                 title = title,
                 href = if (hrefRaw.isBlank()) "" else EpubPath.resolve(baseHref, hrefRaw),
-                fragment = EpubPath.fragment(hrefRaw),
+                fragment = EpubPath.decodedFragment(hrefRaw),
                 children = li.children().firstOrNull { it.normalName() == "ol" }
                     ?.let { parseHtmlNavList(baseHref, it) }
                     .orEmpty()
@@ -67,7 +70,7 @@ class EpubTocParser {
         return TocItem(
             title = title,
             href = if (src.isBlank()) "" else EpubPath.resolve(baseHref, src),
-            fragment = EpubPath.fragment(src),
+            fragment = EpubPath.decodedFragment(src),
             children = navPoint.children("navPoint").mapNotNull { parseNavPoint(baseHref, it) }
         )
     }

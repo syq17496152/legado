@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.explore
 
+import androidx.activity.OnBackPressedCallback
 import androidx.annotation.Keep
 import android.content.Context
 import android.content.Intent
@@ -7,6 +8,7 @@ import android.database.sqlite.SQLiteBlobTooBigException
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -34,6 +36,7 @@ import androidx.appcompat.widget.SearchView
 import androidx.appcompat.widget.AppCompatSpinner
 import androidx.core.widget.NestedScrollView
 import com.google.android.flexbox.FlexboxLayout
+import androidx.core.content.ContextCompat
 import androidx.core.view.doOnLayout
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
@@ -54,6 +57,9 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.SourceGroupCover
+import io.legado.app.service.kernel.BookSourceKernel
+import io.legado.app.service.kernel.ExploreKernel
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.Cache
@@ -122,7 +128,18 @@ import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.setSelectionSafely
 import io.legado.app.utils.startActivity
+import androidx.compose.ui.unit.dp
+import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.splitNotBlank
 import io.legado.app.utils.toastOnUi
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopGrid
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopItem
+import io.legado.app.ui.feature.folderdesktop.FolderDropOperation
+import io.legado.app.ui.feature.folderdesktop.FolderGrouping
+import io.legado.app.ui.feature.folderdesktop.FolderMosaicItem
+import io.legado.app.ui.feature.folderdesktop.FolderReorderRequest
+import io.legado.app.ui.feature.folderdesktop.reorderByKey
+import io.legado.app.ui.main.rss.RssFolderEditDialog
 import io.legado.app.utils.visible
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import io.legado.app.utils.windowSize
@@ -176,13 +193,31 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     }
     private val diffItemCallBack = ExploreDiffItemCallBack()
     private val groups = linkedSetOf<String>()
+    private val exploreFolderItems = mutableStateOf(listOf<FolderDesktopItem>())
+    private val exploreFolderSources = mutableStateOf(listOf<BookSourcePart>())
+    private val exploreFolderCovers = mutableStateOf(mapOf<String, String>())
+    private var exploreFolderComposeReady = false
     private var exploreFlowJob: Job? = null
-    private var groupsMenuPopup: ModernActionPopup.Handle? = null
+    /** 文件夹网格折叠信号：进入书源详情时递增，收起已展开面板。 */
+    private val folderCollapseSignal = mutableIntStateOf(0)
+    /** 退出书源详情时要重新展开的文件夹 key 与信号。 */
+    private val folderExpandKey = mutableStateOf<String?>(null)
+    private val folderExpandSignal = mutableIntStateOf(0)
+    /** 当前详情的来源文件夹 key（进入详情时记录，退出时用于重展开）。 */
+    private var folderDetailParentKey: String? = null
+    /** 文件夹数据是否已加载 / 是否脏（仅脏或首次才重建，降低卡顿）。 */
+    private var folderLoaded = false
+    private var folderDataDirty = true
+    private var folderLoadJob: Job? = null
+    /** NOTIFY_MAIN 风暴去抖：合并短时间内的多次数据变更，避免反复全量重建（发现慢）。 */
+    private var folderReloadDebounceJob: Job? = null
     private var oldModeInitialized = false
     private var modernModeInitialized = false
     private var discoveryPageMode = AppConfig.DISCOVERY_PAGE_MODE_MODERN
     private var usingModernDiscovery = false
     private var usingSuiteDiscovery = false
+    /** 经典发现桌面文件夹视图生效中（三端统一的桌面形态，优先于现代发现/经典列表）。 */
+    private var usingFolderView = false
     private var sourceMenuPopup: PopupWindow? = null
     private var tagFilterPopup: ModernActionPopup.Handle? = null
     private var discoverSourceFlowJob: Job? = null
@@ -230,6 +265,23 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     private var composeDiscoverBooksSignature = ""
     private val blockedButtonActions = hashMapOf<String, MutableSet<String>>()
     private var selectedDiscoverSourcePart: BookSourcePart? = null
+    /**
+     * 文件夹模式下点开某书源后的「分类 tab 详情」状态（复用新版发现的 modern 详情）。
+     * 非空 ⇒ 临时隐藏文件夹网格、显示 llModernDiscovery，返回时清空并恢复网格。
+     */
+    private var folderDetailSource: BookSourcePart? = null
+    /** 文件夹书源详情内的返回：先回文件夹网格，网格态再交还系统返回。 */
+    private val folderDetailBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (folderDetailSource != null) {
+                exitFolderSourceDetail()
+            } else {
+                isEnabled = false
+                requireActivity().onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        }
+    }
     private var selectedDiscoverSource: BookSource? = null
     private var discoverCurrentUrl: String? = null
     private var discoverPage = 1
@@ -249,13 +301,26 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         discoveryPageMode = AppConfig.discoveryPageMode
         usingModernDiscovery = discoveryPageMode == AppConfig.DISCOVERY_PAGE_MODE_MODERN
         usingSuiteDiscovery = discoveryPageMode == AppConfig.DISCOVERY_PAGE_MODE_SUITE
+        usingFolderView = AppConfig.exploreFolderView && !usingSuiteDiscovery
         discoveryModeLoaded = false
         // theme-rss-header-layout-sync F2: 发现页原零事件订阅，设置页改发现模式/布局后仅 onResume 兜底不即时；
         // 订阅 NOTIFY_MAIN + 值比对（幂等防抖，与 onResume 共用同一同步函数防逻辑双写漂移），
         // LiveData 语义在 Fragment 重新 STARTED 时也会补发最新值，覆盖"设置页覆盖期事件丢失"场景
         observeEvent<Boolean>(EventBus.NOTIFY_MAIN) {
             if (isAdded) {
-                syncDiscoveryConfigIfNeeded()
+                if (usingFolderView) {
+                    // 去抖：主事件可能成批触发，合并为一次增量重载
+                    folderReloadDebounceJob?.cancel()
+                    // 脏标记必须**先于去抖**置真：原实现放在 delay 之后，300ms 内 onPause
+                    // 取消协程就会永久丢失该次刷新（回页仍显示旧数据）
+                    folderDataDirty = true
+                    folderReloadDebounceJob = viewLifecycleOwner.lifecycleScope.launch {
+                        kotlinx.coroutines.delay(300)
+                        syncDiscoveryConfigIfNeeded()
+                    }
+                } else {
+                    syncDiscoveryConfigIfNeeded()
+                }
             }
         }
         binding.swipeRefreshLayout.setColorSchemeColors(accentColor)
@@ -270,7 +335,12 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             }
         }
         binding.swipeRefreshLayout.setOnRefreshListener {
-            if (usingModernDiscovery) {
+            // NF-07 O2：手动下拉刷新必须绕过结果缓存（设计 §1.4）
+            io.legado.app.help.cache.ExploreResultCache.clear()
+            if (usingFolderView) {
+                binding.swipeRefreshLayout.isRefreshing = false
+                upExploreFolder()
+            } else if (usingModernDiscovery) {
                 if (discoverTagItems.isEmpty()) {
                     refreshModernDiscoverKinds()
                 } else {
@@ -361,6 +431,11 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                 }
             }
         }
+        // 文件夹书源详情返回：优先恢复文件夹网格（参照 RssFragment 子目录返回补丁）
+        requireActivity().onBackPressedDispatcher.addCallback(
+            viewLifecycleOwner,
+            folderDetailBackCallback,
+        )
         applyDiscoveryMode(loadData = false)
         scheduleDiscoveryWarmup()
     }
@@ -371,22 +446,69 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             return
         }
         menuInflater.inflate(R.menu.main_explore, menu)
-        // H17：分组子菜单已随 H7 转 ModernActionPopup（showExploreGroupPopup），无 SubMenu 注入
+        // 右上角单一「文件夹/列表」切换图标：图标代表当前模式，并用主题文字色着色（与顶栏其它图标一致）
+        val iconRes = if (ExploreModeToggle.shouldShowListIcon(AppConfig.exploreFolderView)) {
+            R.drawable.ic_explore_view_list
+        } else {
+            R.drawable.ic_explore_view_grid
+        }
+        menu.findItem(R.id.menu_view_toggle)?.icon = tintedMenuIcon(iconRes)
     }
+
+    /** 用主题文字色给菜单图标着色，避免硬编码灰色与顶栏其它图标不一致。 */
+    private fun tintedMenuIcon(resId: Int): Drawable? =
+        ContextCompat.getDrawable(requireContext(), resId)?.mutate()?.apply {
+            setTint(primaryTextColor)
+        }
 
     private fun applyDiscoveryMode(loadData: Boolean = true) {
         val mode = AppConfig.discoveryPageMode
         val modern = mode == AppConfig.DISCOVERY_PAGE_MODE_MODERN
         val suite = mode == AppConfig.DISCOVERY_PAGE_MODE_SUITE
+        // 桌面文件夹视图是三端统一形态：不区分现代/经典发现模式，只要开关开启就优先呈现
+        // （用户反馈「发现没有变化」根因：旧实现只在 legacy 模式生效，而默认模式是 modern）。
+        val folderView = AppConfig.exploreFolderView && !suite
+        // 文件夹里点开某书源：复用新版发现的「分类 tab + 默认第一个分类」详情
+        // （用户反馈：文件夹模式点书源无任何后续动作，功能断档）
+        val folderDetail = folderView && folderDetailSource != null
         discoveryPageMode = mode
-        usingModernDiscovery = modern
+        usingFolderView = folderView && !folderDetail
+        usingModernDiscovery = (modern && !folderView) || folderDetail
         usingSuiteDiscovery = suite
-        binding.titleBar.isGone = modern || suite
-        binding.llModernDiscovery.isVisible = modern
+        // 文件夹模式无下拉刷新语义：禁用 SwipeRefresh，消除下滑误触发的刷新转圈
+        binding.swipeRefreshLayout.isEnabled = !folderView
+        binding.titleBar.isGone = ((modern || suite) && !folderView) || folderDetail
+        binding.llModernDiscovery.isVisible = usingModernDiscovery
         binding.composeDiscoverySuite.isVisible = suite
-        binding.rvFind.isGone = modern || suite
-        binding.tvEmptyMsg.isGone = modern || suite
-        searchView?.isGone = modern || suite
+        binding.composeExploreFolder.isVisible = folderView && !folderDetail
+        binding.rvFind.isGone = modern || suite || folderView
+        binding.tvEmptyMsg.isGone = modern || suite || folderView
+        searchView?.isGone = modern || suite || folderView
+        if (folderDetail) {
+            // 复用 modern 的完整链路：selectDiscoverSource 加载该源的发现分类，
+            // 并以 modernDiscoveryTagUrl 或第一个分类作为默认分类加载内容。
+            stopSuiteMode()
+            exploreFlowJob?.cancel()
+            initModernMode()
+            binding.topBar.post { updateModernTopBarOverlay() }
+            folderDetailSource?.let { selectDiscoverSource(it) }
+            activity?.invalidateOptionsMenu()
+            return
+        }
+        if (folderView) {
+            stopSuiteMode()
+            stopModernMode()
+            exploreFlowJob?.cancel()
+            // 文件夹视图不渲染经典列表：跳过搜索/列表/分组初始化（懒到切回列表时再做），
+            // 降低分组多、书源多时进入发现页的主线程开销。
+            initExploreFolderCompose()
+            // 仅首次或数据脏时重建，避免每次进入都全量重算
+            if (!folderLoaded || folderDataDirty) {
+                upExploreFolder()
+            }
+            activity?.invalidateOptionsMenu()
+            return
+        }
         if (modern) {
             binding.topBar.post {
                 updateModernTopBarOverlay()
@@ -413,6 +535,9 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     }
 
     private fun currentDiscoverScrollTarget(): View? {
+        if (usingFolderView) {
+            return binding.composeExploreFolder
+        }
         if (usingModernDiscovery && binding.composeDiscoverBooks.isVisible) {
             return if (composeDiscoverCanScrollBackward) binding.composeDiscoverBooks else null
         }
@@ -425,6 +550,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     private fun scheduleDiscoveryWarmup() {
         discoverWarmupJob?.cancel()
         if (AppConfig.discoveryPageMode != AppConfig.DISCOVERY_PAGE_MODE_MODERN) return
+        if (AppConfig.exploreFolderView) return
         discoverWarmupJob = viewLifecycleOwner.lifecycleScope.launch {
             delay(1800)
             if (
@@ -2033,6 +2159,8 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                 scrollView.canScrollVertically(-1)
             }
             setOnRefreshListener {
+                // NF-07 O2：分类弹窗内的显式刷新同样绕过结果缓存
+                io.legado.app.help.cache.ExploreResultCache.clear()
                 refreshDiscoverKindsDialog(itemBinding, source, dialog, this, clearCache = true)
             }
             addView(
@@ -3305,7 +3433,13 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     // theme-rss-header-layout-sync F2: 发现页配置同步（onResume 与 NOTIFY_MAIN 事件回调共用）。
     // 值比对保证幂等：模式变化→整形态切换；布局变化→仅重排布局；无变化→零动作（防 800ms 双发重复刷新）
     private fun syncDiscoveryConfigIfNeeded() {
-        if (discoveryPageMode != AppConfig.discoveryPageMode || !discoveryModeLoaded) {
+        val expectedFolderView =
+            AppConfig.exploreFolderView && AppConfig.discoveryPageMode != AppConfig.DISCOVERY_PAGE_MODE_SUITE
+        if (discoveryPageMode != AppConfig.discoveryPageMode ||
+            !discoveryModeLoaded ||
+            usingFolderView != expectedFolderView
+        ) {
+            folderDataDirty = true
             applyDiscoveryMode(loadData = true)
             discoveryModeLoaded = true
         } else if (usingModernDiscovery) {
@@ -3313,19 +3447,34 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             syncDiscoverComposeState()
         } else if (usingSuiteDiscovery) {
             refreshSuiteConfig()
+        } else if (usingFolderView && folderDataDirty) {
+            // 数据变更置脏且当前就是文件夹模式：仅增量重载，避免整形态重建
+            upExploreFolder(force = true)
         }
     }
 
     override fun onResume() {
         super.onResume()
+        // ViewPager 非当前页仍可能处于 STARTED，若详情返回回调保持启用会抢走其他页的返回；
+        // 仅在发现页处于前台时启用（状态本身保留，切回后恢复）。
+        folderDetailBackCallback.isEnabled = folderDetailSource != null
         syncDiscoveryConfigIfNeeded()
-        if (!usingModernDiscovery && !usingSuiteDiscovery) {
+        if (!usingModernDiscovery && !usingSuiteDiscovery && !usingFolderView) {
             adapter.upResumed(true)
         }
+        // NF-07 O3-C3：首帧后异步预热 1 个 WebView 实例（低内存/小堆/已有闲置实例时自动跳过）
+        view?.post { WebViewPool.preheat(WebViewPool.Scope.DISCOVERY) }
     }
 
     override fun onPause() {
-        if (!usingModernDiscovery && !usingSuiteDiscovery) {
+        // 离开发现页即让出返回权（详情状态保留，onResume 时按状态恢复启用）
+        folderDetailBackCallback.isEnabled = false
+        // 文件夹加载任务随页面离开取消，避免堆积
+        folderLoadJob?.cancel()
+        folderLoadJob = null
+        folderReloadDebounceJob?.cancel()
+        folderReloadDebounceJob = null
+        if (!usingModernDiscovery && !usingSuiteDiscovery && !usingFolderView) {
             adapter.upResumed(false)
             searchView?.clearFocus()
             adapter.onPause()
@@ -3345,16 +3494,29 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             suiteLoadJob = null
             binding.swipeRefreshLayout.isRefreshing = false
         }
-        WebViewPool.scheduleDestroyScope(WebViewPool.Scope.DISCOVERY)
+        // NF-07 O3-C1：onPause 不再计划销毁（交给空闲超时 + 内存闸门），
+        // 避免「离开页面就开始倒计时」导致 60s 内返回必然冷建。
         super.onPause()
     }
 
     override fun onDestroyView() {
         stopModernMode()
         stopSuiteMode()
-        WebViewPool.destroyScope(WebViewPool.Scope.DISCOVERY)
+        // NF-07 O3-C1：视图销毁延后回收（3 分钟），保留热实例给下次进入；
+        // 立即销毁只保留给退出应用/切变体/内存 CRITICAL（App 与压力闸门负责）。
+        WebViewPool.scheduleDestroyScope(
+            WebViewPool.Scope.DISCOVERY,
+            WebViewPool.SCOPED_DESTROY_DELAY_MS
+        )
         oldModeInitialized = false
         modernModeInitialized = false
+        folderDetailSource = null
+        folderDetailParentKey = null
+        folderLoadJob?.cancel()
+        folderLoadJob = null
+        folderLoaded = false
+        folderDataDirty = true
+        folderDetailBackCallback.isEnabled = false
         super.onDestroyView()
     }
 
@@ -3367,27 +3529,421 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     override fun onCompatOptionsItemSelected(item: MenuItem) {
         super.onCompatOptionsItemSelected(item)
         if (usingModernDiscovery || usingSuiteDiscovery) return
-        if (item.itemId == R.id.menu_group) showExploreGroupPopup()
+        if (item.itemId == R.id.menu_view_toggle) toggleExploreViewMode()
+    }
+
+    /** 右上角在「文件夹模式」与「经典列表」之间切换；关闭文件夹即进入经典列表（legacy）。 */
+    private fun toggleExploreViewMode() {
+        val targetFolder = ExploreModeToggle.nextFolderView(AppConfig.exploreFolderView)
+        val targetMode =
+            ExploreModeToggle.discoveryModeAfterToggle(targetFolder, AppConfig.discoveryPageMode)
+        viewLifecycleOwner.lifecycleScope.launch {
+            io.legado.app.service.kernel.AppSettingsKernel.prefsSave(
+                mapOf(
+                    io.legado.app.constant.PreferKey.exploreFolderView to targetFolder,
+                    io.legado.app.constant.PreferKey.discoveryPageMode to targetMode,
+                )
+            )
+            folderDataDirty = true
+            discoveryModeLoaded = false
+            applyDiscoveryMode(loadData = true)
+            // 部分壳下 invalidateOptionsMenu 不会重建 Fragment 菜单，直接更新工具栏菜单项图标兜底
+            // 图标代表切换后的当前模式：文件夹=网格，列表=列表；并用主题文字色
+            val iconRes =
+                if (targetFolder) R.drawable.ic_explore_view_grid else R.drawable.ic_explore_view_list
+            val icon = tintedMenuIcon(iconRes)
+            binding.titleBar.toolbar.menu.findItem(R.id.menu_view_toggle)?.icon = icon
+            binding.titleBar.toolbar.post {
+                binding.titleBar.toolbar.menu.findItem(R.id.menu_view_toggle)?.icon = icon
+            }
+            activity?.invalidateOptionsMenu()
+        }
     }
 
     /** H7: 经典模式「分组」系统子菜单 → ModernActionPopup（对齐全局菜单视觉） */
-    private fun showExploreGroupPopup() {
-        // ui-batch-fix-0905：分组数据为空时 ModernActionPopup.show 静默返回（点击无任何反应的
-        // 用户感知根因），此处补空态反馈；非空路径行为不变
-        if (groups.isEmpty()) {
-            context?.toastOnUi(R.string.explore_group_empty)
-            return
-        }
-        val actions = groups.map { g ->
-            ModernActionPopup.Action(title = g) {
-                searchView?.setQuery("group:$g", true) ?: upExploreData("group:$g")
+    private fun initExploreFolderCompose() {
+        if (exploreFolderComposeReady) return
+        exploreFolderComposeReady = true
+        binding.composeExploreFolder.setContent {
+            LegadoTheme {
+                FolderDesktopGrid(
+                    items = exploreFolderItems.value,
+                    gridSize = AppConfig.folderMosaicSize,
+                    columns = 4,
+                    spacing = 8.dp,
+                    dragEnabled = true,
+                    onOpenSource = { source ->
+                        // 平面网格未分组书源：返回目标是平面网格，parentKey 置空
+                        folderDetailParentKey = null
+                        exploreFolderSources.value.firstOrNull { it.bookSourceUrl == source.id }
+                            ?.let(::openFolderSourceDetail)
+                    },
+                    // 文件夹面板成员：记录来源文件夹 key，退出详情时按 key 重新展开
+                    onOpenSourceFromFolder = { parentKey, source ->
+                        folderDetailParentKey = parentKey
+                        exploreFolderSources.value.firstOrNull { it.bookSourceUrl == source.id }
+                            ?.let(::openFolderSourceDetail)
+                    },
+                    // 长按书源（网格条目与文件夹面板成员）恢复原书源菜单（编辑/置顶/搜索/登录/删除）
+                    onLongPressSource = { source ->
+                        exploreFolderSources.value
+                            .firstOrNull { it.bookSourceUrl == source.id }
+                            ?.let(::showFolderSourceMenu)
+                    },
+                    onEditFolder = ::showExploreFolderEdit,
+                    onDrop = ::onExploreFolderDrop,
+                    collapseSignal = folderCollapseSignal.intValue,
+                    expandKey = folderExpandKey.value,
+                    expandSignal = folderExpandSignal.intValue,
+                    reorderEnabled = true,
+                    onReorder = ::handleFolderReorder,
+                )
             }
         }
-        groupsMenuPopup = ModernActionPopup.show(binding.titleBar.toolbar, actions, groupsMenuPopup)
+    }
+
+    private fun upExploreFolder(force: Boolean = true) {
+        if (!force && folderLoaded && !folderDataDirty) return
+        folderLoadJob?.cancel()
+        folderLoadJob = viewLifecycleOwner.lifecycleScope.launch {
+            // 轻量投影：文件夹只映射 url/名称/分组，避免大数据量下整表全字段读取
+            val all = kotlin.runCatching { BookSourceKernel.enabledSourcesPart() }
+                .getOrDefault(emptyList())
+            val covers = kotlin.runCatching { BookSourceKernel.groupCovers() }
+                .getOrDefault(emptyMap())
+            val folderOrder = readFolderOrder()
+            // 分组与映射放到后台线程，避免书源/分组很多时阻塞主线程（用户反馈「切进来卡一会」）
+            val mapped = withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val grouped = LinkedHashMap<String, MutableList<BookSourcePart>>()
+                val ungrouped = mutableListOf<BookSourcePart>()
+                all.forEach { source ->
+                    // 组标签去重：历史数据可能含重复标签（如 "A,A"），否则同一源会在同一文件夹里出现两次，
+                    // 展开面板用 sourceUrl 作 LazyGrid key 会直接抛 "Key was already used"（真机 2026-12-05 崩溃）。
+                    val tags = source.bookSourceGroup?.splitNotBlank(",")
+                        ?.filter { it.isNotBlank() }?.distinct().orEmpty()
+                    if (tags.isEmpty()) ungrouped.add(source)
+                    else tags.forEach { tag ->
+                        grouped.getOrPut(tag) { mutableListOf() }.add(source)
+                    }
+                }
+                val folders = grouped.map { (group, list) ->
+                    FolderDesktopItem.Folder(
+                        groupKey = group,
+                        label = group,
+                        members = list.distinctBy { it.bookSourceUrl }.map { source ->
+                            FolderMosaicItem(
+                                key = source.bookSourceUrl,
+                                tileText = source.bookSourceName,
+                            )
+                        },
+                        customCover = covers[group],
+                    )
+                }
+                val scattered = ungrouped.distinctBy { it.bookSourceUrl }.map { source ->
+                    FolderDesktopItem.Source(
+                        id = source.bookSourceUrl,
+                        label = source.bookSourceName,
+                        tileText = source.bookSourceName,
+                    )
+                }
+                // 文件夹自身顺序：按存储顺序排列，未记录的新分组追加末尾（保持首现顺序）
+                val orderedFolders = if (folderOrder.isEmpty()) folders else {
+                    val indexMap = folderOrder.withIndex().associate { it.value to it.index }
+                    folders.sortedBy { indexMap[it.groupKey] ?: Int.MAX_VALUE }
+                }
+                orderedFolders to scattered
+            }
+            if (!isAdded) return@launch
+            exploreFolderSources.value = all
+            exploreFolderCovers.value = covers
+            exploreFolderItems.value = mapped.first + mapped.second
+            folderDataDirty = false
+            folderLoaded = true
+        }
+    }
+
+    /**
+     * 读取发现文件夹自身顺序（groupKey 列表）；无记录返回空。
+     *
+     * 经 `AppSettingsKernel.folderOrderGet` 读取内部偏好：排序键不在 Web/MCP 白名单，
+     * 不能走 `prefsGet`（会被静默忽略）；UI 也不直连偏好（门禁 G-77）。
+     */
+    private fun readFolderOrder(): List<String> =
+        io.legado.app.service.kernel.AppSettingsKernel.folderOrderGet(
+            io.legado.app.constant.PreferKey.exploreFolderOrder,
+        )
+
+    /** 文件夹换位：更新顺序存储后重建网格；写入前快照旧顺序用于 5 秒撤销。 */
+    private fun reorderFolder(
+        request: FolderReorderRequest,
+        onUndoReady: (undo: (() -> Unit)?) -> Unit,
+    ) {
+        val fromKey = request.fromKey.removePrefix("folder:")
+        val toKey = request.toKey.removePrefix("folder:")
+        viewLifecycleOwner.lifecycleScope.launch {
+            val previousStored = readFolderOrder()
+            // 现存文件夹顺序 + 已存储顺序合并：新建分组尚未记录时也能参与换位
+            val displayed = exploreFolderItems.value
+                .filterIsInstance<FolderDesktopItem.Folder>()
+                .map { it.groupKey }
+            val stored = previousStored.filter { it in displayed }
+            val current = stored + displayed.filter { it !in stored }
+            val moved = reorderByKey(current, fromKey, toKey, request.after) { it }
+            if (moved == null) {
+                onUndoReady(null)
+                return@launch
+            }
+            io.legado.app.service.kernel.AppSettingsKernel.folderOrderSave(
+                io.legado.app.constant.PreferKey.exploreFolderOrder,
+                moved,
+            )
+            onUndoReady {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    // 全量还原：写回换位前的顺序（原本无记录则还原为空 = 首现顺序）
+                    io.legado.app.service.kernel.AppSettingsKernel.folderOrderSave(
+                        io.legado.app.constant.PreferKey.exploreFolderOrder,
+                        previousStored,
+                    )
+                    upExploreFolder()
+                }
+            }
+            upExploreFolder()
+        }
+    }
+
+    private fun showExploreFolderEdit(folder: FolderDesktopItem.Folder) {
+        val dialog = RssFolderEditDialog(
+            io.legado.app.ui.adapter.FolderItem(folder.groupKey, folder.label, false),
+            folder.customCover,
+        )
+        dialog.onSave = { newName, coverPath ->
+            viewLifecycleOwner.lifecycleScope.launch {
+                val renamed = newName != folder.groupKey
+                if (renamed) {
+                    BookSourceKernel.renameGroup(folder.groupKey, newName)
+                }
+                val finalKey = if (renamed) newName else folder.groupKey
+                BookSourceKernel.setGroupCover(finalKey, coverPath)
+                upExploreFolder()
+            }
+        }
+        dialog.onDelete = {
+            viewLifecycleOwner.lifecycleScope.launch {
+                BookSourceKernel.renameGroup(folder.groupKey, null)
+                BookSourceKernel.setGroupCover(folder.groupKey, null)
+                upExploreFolder()
+            }
+        }
+        showDialogFragment(dialog)
+    }
+
+    /**
+     * 文件夹内书源长按菜单：复刻原源列表长按（R.menu.explore_item）——
+     * 编辑 / 置顶 / 搜索 / 登录（有登录 URL 时）/ 刷新 / 删除。
+     */
+    private fun showFolderSourceMenu(source: BookSourcePart) {
+        // 复用原源列表菜单资源取文案（Compose 网格内没有可用的 anchor View，
+        // 直接用 ModernActionPopup 会贴屏幕底溢出去，因此改用项目统一的 Compose 动作列表）。
+        val menu = android.widget.PopupMenu(requireContext(), null)
+        menu.menuInflater.inflate(R.menu.explore_item, menu.menu)
+        val entries = (0 until menu.menu.size())
+            .map { menu.menu.getItem(it) }
+            .filter { it.itemId != R.id.menu_login || source.hasLoginUrl }
+        showComposeActionListDialog(
+            title = source.bookSourceName,
+            labels = entries.map { it.title.toString() },
+            dangerIndices = entries.indices.filter { entries[it].itemId == R.id.menu_del }.toSet(),
+            onSelected = { index ->
+                val itemId = entries.getOrNull(index)?.itemId ?: return@showComposeActionListDialog
+                when (itemId) {
+                    R.id.menu_edit -> editSource(source.bookSourceUrl)
+                    R.id.menu_login -> startActivity<SourceLoginActivity> {
+                        putExtra("type", "bookSource")
+                        putExtra("key", source.bookSourceUrl)
+                    }
+                    // 其余菜单项消费 BookSourcePart 投影，统一经 Kernel 取回后再分发
+                    else -> viewLifecycleOwner.lifecycleScope.launch {
+                        val part = ExploreKernel.bookSourcePart(source.bookSourceUrl) ?: return@launch
+                        when (itemId) {
+                            R.id.menu_top -> toTop(part)
+                            R.id.menu_search -> searchBook(part)
+                            R.id.menu_del -> deleteSource(part)
+                            R.id.menu_refresh -> {
+                                kotlin.runCatching { part.clearExploreKindsCache() }
+                                upExploreFolder()
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    private fun onExploreFolderDrop(
+        operation: FolderDropOperation,
+        onUndoReady: (undo: (() -> Unit)?) -> Unit,
+    ) {
+        val sources = exploreFolderSources.value
+        val covers = exploreFolderCovers.value
+        viewLifecycleOwner.lifecycleScope.launch {
+            // 写库前快照原始分组串（合并取库内全量含禁用源）
+            val preGroups: Map<String, String?> = when (operation) {
+                is FolderDropOperation.Move ->
+                    mapOf(operation.sourceId to sources.firstOrNull {
+                        it.bookSourceUrl == operation.sourceId
+                    }?.bookSourceGroup)
+                is FolderDropOperation.CreateFolder ->
+                    mapOf(
+                        operation.aId to sources.firstOrNull {
+                            it.bookSourceUrl == operation.aId
+                        }?.bookSourceGroup,
+                        operation.bId to sources.firstOrNull {
+                            it.bookSourceUrl == operation.bId
+                        }?.bookSourceGroup,
+                    )
+                is FolderDropOperation.Merge ->
+                    BookSourceKernel.sourcesByGroup(operation.fromKey)
+                        .associate { it.bookSourceUrl to it.bookSourceGroup }
+            }
+            var createdName: String? = null
+            val ok = when (operation) {
+                is FolderDropOperation.Move ->
+                    BookSourceKernel.moveSourceToGroup(
+                        operation.sourceId, operation.targetFolderKey
+                    )
+                is FolderDropOperation.CreateFolder -> {
+                    val name = FolderGrouping.uniqueFolderName(
+                        groups.toList(),
+                        getString(R.string.folder_auto_name_prefix),
+                    )
+                    createdName = name
+                    BookSourceKernel.createGroupWithSources(name, operation.aId, operation.bId)
+                }
+                is FolderDropOperation.Merge ->
+                    BookSourceKernel.mergeGroupInto(operation.fromKey, operation.toKey)
+            }
+            if (ok) {
+                onUndoReady {
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        BookSourceKernel.restoreSourceGroups(preGroups)
+                        when (operation) {
+                            is FolderDropOperation.CreateFolder -> {
+                                createdName?.let { name ->
+                                    BookSourceKernel.setGroupCover(name, null)
+                                }
+                            }
+                            is FolderDropOperation.Merge -> {
+                                BookSourceKernel.setGroupCover(
+                                    operation.fromKey, covers[operation.fromKey]
+                                )
+                                BookSourceKernel.setGroupCover(
+                                    operation.toKey, covers[operation.toKey]
+                                )
+                            }
+                            is FolderDropOperation.Move -> Unit
+                        }
+                        upExploreFolder()
+                    }
+                }
+            } else {
+                onUndoReady(null)
+            }
+            upExploreFolder()
+        }
+    }
+
+    /**
+     * 边缘落点排序（发现端）：源→源=按 customOrder 全局序重排；文件夹换位暂未接入顺序存储。
+     *
+     * 采用 1000 步长整体重排，简单稳定；仅对顺序变化的启用源写库。
+     */
+    private fun handleFolderReorder(
+        request: FolderReorderRequest,
+        onUndoReady: (undo: (() -> Unit)?) -> Unit,
+    ) {
+        if (request.isFolder) {
+            reorderFolder(request, onUndoReady)
+            return
+        }
+        val fromId = request.fromKey.removePrefix("source:")
+        val toId = request.toKey.removePrefix("source:")
+        viewLifecycleOwner.lifecycleScope.launch {
+            val ordered = kotlin.runCatching { BookSourceKernel.enabledSourcesPart() }
+                .getOrDefault(emptyList())
+                .sortedBy { it.customOrder }
+            // 撤销快照：全量启用源的原始顺序（含未移动项，保证全量还原）
+            val previous = ordered.associate { it.bookSourceUrl to it.customOrder }
+            val moved = reorderByKey(ordered, fromId, toId, request.after) { it.bookSourceUrl }
+            if (moved == null) {
+                onUndoReady(null)
+                return@launch
+            }
+            moved.forEachIndexed { index, source ->
+                val newOrder = (index + 1) * 1000
+                if (source.customOrder != newOrder) {
+                    source.customOrder = newOrder
+                    appDb.bookSourceDao.upOrder(source.bookSourceUrl, newOrder)
+                }
+            }
+            onUndoReady {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    BookSourceKernel.restoreSourceOrders(previous)
+                    upExploreFolder()
+                }
+            }
+            upExploreFolder()
+        }
     }
 
     override fun scrollTo(pos: Int) {
         (binding.rvFind.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(pos, 0)
+    }
+
+    /**
+     * 文件夹模式：点开书源 → 复用新版发现的分类 tab 详情，默认加载第一个分类。
+     * 仅对「已启用发现且有发现 URL」的源生效（与新版发现源列表口径一致），其余明确提示，
+     * 避免旧实现那样无发现 URL 时静默无响应（用户反馈「点了没反应」）。
+     */
+    private fun openFolderSourceDetail(source: BookSourcePart) {
+        // 新版发现的源列表条件是 enabledExplore=1 and hasExploreUrl=1（flowExplore）；
+        // 文件夹网格含全部启用书源，缺少发现 URL 或未启用发现的源必须明确提示，
+        // 否则进入详情后会被 observeDiscoverSources 回退成列表首源，显示成别的书源。
+        if (!source.enabledExplore || !source.hasExploreUrl) {
+            context?.toastOnUi(R.string.explore_empty)
+            return
+        }
+        // 文件夹网格持有轻量投影（BookSourcePart），详情链路同样消费 BookSourcePart；
+        // 投影查询经 ExploreKernel（UI 不直连 DAO，门禁 G-77）。
+        viewLifecycleOwner.lifecycleScope.launch {
+            val part = ExploreKernel.bookSourcePart(source.bookSourceUrl) ?: return@launch
+            if (!isAdded) return@launch
+            folderDetailSource = part
+            // 进入详情时收起已展开的文件夹面板（确定性：不依赖 Compose 状态持久与 BackHandler 顺序），
+            // 退出详情时再按父文件夹 key 重新展开，返回即可见来源文件夹与关闭 X。
+            folderCollapseSignal.intValue += 1
+            // 先摘除再追加：OnBackPressedDispatcher 后注册者优先，确保详情内一次返回由本回调处理。
+            folderDetailBackCallback.remove()
+            requireActivity().onBackPressedDispatcher.addCallback(
+                viewLifecycleOwner,
+                folderDetailBackCallback,
+            )
+            folderDetailBackCallback.isEnabled = true
+            applyDiscoveryMode(loadData = false)
+        }
+    }
+
+    /** 离开书源详情，恢复文件夹网格。 */
+    private fun exitFolderSourceDetail() {
+        if (folderDetailSource == null) return
+        folderDetailSource = null
+        folderDetailBackCallback.isEnabled = false
+        // 按来源文件夹 key 重新展开；无来源文件夹（平面网格进入）则保持平面
+        folderExpandKey.value = folderDetailParentKey
+        if (folderDetailParentKey != null) {
+            folderExpandSignal.intValue += 1
+        }
+        folderDetailParentKey = null
+        applyDiscoveryMode(loadData = false)
     }
 
     override fun openExplore(sourceUrl: String, title: String, exploreUrl: String?) {
@@ -3531,6 +4087,10 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     }
 
     fun compressExplore() {
+        if (usingFolderView) {
+            // 桌面文件夹视图没有可编程滚动状态，重复点击页签时保持原位
+            return
+        }
         if (usingModernDiscovery) {
             composeDiscoverScrollToTopSignal.intValue++
             return

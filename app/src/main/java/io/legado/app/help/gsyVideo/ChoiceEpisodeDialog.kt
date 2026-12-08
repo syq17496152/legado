@@ -13,6 +13,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.video.EpisodePager
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.UiCorner
+import io.legado.app.utils.applySafeInsetPadding
 import kotlin.math.roundToInt
 
 /**
@@ -84,7 +85,8 @@ class ChoiceEpisodeDialog(private val mContext: Context) : Dialog(
         onItemClickListener: OnListItemClickListener,
         initialSelection: Int = -1,
         selectionProvider: (() -> Int)? = null,
-        cachedIndexes: Set<Int> = emptySet()
+        cachedIndexes: Set<Int> = emptySet(),
+        unsupportedIndexes: Set<Int> = emptySet()
     ) {
         this.onItemClickListener = onItemClickListener
         this.titles = titles
@@ -99,6 +101,9 @@ class ChoiceEpisodeDialog(private val mContext: Context) : Dialog(
             setColor(ThemeStore.backgroundColor(mContext))
         }
         setContentView(view)
+        // 底部上浮面板贴屏幕底边：Android 15+ 强制 edge-to-edge 后必须避开导航栏/手势条，
+        // 否则最后一排集数按钮会被系统栏压住点不到
+        view.applySafeInsetPadding(top = false, bottom = true, horizontal = true)
         val panel = EpisodePanelBinder(
             context = mContext,
             container = view,
@@ -113,6 +118,7 @@ class ChoiceEpisodeDialog(private val mContext: Context) : Dialog(
             initialSelection = currentSelection,
             cachedIndexes = cachedIndexes,
             showHeader = true,
+            unsupportedIndexes = unsupportedIndexes,
         )
         binder = panel
         applyWindow()

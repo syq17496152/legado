@@ -18,6 +18,7 @@ object LibraryCloudCrypto {
 
     private const val VERSION = 1
     private const val PREFIX = "LEGADO_LIBRARY_AES_GCM:"
+    private const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
     private const val ITERATIONS = 120_000
     private const val KEY_BITS = 256
     private const val TAG_BITS = 128
@@ -103,9 +104,29 @@ object LibraryCloudCrypto {
     }
 
     private fun key(password: String, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(password.toCharArray(), salt, ITERATIONS, KEY_BITS)
-        val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-        return SecretKeySpec(bytes, "AES")
+        return SecretKeySpec(deriveKeyBytes(password, salt), "AES")
+    }
+
+    /**
+     * PBKDF2-HMAC-SHA256 派生 256 位密钥。
+     *
+     * 兼容性：Android 的 `SecretKeyFactory` 直到 API 26 才提供 `PBKDF2WithHmacSHA256`，
+     * 而本仓 minSdk=23 —— 低版本会抛 `NoSuchAlgorithmException`，使云书库加密/解密完全不可用。
+     * 因此系统实现不可用时退化到纯 Kotlin 的 [Pbkdf2HmacSha256]（输出逐字节一致，
+     * 由 `Pbkdf2HmacSha256Test` 用公开向量与 JCE 对拍锁定），保证跨设备密文互通。
+     */
+    internal fun deriveKeyBytes(password: String, salt: ByteArray): ByteArray {
+        val factory = kotlin.runCatching { SecretKeyFactory.getInstance(KDF_ALGORITHM) }.getOrNull()
+        if (factory != null) {
+            val spec = PBEKeySpec(password.toCharArray(), salt, ITERATIONS, KEY_BITS)
+            return factory.generateSecret(spec).encoded
+        }
+        return Pbkdf2HmacSha256.derive(
+            password = password.toByteArray(Charsets.UTF_8),
+            salt = salt,
+            iterations = ITERATIONS,
+            keyBytes = KEY_BITS / 8
+        )
     }
 
     private fun ByteArray.b64(): String = Base64.encodeToString(this, Base64.NO_WRAP)

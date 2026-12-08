@@ -336,9 +336,36 @@ private suspend fun startCache(
                 appDb.bookChapterDao.getChapterList(book.bookUrl).size
             }
             if (total <= 0) return
+            // W4-5.2：此处是「整本缓存」入口（0..total-1）⇒ 打 pinned，免被磁盘预算淘汰
+            if (shouldPinWholeBookCache(kind, 0, total - 1, total)) {
+                markCachePinned(book)
+            }
             CacheBook.start(context, book, 0, total - 1)
         }
         CacheBarKind.UNSUPPORTED -> Unit
+    }
+}
+
+/**
+ * W4-5.2：整本缓存判定（覆盖 `0..total-1` 的文本/漫画）⇒ 需要打 pinned。
+ *
+ * 抽成纯函数是为了可测：区间越界、总数为 0、音频/视频档位都不得打标记。
+ */
+internal fun shouldPinWholeBookCache(kind: CacheBarKind, start: Int, end: Int, total: Int): Boolean {
+    if (kind != CacheBarKind.TEXT && kind != CacheBarKind.IMAGE) return false
+    if (total <= 0) return false
+    return start <= 0 && end >= total - 1
+}
+
+/**
+ * W4-5.2：整本缓存打 pinned（幂等）。只在书架内有记录时更新，避免给临时书建行。
+ */
+private suspend fun markCachePinned(book: Book) {
+    withContext(Dispatchers.IO) {
+        appDb.bookDao.getBook(book.bookUrl)?.takeIf { !it.cachePinned }?.let {
+            it.cachePinned = true
+            appDb.bookDao.update(it)
+        }
     }
 }
 

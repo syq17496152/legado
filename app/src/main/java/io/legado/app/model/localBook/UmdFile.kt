@@ -17,6 +17,8 @@ class UmdFile(var book: Book) {
         @Synchronized
         private fun getUFile(book: Book): UmdFile {
             if (uFile == null || uFile?.book?.bookUrl != book.bookUrl) {
+                // T1-17：换书前释放旧实例常驻的整本解压内容
+                uFile?.release()
                 uFile = UmdFile(book)
                 return uFile!!
             }
@@ -63,9 +65,20 @@ class UmdFile(var book: Book) {
         upBookCover(true)
     }
 
+    /**
+     * T1-17：读取 UMD。流必须在本侧关闭 —— 原实现把 InputStream 直接交给 `UmdReader().read()`
+     * 且无 `use`，解析抛错即泄漏 fd（累积到切书/反复导入）。
+     */
     private fun readUmd(): UmdBook? {
-        val input = LocalBook.getBookInputStream(book)
-        return UmdReader().read(input)
+        return LocalBook.getBookInputStream(book).use { input ->
+            UmdReader().read(input)
+        }
+    }
+
+    /** T1-17：释放整本解压内容（换书 / 解析失败路径调用），可重复调用。 */
+    @Synchronized
+    fun release() {
+        umdBook = null
     }
 
     private fun upBookCover(fastCheck: Boolean = false) {
@@ -86,6 +99,7 @@ class UmdFile(var book: Book) {
 
     private fun upBookInfo() {
         if (umdBook == null) {
+            release()
             uFile = null
             book.intro = "书籍导入异常"
         } else {

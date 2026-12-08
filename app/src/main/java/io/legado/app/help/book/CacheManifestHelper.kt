@@ -5,13 +5,25 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
+import io.legado.app.utils.isSameOrSubFileOf
 import io.legado.app.utils.compress.readTextLimited
 import java.io.File
 
 object CacheManifestHelper {
 
     const val MANIFEST_FILE_NAME = "cache_manifest.json"
-    private const val MAX_MANIFEST_BYTES = 2L * 1024L * 1024L
+
+    /**
+     * 缓存清单读取上限（**唯一真源**）：缓存管理页 / 音频清单 / 章节缓存迁移读同一格式时必须复用。
+     *
+     * 原为 2MB：每章序列化约 200-260B，连续 1 万章左右的长篇网文（真实存在）就会超过该上限，
+     * `readTextLimited` 抛错被 `runCatching` 吞成 null —— 缓存包导出/恢复、`resourceUrl` 回填、
+     * 迁移内容指纹全部静默降级，现场没有任何报错。8MB 约可容纳 3 万章，同时仍能拦住异常巨型文件。
+     */
+    internal const val MAX_MANIFEST_BYTES = 8L * 1024L * 1024L
+
+    /** T1-42：超过该章节数不再计算内容指纹（避免目录刷新时全量读盘）。 */
+    private const val MAX_FINGERPRINT_CHAPTERS = 50
 
     fun manifestFile(book: Book): File {
         return File(BookHelp.getCacheDir(book), MANIFEST_FILE_NAME)
@@ -48,9 +60,19 @@ object CacheManifestHelper {
             .toList()
     }
 
+    /**
+     * 写缓存清单。
+     *
+     * @param contentMd5 T1-42 内容指纹提供者（仅对已缓存章节调用；默认取 `nb` 文件 MD5，
+     *        旧清单缺该字段 ⇒ 反序列化为 null，迁移时按「无指纹」保持既有行为）
+     * @param isChapterCached 章节是否已缓存（尾随 lambda，保持既有调用形态）
+     */
     fun write(
         book: Book,
         chapters: List<BookChapter>,
+        contentMd5: (BookChapter) -> String? = { chapter ->
+            ContentCacheIdentity.md5Of(BookHelp.getChapterCacheFile(book, chapter, "nb"))
+        },
         isChapterCached: (BookChapter) -> Boolean
     ): CacheBookManifest? {
         val realChapters = chapters.filterNot { it.isVolume }
@@ -66,6 +88,9 @@ object CacheManifestHelper {
             cacheDir.mkdirs()
         }
         val now = System.currentTimeMillis()
+        // T1-42：只对「章节数 ≤ 50」的书计算指纹 —— 全量读文件在数百章的书上会明显卡顿，
+        // 超过阈值则整本不记指纹（迁移时按「无指纹」走既有 url/标题匹配）
+        val fingerprintEnabled = realChapters.size <= MAX_FINGERPRINT_CHAPTERS
         val manifest = CacheBookManifest(
             bookUrl = book.bookUrl,
             tocUrl = book.tocUrl,
@@ -99,12 +124,36 @@ object CacheManifestHelper {
                     endFragmentId = chapter.endFragmentId,
                     variable = chapter.variable,
                     imgUrl = chapter.imgUrl,
-                    cached = !chapter.isVolume && cachedByIndex[chapter.index] == true
+                    cached = !chapter.isVolume && cachedByIndex[chapter.index] == true,
+                    contentMd5 = if (fingerprintEnabled && !chapter.isVolume &&
+                        cachedByIndex[chapter.index] == true
+                    ) {
+                        contentMd5(chapter)
+                    } else {
+                        null
+                    }
                 )
             }
         )
-        file.writeText(GSON.toJson(manifest))
+        // 清单是缓存包导出/恢复、`resourceUrl` 回填与迁移指纹的**唯一真源**，落盘必须原子：
+        // 直接 writeText 在进程被杀/磁盘满时会留下半截 JSON，read() 静默返回 null，
+        // 而该状态要等到这本书**下一次写入缓存**才会自愈（已完结的书永远不会）—— 用户侧表现为
+        // 缓存包「无缓存可导出」且无任何报错。同目录 .tmp + rename，rename 失败退化覆盖写。
+        writeAtomically(file, GSON.toJson(manifest))
         return manifest
+    }
+
+    /** 原子写文本：先写同目录 `.tmp` 再 rename；rename 失败（跨卷/被占用）退化为覆盖写。 */
+    internal fun writeAtomically(file: File, text: String) {
+        val tmp = File(file.path + ".tmp")
+        try {
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+            }
+        } finally {
+            tmp.delete()
+        }
     }
 
     fun delete(book: Book) {
@@ -114,9 +163,23 @@ object CacheManifestHelper {
     fun delete(manifest: CacheBookManifest) {
         val folderName = manifest.folderName.takeIf { it.isNotBlank() }
             ?: toBook(manifest).getFolderName()
-        File(File(BookHelp.cachePath), folderName)
-            .resolve(MANIFEST_FILE_NAME)
-            .delete()
+        resolveManifestDeleteTarget(File(BookHelp.cachePath), folderName)?.delete()
+    }
+
+    /**
+     * 解析清单删除目标（纯函数，便于 JVM 单测）。
+     *
+     * 清单可能来自**可导入的缓存包**（不可信输入）：`folderName` 若为 `../..` 或绝对路径，
+     * 直接拼接会越出缓存根目录删除同名文件。这里统一 canonical 化并用仓库原语做包含判定，
+     * 越界/非法返回 null（调用方跳过删除）。
+     */
+    internal fun resolveManifestDeleteTarget(cacheRoot: File, folderName: String): File? {
+        if (folderName.isBlank()) return null
+        val root = runCatching { cacheRoot.canonicalFile }.getOrNull() ?: return null
+        val target = runCatching {
+            File(root, folderName).resolve(MANIFEST_FILE_NAME).canonicalFile
+        }.getOrNull() ?: return null
+        return target.takeIf { it.isSameOrSubFileOf(root) }
     }
 
     fun toBook(manifest: CacheBookManifest): Book {
@@ -229,5 +292,7 @@ data class CacheChapterManifest(
     val endFragmentId: String? = null,
     val variable: String? = null,
     val imgUrl: String? = null,
-    val cached: Boolean = false
+    val cached: Boolean = false,
+    /** T1-42 内容指纹（旧清单无该字段 ⇒ null = 无指纹，迁移时保持既有行为）。 */
+    val contentMd5: String? = null
 )

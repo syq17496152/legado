@@ -1,6 +1,7 @@
 package io.legado.app.help.gsyVideo
 
 import android.content.Context
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
@@ -24,23 +25,29 @@ import kotlin.math.roundToInt
  * 分页算法仍由 [EpisodePager] 提供；单元格样式与角标由 [EpisodeGridAdapter] 负责，本类只做编排。
  *
  * @param container 即 `switch_episode_video_dialog` 的根视图
- * @param maxGridHeightPx 网格高度上限；null = 不限（内嵌面板随内容展开，外层 NestedScrollView 滚动）
+ * @param maxGridHeightPx 网格高度上限；null = 不限（内嵌面板由外层固定高度宿主滚动）
+ * @param orderToggleOverride 内嵌模式的外层倒序按钮（传统播放页「选集」标题行）；
+ *   传入后布局自带的倒序按钮隐藏，两个入口共用同一 `descending` 状态
  * @param onSelect 点击某一集的回调，参数为**全集下标**（0-based，倒序展示时已换算回真实集号）
  */
 class EpisodePanelBinder(
     private val context: Context,
     container: View,
     private val maxGridHeightPx: (() -> Int)? = null,
+    private val orderToggleOverride: TextView? = null,
     private val onSelect: (Int) -> Unit,
 ) {
     private val listCount: TextView? = container.findViewById(R.id.listCount)
-    private val orderToggle: TextView? = container.findViewById(R.id.order_toggle)
+    private val orderToggle: TextView? =
+        orderToggleOverride ?: container.findViewById(R.id.order_toggle)
     private val groupScroll: HorizontalScrollView? = container.findViewById(R.id.group_scroll)
     private val groupRow: LinearLayout? = container.findViewById(R.id.group_row)
     private val grid: RecyclerView? = container.findViewById(R.id.episode_grid)
 
     private var titles: List<String> = emptyList()
     private var cachedIndexes: Set<Int> = emptySet()
+    /** P-04 / 9.6.4：已知不可播集（全集下标），渲染时置灰 */
+    private var unsupportedIndexes: Set<Int> = emptySet()
     private var currentSelection = -1
     private var paging: EpisodePager.Paging? = null
     private var selectedGroup = 0
@@ -49,6 +56,23 @@ class EpisodePanelBinder(
     private var descending = false
 
     init {
+        // 2026-11-26 内嵌模式（maxGridHeightPx == null，传统播放页信息区）：
+        // 网格独占剩余高度，由 RecyclerView 自身上下滚动（竞品式「选集头固定 + 集数可滚」）；
+        // 弹框模式（maxGridHeightPx 非空）保持原 wrap_content + 代码算高，行为不变。
+        if (maxGridHeightPx == null) {
+            grid?.isNestedScrollingEnabled = true
+            val lp = grid?.layoutParams as? LinearLayout.LayoutParams
+                ?: LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                )
+            lp.height = 0
+            lp.weight = 1f
+            grid?.layoutParams = lp
+        }
+        if (orderToggleOverride != null) {
+            // 内嵌：倒序固定在外层「选集」标题行，布局内的旧按钮隐藏（避免挤占分组 chip 行）
+            container.findViewById<TextView>(R.id.order_toggle)?.visibility = View.GONE
+        }
         orderToggle?.apply {
             text = orderButtonText()
             setOnClickListener {
@@ -68,6 +92,7 @@ class EpisodePanelBinder(
      * @param cachedIndexes 已缓存集的**全集下标**集合
      * @param showHeader 是否显示「全 N 集」头行（内嵌面板已有外层标题，传 false 隐藏）
      * @param groupRowTopPaddingDp 内嵌面板在集数标题下方时需要的上间距（弹框为 0）
+     * @param unsupportedIndexes 已知不可播集的**全集下标**集合（P-04；默认空 = 不置灰）
      */
     fun bind(
         titles: List<String>,
@@ -75,9 +100,11 @@ class EpisodePanelBinder(
         cachedIndexes: Set<Int> = emptySet(),
         showHeader: Boolean = true,
         groupRowTopPaddingDp: Int = 0,
+        unsupportedIndexes: Set<Int> = emptySet(),
     ) {
         this.titles = titles
         this.cachedIndexes = cachedIndexes
+        this.unsupportedIndexes = unsupportedIndexes
         this.currentSelection = if (initialSelection in titles.indices) initialSelection else -1
         listCount?.apply {
             visibility = if (showHeader) View.VISIBLE else View.GONE
@@ -124,16 +151,20 @@ class EpisodePanelBinder(
         row.removeAllViews()
         val groups = paging?.groups.orEmpty()
         val density = context.resources.displayMetrics.density
+        // 2026-11-26：分组标签按真实集号显示（纯文字，不改样式）；解析不到集号时由函数回退序号制
+        val numbers = titles.map { t ->
+            Regex("(\\d+)").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
         val displayOrder = EpisodePager.displayGroupOrder(groups.size, descending)
         displayOrder.forEachIndexed { displayIndex, groupIndex ->
             val group = groups[groupIndex]
             val chip = TextView(context).apply {
-                text = EpisodePager.displayLabel(group, descending)
-                textSize = 13f
+                text = EpisodePager.displayLabelForNumbers(group, descending, numbers)
+                textSize = 12f
                 gravity = Gravity.CENTER
                 setPadding(
-                    (12 * density).roundToInt(), (7 * density).roundToInt(),
-                    (12 * density).roundToInt(), (7 * density).roundToInt()
+                    (12 * density).roundToInt(), (5 * density).roundToInt(),
+                    (12 * density).roundToInt(), (5 * density).roundToInt()
                 )
                 isClickable = true
                 setOnClickListener {
@@ -145,6 +176,8 @@ class EpisodePanelBinder(
                 }
             }
             applyVideoChoiceItemStyle(context, chip, groupIndex == selectedGroup)
+            // 2026-11-26：分段 chip 用 pill 圆角（竞品口径；网格格子仍走 UiCorner）
+            (chip.background as? GradientDrawable)?.cornerRadius = 11f * density
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -168,13 +201,18 @@ class EpisodePanelBinder(
         val indices = EpisodePager.displayIndices(group, descending)
         val items = indices.map { titles[it] }
         val cachedFlags = indices.map { it in cachedIndexes }
+        val unsupportedFlags = indices.map { it in unsupportedIndexes }
         val selectionInGroup = indices.indexOf(currentSelection)
         val layoutManager = GridLayoutManager(context, COLUMNS)
         recycler.layoutManager = layoutManager
-        recycler.adapter = EpisodeGridAdapter(context, items, selectionInGroup, cachedFlags) { positionInGroup ->
-            val fullIndex = indices.getOrNull(positionInGroup) ?: return@EpisodeGridAdapter
-            onSelect(fullIndex)
-        }
+        recycler.adapter = EpisodeGridAdapter(
+            context, items, selectionInGroup, cachedFlags,
+            onItemClick = { positionInGroup ->
+                val fullIndex = indices.getOrNull(positionInGroup) ?: return@EpisodeGridAdapter
+                onSelect(fullIndex)
+            },
+            unsupportedFlags = unsupportedFlags,
+        )
         resizeGrid(group.count)
         if (selectionInGroup >= 0) {
             layoutManager.scrollToPositionWithOffset(selectionInGroup, 0)
@@ -211,10 +249,10 @@ class EpisodePanelBinder(
     )
 
     companion object {
-        /** 集数网格列数（5 列，与需求「每组展示具体集数」一致） */
-        const val COLUMNS = 5
+        /** 集数网格列数（2026-11-26 对齐竞品竖屏口径：6 列） */
+        const val COLUMNS = 6
 
-        private const val ITEM_HEIGHT_DP = 40f
+        private const val ITEM_HEIGHT_DP = 36f
         private const val ITEM_GAP_DP = 6f
 
         /**

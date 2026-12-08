@@ -1,6 +1,7 @@
 package io.legado.app.help.ai
 
 import io.legado.app.help.config.AppConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -77,6 +78,9 @@ internal object AiToolExecutor {
                         resolvedTool.execute(arguments)
                     }
                 } catch (throwable: Throwable) {
+                    // 父作用域取消（用户停止生成/页面销毁）不得当作可重试网络错误：
+                    // 否则会在已取消的 scope 里再跑一次工具（可能产生重复副作用）。
+                    if (throwable.isParentCancellation()) throw throwable
                     lastError = throwable
                     if (attempt >= NETWORK_ABORT_RETRY_COUNT ||
                         toolCall.name !in retryableToolNames ||
@@ -88,6 +92,10 @@ internal object AiToolExecutor {
             }
             throw lastError ?: IllegalStateException("Tool failed")
         }.getOrElse { throwable ->
+            // 同理：取消异常必须向上传播。若被吞成 {"ok":false} 字符串，agent 循环会误以为
+            // 「工具失败但可以继续」，在取消后的下一轮继续请求模型/写状态。
+            // 工具级超时（TimeoutCancellationException）仍按可读错误返回，便于模型自行调整。
+            if (throwable.isParentCancellation()) throw throwable
             JSONObject().apply {
                 put("ok", false)
                 put(
@@ -106,6 +114,9 @@ internal object AiToolExecutor {
         return if (name in imageToolNames) IMAGE_TOOL_TIMEOUT_MILLIS else DEFAULT_TOOL_TIMEOUT_MILLIS
     }
 }
+
+internal fun Throwable.isParentCancellation(): Boolean =
+    this is CancellationException && this !is TimeoutCancellationException
 
 internal fun Throwable.isAiRetryableNetworkAbort(): Boolean {
     var current: Throwable? = this

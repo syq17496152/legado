@@ -2,6 +2,7 @@ package io.legado.app.help.readaloud
 
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookCharacter
+import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.ai.AiReadAloudRoleService
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
@@ -97,6 +98,8 @@ object ReadAloudSpeechPlanner {
         }
 
         val characters = appDb.bookCharacterDao.characters(bookUrl)
+        // 全章只取一次 HttpTTS 表：下面按句做路由校验，逐句 appDb.all 会造成整章数百次全表查询
+        val httpTtsList = appDb.httpTTSDao.all
         val byId = characters.associateBy { it.id }
         val byName = charactersByNormalizedName(characters)
         val assignedSegmentsByCue = AiReadAloudRoleService.assignedSegmentsByCue(
@@ -129,7 +132,7 @@ object ReadAloudSpeechPlanner {
                     else -> "角色"
                 }
                 val characterId = character?.id ?: segment.characterId
-                val route = routeForSegment(character, segment)
+                val route = routeForSegment(character, segment, httpTtsList)
                 val plannedCue = ReadAloudCue(
                     index = plannedItems.size,
                     text = text,
@@ -215,10 +218,13 @@ object ReadAloudSpeechPlanner {
 
     private fun routeForSegment(
         character: BookCharacter?,
-        segment: AiReadAloudRoleService.Segment
+        segment: AiReadAloudRoleService.Segment,
+        httpTtsList: List<HttpTTS>
     ): SpeechRoute? {
-        val route = SpeechRouteSanitizer.validOrNull(SpeechRoute.fromJson(character?.speechRouteJson))
-            ?: return null
+        val route = SpeechRouteSanitizer.validOrNull(
+            SpeechRoute.fromJson(character?.speechRouteJson),
+            httpTtsList
+        ) ?: return null
         if (!route.isConfigured) return null
         val emotionName = segment.emotionName.trim()
         val emotionTag = segment.emotionTag.trim()

@@ -78,8 +78,9 @@ fun String.estimateBase64DataUrlBytes(): Long? {
 
 private fun String.decodePercentEscapesPreservingPlus(): String {
     if (!contains('%')) return this
-    val bytes = ByteArray(length)
-    var write = 0
+    // 不能按字符数预分配 ByteArray：非 ASCII 字符 UTF-8 编码最多 3 字节，
+    // 旧实现 `ByteArray(length)` 在「中文数 > 转义三元组数」时写出越界（AIOOBE，布局期崩溃）。
+    val out = java.io.ByteArrayOutputStream(length + 16)
     var index = 0
     while (index < length) {
         val ch = this[index]
@@ -87,20 +88,19 @@ private fun String.decodePercentEscapesPreservingPlus(): String {
             val hi = this[index + 1].digitToIntOrNull(16)
             val lo = this[index + 2].digitToIntOrNull(16)
             if (hi != null && lo != null) {
-                bytes[write++] = ((hi shl 4) or lo).toByte()
+                out.write((hi shl 4) or lo)
                 index += 3
                 continue
             }
         }
         if (ch.code <= 0x7F) {
-            bytes[write++] = ch.code.toByte()
+            out.write(ch.code)
         } else {
-            val encoded = ch.toString().toByteArray(Charsets.UTF_8)
-            encoded.forEach { b -> bytes[write++] = b }
+            out.write(ch.toString().toByteArray(Charsets.UTF_8))
         }
         index++
     }
-    return bytes.copyOf(write).toString(Charsets.UTF_8)
+    return out.toByteArray().toString(Charsets.UTF_8)
 }
 
 private fun String.trimMatchingDataUrlWrapper(): String {

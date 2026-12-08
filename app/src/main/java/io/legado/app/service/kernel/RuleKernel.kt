@@ -8,12 +8,18 @@ import io.legado.app.data.entities.RuleSub
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.help.RuleComplete
 import io.legado.app.help.book.ParagraphRuleProcessor
+import io.legado.app.ui.association.ParagraphRuleConflictStrategy
+import io.legado.app.ui.association.ParagraphRuleImportInspection
+import io.legado.app.ui.association.ParagraphRuleImportResult
+import io.legado.app.ui.association.ParagraphRulePackageImporter
 import io.legado.app.ui.book.read.config.HighlightRule
 import io.legado.app.ui.book.read.config.HighlightRuleGroupStore
 import io.legado.app.ui.book.read.config.HighlightRuleStore
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
+import java.io.File
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 
@@ -96,6 +102,26 @@ object RuleKernel {
         true
     }
 
+    /**
+     * 正文段落规则包导入 — 预检（只读）。
+     *
+     * UI 只取 [ParagraphRuleImportInspection]（含冲突计数）驱动确认弹框；
+     * 解析与冲突统计复用 [ParagraphRulePackageImporter]，避免 UI 直连 DAO。
+     */
+    suspend fun inspectParagraphRulePackage(file: File): ParagraphRuleImportInspection =
+        withContext(IO) { ParagraphRulePackageImporter(appDb).inspect(file) }
+
+    /**
+     * 正文段落规则包导入 — 按 [ParagraphRuleConflictStrategy] 落库。
+     *
+     * 事务边界在 importer 内部（`withTransaction`），本方法只负责切换到 IO。
+     */
+    suspend fun importParagraphRulePackage(
+        inspection: ParagraphRuleImportInspection,
+        strategy: ParagraphRuleConflictStrategy
+    ): ParagraphRuleImportResult =
+        withContext(IO) { ParagraphRulePackageImporter(appDb).import(inspection, strategy) }
+
     /** 书内段落规则绑定（`enabled` 由关联表 [BookParagraphRule] 承载）。 */
     suspend fun bookParagraphRules(bookUrl: String): Map<String, Any?> = withContext(IO) {
         mapOf(
@@ -164,6 +190,44 @@ object RuleKernel {
         val rule = withContext(IO) { appDb.dictRuleDao.getByName(name) }
             ?: throw NoSuchElementException("字典规则不存在：$name")
         return mapOf("dict" to name, "word" to word, "result" to rule.search(word))
+    }
+
+    /** 按名称取字典规则（导入页「是否已存在」判定，UI 不得直连 DAO —— G-77）。 */
+    suspend fun dictRule(name: String): DictRule? =
+        withContext(IO) { appDb.dictRuleDao.getByName(name) }
+
+    /** 批量写入字典规则（导入页「勾选即插入」，与 DAO 的 REPLACE 语义一致）。 */
+    suspend fun insertDictRules(rules: List<DictRule>) {
+        if (rules.isEmpty()) return
+        withContext(IO) { appDb.dictRuleDao.insert(*rules.toTypedArray()) }
+    }
+
+    /** 已启用的字典规则（查词页初始化；UI 不得直连 DAO —— G-77）。 */
+    suspend fun enabledDictRules(): List<DictRule> = withContext(IO) { appDb.dictRuleDao.enabled }
+
+    /** 字典规则实时流（规则管理页刷新；DAO Flow 直出，调用方自行 flowOn/collect）。 */
+    fun dictRulesFlow(): Flow<List<DictRule>> = appDb.dictRuleDao.flowAll()
+
+    /** 批量更新字典规则（启用/停用、排序提交）。 */
+    suspend fun updateDictRules(rules: List<DictRule>) {
+        if (rules.isEmpty()) return
+        withContext(IO) { appDb.dictRuleDao.update(*rules.toTypedArray()) }
+    }
+
+    /** 批量删除字典规则（回收站逻辑仍由调用方先行处理）。 */
+    suspend fun deleteDictRules(rules: List<DictRule>) {
+        if (rules.isEmpty()) return
+        withContext(IO) { appDb.dictRuleDao.delete(*rules.toTypedArray()) }
+    }
+
+    /** 按 id 取 TXT 目录规则（导入页「是否已存在」判定）。 */
+    suspend fun txtTocRule(id: Long): TxtTocRule? =
+        withContext(IO) { appDb.txtTocRuleDao.get(id) }
+
+    /** 批量写入 TXT 目录规则（导入页「勾选即插入」）。 */
+    suspend fun insertTxtTocRules(rules: List<TxtTocRule>) {
+        if (rules.isEmpty()) return
+        withContext(IO) { appDb.txtTocRuleDao.insert(*rules.toTypedArray()) }
     }
 
     // ============================================================ 规则分组 / 导入导出 / 补全

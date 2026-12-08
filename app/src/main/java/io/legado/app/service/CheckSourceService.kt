@@ -20,7 +20,9 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.IntentData
 import io.legado.app.help.config.AppConfig
+import io.legado.app.constant.AppLog
 import io.legado.app.help.source.exploreKinds
+import io.legado.app.help.source.SourceCheckProbe
 import io.legado.app.model.BookCheckResult
 import io.legado.app.model.CheckSource
 import io.legado.app.model.CheckSourceRunConfig
@@ -101,6 +103,12 @@ class CheckSourceService : BaseService() {
 
     /** 生效「正文」开关：任务级覆盖优先，缺省取单例现值。 */
     private val effCheckContent: Boolean get() = runConfig.checkContent ?: CheckSource.checkContent
+    // NF-02：两个增强判定的开关（默认开，可在校验设置关闭）
+    private val effCheckTailProbe: Boolean get() = CheckSource.checkTailProbe
+    private val effCheckFixedList: Boolean get() = CheckSource.checkFixedList
+
+    /** NF-02：目录章节数少于此值不做后段抽样（末 2 章可能与首章重叠） */
+    private val tailProbeMinChapters = 3
 
     private val notificationBuilder by lazy {
         NotificationCompat.Builder(this, AppConst.channelIdReadAloud)
@@ -342,6 +350,27 @@ class CheckSourceService : BaseService() {
                         if (searchBooks.isEmpty()) {
                             BookCheckResult(searchChecked = true, searchSuccess = false)
                         } else {
+                            // NF-02①：固定书单源 —— 换关键词仍返回同一批书 ⇒ 假搜索，判异常并给出原因
+                            if (effCheckFixedList) {
+                                val secondWord = CheckSource.keyword2
+                                if (secondWord.isNotBlank() &&
+                                    secondWord != searchWord &&
+                                    searchBooks.size >= 2
+                                ) {
+                                    val secondBooks = kotlin.runCatching {
+                                        WebBook.searchBookAwait(source, secondWord)
+                                    }.getOrNull()
+                                    if (secondBooks != null && SourceCheckProbe.isFixedBookList(
+                                            searchBooks.map { SourceCheckProbe.BookRef(it.name, it.author) },
+                                            secondBooks.map { SourceCheckProbe.BookRef(it.name, it.author) }
+                                        )
+                                    ) {
+                                        throw NoStackTraceException(
+                                            "固定书单源：不同关键词返回同一批书（${searchBooks.size} 本）"
+                                        )
+                                    }
+                                }
+                            }
                             // 搜索成功,执行 checkBook 收集详情/目录/正文结果
                             val bookResult = checkBook(searchBooks.first().toBook(), source)
                             BookCheckResult(
@@ -501,6 +530,51 @@ class CheckSourceService : BaseService() {
                 needSave = false
             )
             contentSuccess = true
+
+            // NF-02②：后段抽样（默认末 2 章）—— 末段不可读 ⇒ 后段付费/失效；
+            // 登录墙/验证码 ⇒ 人工复核不判失败；网络类失败 ⇒ 记「未抽样」同样不判失败
+            if (effCheckTailProbe && toc.size >= tailProbeMinChapters) {
+                markStage(source, CheckSourceStage.CONTENT)
+                SourceCheckProbe.tailProbeIndexes(toc.size).forEach { idx ->
+                    val tailChapter = toc[idx]
+                    val tailResult = kotlin.runCatching {
+                        WebBook.getContentAwait(
+                            bookSource = source,
+                            book = book,
+                            bookChapter = tailChapter,
+                            nextChapterUrl = toc.getOrNull(idx + 1)?.url ?: tailChapter.url,
+                            needSave = false
+                        )
+                    }
+                    val verdict = SourceCheckProbe.classifyContentProbe(
+                        message = tailResult.exceptionOrNull()?.localizedMessage,
+                        contentLength = tailResult.getOrNull()?.length ?: 0
+                    )
+                    when (verdict) {
+                        SourceCheckProbe.ContentProbeVerdict.MANUAL_REVIEW -> {
+                            AppLog.putWarn(
+                                "书源校验：后段抽样命中登录/验证页，需人工复核（${source.bookSourceName}）"
+                            )
+                            return@forEach
+                        }
+
+                        SourceCheckProbe.ContentProbeVerdict.NOT_SAMPLED -> {
+                            AppLog.putWarn(
+                                "书源校验：后段抽样网络失败，记未抽样（${source.bookSourceName}）"
+                            )
+                            return@forEach
+                        }
+
+                        SourceCheckProbe.ContentProbeVerdict.TAIL_PAYWALL -> {
+                            throw NoStackTraceException(
+                                "后段付费/失效：第 ${tailChapter.index + 1} 章正文为空"
+                            )
+                        }
+
+                        SourceCheckProbe.ContentProbeVerdict.OK -> Unit
+                    }
+                }
+            }
         } catch (e: Exception) {
             // ContentEmptyException/TocEmptyException 不中断,标记对应维度失败
             when (e) {

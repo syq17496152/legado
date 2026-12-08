@@ -18,6 +18,9 @@ public class UmdUtils {
     private static final int EOF = -1;
     private static final int BUFFER_SIZE = 8 * 1024;
 
+    /** T0-14：解压输出上限（防解压炸弹把内存打满）。 */
+    private static final long MAX_OUTPUT_BYTES = 64L * 1024L * 1024L;
+
 
     /**
      * 将字符串编码成Unicode形式的byte[]
@@ -75,19 +78,33 @@ public class UmdUtils {
      * @throws Exception 解码时失败时
      */
     public static byte[] decompress(byte[] compress) throws Exception {
+        // T0-14：原实现在 inflate 返回 0 时既不判 needsInput/needsDictionary 也不 break，
+        // 截断输入会永久自旋占满单核（ANR）；且 inflater.end() 不在 finally（异常即泄漏 native 内存）
+        if (compress == null || compress.length == 0) {
+            throw new IOException("UMD 压缩数据为空");
+        }
         Inflater inflater = new Inflater();
-        inflater.reset();
-        inflater.setInput(compress);
-
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(compress.length);
-        try (baos) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(64, compress.length * 2));
+        try {
+            inflater.setInput(compress);
             byte[] buff = new byte[BUFFER_SIZE];
             while (!inflater.finished()) {
                 int count = inflater.inflate(buff);
-                baos.write(buff, 0, count);
+                if (count > 0) {
+                    baos.write(buff, 0, count);
+                    if (baos.size() > MAX_OUTPUT_BYTES) {
+                        throw new IOException("UMD 解压内容超过上限：" + MAX_OUTPUT_BYTES + " 字节");
+                    }
+                } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                    throw new IOException("UMD 压缩数据不完整");
+                } else {
+                    // 既未 finished 又无法产出：继续循环只会空转（原死循环根因）
+                    throw new IOException("UMD 解压无进展（数据损坏）");
+                }
             }
+        } finally {
+            inflater.end();
         }
-        inflater.end();
         return baos.toByteArray();
     }
 

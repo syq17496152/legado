@@ -88,7 +88,10 @@ object ConvertUtils {
         if (length <= 0) return "0"
         val units = arrayOf("b", "kb", "M", "G", "T")
         //计算单位的，原理是利用lg,公式是 lg(1024^n) = nlg(1024)，最后 nlg(1024)/lg(1024) = n。
+        //防御（2026-12-02）：单位表只到 T（10^12）；损坏/异常的极大长度会让 digitGroups 越界并抛 AIOOBE，
+        //直接把「缓存/存储统计」界面打崩 ⇒ 钳制到最大单位。
         val digitGroups = (log10(length.toDouble()) / log10(1024.0)).toInt()
+            .coerceIn(0, units.lastIndex)
         //计算原理是，size/单位值。单位值指的是:比如说b = 1024,KB = 1024^2
         return DecimalFormat("#,##0.##").format(length / 1024.0.pow(digitGroups.toDouble())) + " " + units[digitGroups]
     }

@@ -38,6 +38,7 @@ import io.legado.app.data.entities.rule.ReviewRule
 import io.legado.app.data.entities.rule.SearchRule
 import io.legado.app.data.entities.rule.TocRule
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.accentColor
@@ -131,9 +132,10 @@ class BookSourceEditActivity :
         }
     }
 
-    private val softKeyboardTool by lazy {
+    private val softKeyboardToolDelegate = lazy {
         KeyboardToolPop(this, lifecycleScope, binding.root, this)
     }
+    private val softKeyboardTool by softKeyboardToolDelegate
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         // 全屏编辑期间页面重建：恢复目标字段 key，保证返回后仍能回填
@@ -180,8 +182,26 @@ class BookSourceEditActivity :
         initView()
         initRuleHelpGuide()
         viewModel.initData(intent) {
+            val loaded = viewModel.bookSource
+            if (viewModel.fromRecycleBinId > 0) {
+                // 回收站来源：条目可能已被其他入口还原/彻底删除，或 payload 损坏 ⇒ 不进入空白编辑态
+                if (loaded == null) {
+                    toastOnUi(getString(R.string.recycle_bin_edit_missing))
+                    finish()
+                    return@initData
+                }
+                toastOnUi(getString(R.string.recycle_bin_edit_from_bin_hint))
+                lifecycleScope.launch {
+                    val exists = withContext(IO) {
+                        SourceRecycleBinHelp.hasBookSource(loaded.bookSourceUrl)
+                    }
+                    if (exists) {
+                        toastOnUi(getString(R.string.recycle_bin_edit_overwrite_hint))
+                    }
+                }
+            }
             // JS 源已在 [redirectJsSourceIfNeeded] 阶段被拦下（先查库再建界面）⇒ 这里只会是声明式源
-            upSourceView(viewModel.bookSource)
+            upSourceView(loaded)
         }
     }
 
@@ -571,7 +591,10 @@ class BookSourceEditActivity :
 
     override fun onDestroy() {
         super.onDestroy()
-        softKeyboardTool.dismiss()
+        // T1-33：摘除全局布局监听（原仅 dismiss，监听仍持有本 Popup/rootView）
+        if (softKeyboardToolDelegate.isInitialized()) {
+            softKeyboardTool.detach()
+        }
     }
 
     private fun setEditEntities(tabPosition: Int?) {
@@ -646,6 +669,7 @@ class BookSourceEditActivity :
         exploreEntities.clear()
         exploreEntities.apply {
             add(EditEntity("exploreUrl", bs.exploreUrl, R.string.r_find_url))
+            add(EditEntity("pageParam", er.pageParam, R.string.rule_page_param))
             add(EditEntity("bookList", er.bookList, R.string.r_book_list))
             add(EditEntity("name", er.name, R.string.r_book_name))
             add(EditEntity("author", er.author, R.string.r_author))
@@ -798,6 +822,7 @@ class BookSourceEditActivity :
             it.value = it.value?.takeIf { s -> s.isNotBlank() }
             when (it.key) {
                 "exploreUrl" -> source.exploreUrl = it.value
+                "pageParam" -> exploreRule.pageParam = it.value
                 "bookList" -> exploreRule.bookList = it.value
                 "name" -> exploreRule.name =
                     viewModel.ruleComplete(it.value, exploreRule.bookList)

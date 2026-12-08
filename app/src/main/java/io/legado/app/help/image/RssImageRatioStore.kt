@@ -19,9 +19,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.util.Collections
 import kotlin.math.roundToInt
-
 /**
  * 「自由」布局的图片尺寸供给层（`文章 → 宽高比 w/h`）。
  *
@@ -98,9 +96,12 @@ object RssImageRatioStore {
      *
      * 用于滚动过程中反复触发预取时**精确去重**：同一张图不会被重复查库/下载。
      * 相比「单调递增的已预取上界」方案，本方案在批次被取消时不会造成永久跳过的区间。
+     *
+     * 线程安全：`prefetch` 在 IO 线程池并发执行多条 [prefetchOne]，原实现用非线程安全的
+     * `HashSet`（`Collections.newSetFromMap(HashMap())`）⇒ 并发 add/remove 会互相覆盖，
+     * 去重失效（重复下载解码）且 `HashMap` 并发扩容可能损坏。改由 [InFlightKeys] 统一承载。
      */
-    private val inFlightKeys: MutableSet<String> =
-        Collections.newSetFromMap(HashMap<String, Boolean>())
+    private val inFlightKeys = InFlightKeys
 
     /** 组装缓存键 */
     private fun keyOf(origin: String, link: String) = "$KEY_PREFIX$origin@$link"

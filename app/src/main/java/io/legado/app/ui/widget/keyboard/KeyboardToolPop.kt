@@ -54,6 +54,9 @@ class KeyboardToolPop(
     private var mIsSoftKeyBoardShowing = false
     var initialPadding = 0
 
+    /** T1-33：attach 的窗口引用（detach 时据此摘除全局布局监听） */
+    private var attachedWindow: Window? = null
+
     init {
         contentView = binding.root
 
@@ -66,11 +69,30 @@ class KeyboardToolPop(
     }
 
     fun attachToWindow(window: Window) {
+        attachedWindow = window
         window.decorView.viewTreeObserver.addOnGlobalLayoutListener(this)
         contentView.measure(
             View.MeasureSpec.UNSPECIFIED,
             View.MeasureSpec.UNSPECIFIED,
         )
+    }
+
+    /**
+     * T1-33：宿主销毁时必须摘除全局布局监听。
+     *
+     * 原实现只在 `onDestroy` 里 `dismiss()`，`decorView.viewTreeObserver` 仍持有本 Popup
+     * （连带 rootView/RecyclerView）⇒ 每次进出编辑页累积泄漏；这里同时复位内边距与弹窗状态。
+     */
+    fun detach() {
+        attachedWindow?.let { window ->
+            val observer = window.decorView.viewTreeObserver
+            if (observer.isAlive) {
+                observer.removeOnGlobalLayoutListener(this)
+            }
+        }
+        attachedWindow = null
+        rootView.setPadding(0, 0, 0, 0)
+        if (isShowing) dismiss()
     }
 
     override fun onGlobalLayout() {

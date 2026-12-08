@@ -2,6 +2,7 @@ package io.legado.app.model.localBook.epubcore.facade
 
 import androidx.documentfile.provider.DocumentFile
 import io.legado.app.constant.AppLog
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookHelp
@@ -16,12 +17,45 @@ import io.legado.app.model.localBook.epubcore.web.EpubWebSelectionAction
 import io.legado.app.model.localBook.epubcore.web.EpubWebSelectionPayload
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.isContentScheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 import java.io.File
 
 object EpubCoreProvider {
 
     private var holder: Holder? = null
+
+    /**
+     * DB 目录快照：分页以「章节对象」而非裸索引定位章节。
+     *
+     * DB 目录可能由旧引擎（epublib）写入，与核心自建章节列表的 index 不一定一致；
+     * 按索引盲取会渲染错章。快照按 [chapterSourceKey] 失效（目录刷新会更新章数与时间戳）。
+     */
+    private var chapterSourceBookKey: String? = null
+    private var chapterSourceChapters: List<BookChapter> = emptyList()
+
+    private fun chapterSourceKey(book: Book): String {
+        return "${book.bookUrl}|${book.totalChapterNum}|${book.latestChapterTime}"
+    }
+
+    @Synchronized
+    private fun cachedChapter(book: Book, index: Int): BookChapter? {
+        if (chapterSourceBookKey != chapterSourceKey(book)) return null
+        return chapterSourceChapters.getOrNull(index)
+    }
+
+    /** 取 DB 中的章节对象（必要时加载并缓存快照）；目录已变更时自动重载。 */
+    private suspend fun chapterAt(book: Book, index: Int): BookChapter? {
+        cachedChapter(book, index)?.let { return it }
+        val key = chapterSourceKey(book)
+        val loaded = withContext(Dispatchers.IO) { appDb.bookChapterDao.getChapterList(book.bookUrl) }
+        synchronized(this) {
+            chapterSourceBookKey = key
+            chapterSourceChapters = loaded
+        }
+        return loaded.getOrNull(index)
+    }
 
     @Synchronized
     fun getChapterList(book: Book): ArrayList<BookChapter> {
@@ -44,7 +78,13 @@ object EpubCoreProvider {
         backgroundSlot: Int? = null
     ): List<EpubCorePage> {
         val facade = synchronized(this) { open(book).facade }
-        return facade.paginate(chapterIndex, config, backgroundSlot)
+        // 优先用 DB 章节对象经 href 对齐；取不到才退回裸索引（核心自建列表）
+        val chapter = chapterAt(book, chapterIndex)
+        return if (chapter != null) {
+            facade.paginate(chapter, config, backgroundSlot)
+        } else {
+            facade.paginate(chapterIndex, config, backgroundSlot)
+        }
     }
 
     suspend fun paginate(
@@ -64,7 +104,9 @@ object EpubCoreProvider {
     ): List<EpubCorePage>? {
         val facade = synchronized(this) { holder?.takeIf { it.bookUrl == book.bookUrl }?.facade }
             ?: return null
-        return facade.peekPages(chapterIndex, config)
+        // 没有目录快照时不做索引猜测：索引映射可能指向另一章，宁可不命中缓存也不能错章。
+        val chapter = cachedChapter(book, chapterIndex) ?: return null
+        return facade.peekPages(chapter, config)
     }
 
     fun peekPages(
@@ -158,6 +200,8 @@ object EpubCoreProvider {
     fun clear() {
         holder?.close()
         holder = null
+        chapterSourceBookKey = null
+        chapterSourceChapters = emptyList()
     }
 
     @Synchronized

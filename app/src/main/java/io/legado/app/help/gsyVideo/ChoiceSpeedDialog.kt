@@ -19,6 +19,7 @@ import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.themeDividerColorOrDefault
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.applySafeInsetPadding
 import kotlin.math.roundToInt
 
 /**
@@ -74,6 +75,8 @@ class ChoiceSpeedDialog(private val mContext: Context) : Dialog(
         scrollView = view.findViewById(R.id.speed_scroll)
         row = view.findViewById(R.id.speed_row)
         setContentView(view)
+        // 底部上浮单排：避开导航栏/手势条（Android 15+ edge-to-edge）
+        view.applySafeInsetPadding(top = false, bottom = true, horizontal = true)
         val radius = UiCorner.panelRadius(mContext).toFloat()
         view.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE

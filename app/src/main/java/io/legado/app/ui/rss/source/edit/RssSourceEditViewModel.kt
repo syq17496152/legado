@@ -4,7 +4,8 @@ import android.app.Application
 import android.content.Intent
 import io.legado.app.R
 import io.legado.app.base.BaseViewModel
-import io.legado.app.data.appDb
+import io.legado.app.constant.AppLog
+import io.legado.app.constant.AppLog.TAG_SOURCE_RECYCLE_BIN
 import io.legado.app.data.entities.RssSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppCacheManager
@@ -13,8 +14,10 @@ import io.legado.app.help.RuleComplete
 import io.legado.app.help.http.CookieStore
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.source.SourceQueryCache
+import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.help.source.removeSortCache
 import io.legado.app.model.SharedJsScope
+import io.legado.app.service.kernel.RssSourceKernel
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getClipText
@@ -28,12 +31,23 @@ class RssSourceEditViewModel(application: Application) : BaseViewModel(applicati
     var autoComplete = false
     var rssSource: RssSource? = null
 
+    /** >0 表示当前编辑对象来自回收站；保存成功后据此删除回收项（保存即还原）。 */
+    var fromRecycleBinId: Long = 0L
+        private set
+
     fun initData(intent: Intent, onFinally: () -> Unit) {
         execute {
-            val key = intent.getStringExtra("sourceUrl")
-            if (key != null) {
-                appDb.rssSourceDao.getByKey(key)?.let {
-                    rssSource = it
+            val recycleBinId = intent.getLongExtra("recycleBinId", 0L)
+            if (recycleBinId > 0) {
+                // 回收站来源：直接反序列化 payload，不写库、不查主表
+                fromRecycleBinId = recycleBinId
+                rssSource = SourceRecycleBinHelp.rssSourceFromBin(recycleBinId)
+            } else {
+                val key = intent.getStringExtra("sourceUrl")
+                if (key != null) {
+                    RssSourceKernel.source(key)?.let {
+                        rssSource = it
+                    }
                 }
             }
         }.onFinally {
@@ -57,19 +71,27 @@ class RssSourceEditViewModel(application: Application) : BaseViewModel(applicati
                 }
             }
             rssSource?.let {
-                appDb.rssSourceDao.delete(it)
-                //更新收藏的源地址
+                // 源 URL 变更 ⇒ 源变量内存缓存需整体失效（库内迁移由 Kernel 的 replaceSource 承担）
                 if (it.sourceUrl != source.sourceUrl) {
-                    appDb.rssStarDao.updateOrigin(source.sourceUrl, it.sourceUrl)
-                    appDb.rssArticleDao.updateOrigin(source.sourceUrl, it.sourceUrl)
-                    appDb.cacheDao.deleteSourceVariables(it.sourceUrl)
                     AppCacheManager.clearSourceVariables()
                 }
             }
-            appDb.rssSourceDao.insert(source)
+            RssSourceKernel.replaceSource(rssSource, source)
             // R18（B4）：写源入口 ①新增/编辑订阅源 —— 使查询缓存整体失效（epoch++）
             SourceQueryCache.invalidate()
             rssSource = source
+            // 回收站来源：保存即还原 —— 主表写入成功后删除对应回收项（失败不阻断保存）
+            if (fromRecycleBinId > 0) {
+                kotlin.runCatching { SourceRecycleBinHelp.removeById(fromRecycleBinId) }
+                    .onSuccess { if (it > 0) fromRecycleBinId = 0L }
+                    .onFailure {
+                        AppLog.putDebugWithTag(
+                            TAG_SOURCE_RECYCLE_BIN,
+                            "编辑保存后清理回收项失败: id=${fromRecycleBinId}",
+                            it
+                        )
+                    }
+            }
             concurrentRecordMap.remove(source.sourceUrl) //删除并发限制缓存
             source
         }.onSuccess {

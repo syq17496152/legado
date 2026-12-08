@@ -17,17 +17,26 @@ object SpeechRouteSanitizer {
             get() = characterCount > 0 || bookCount > 0 || speakerGroupItemCount > 0 || globalCleared
     }
 
+    /**
+     * 校验路由可用性；无效返回 null（调用方据此清理/提示）。
+     *
+     * [httpTtsList] 传 null（默认）时**按需**读取：只有「已配置且走 HTTP 引擎」才需要对照 HttpTTS 表，
+     * 系统/脚本引擎与未配置路由完全不需要查库。旧实现把 `appDb.httpTTSDao.all` 当默认参数，
+     * 每个调用点（朗读规划按句调用）即便无需校验也会全表查询一次。
+     */
     fun validOrNull(
         route: SpeechRoute?,
-        httpTtsList: List<HttpTTS> = appDb.httpTTSDao.all
+        httpTtsList: List<HttpTTS>? = null
     ): SpeechRoute? {
         if (route == null || !route.isConfigured) return route
-        return if (isValid(route, httpTtsList)) route else null
+        if (route.engineType != SpeechRoute.ENGINE_HTTP) return route
+        val engines = httpTtsList ?: appDb.httpTTSDao.all
+        return if (isValid(route, engines)) route else null
     }
 
     fun validOrDefault(
         route: SpeechRoute?,
-        httpTtsList: List<HttpTTS> = appDb.httpTTSDao.all
+        httpTtsList: List<HttpTTS>? = null
     ): SpeechRoute {
         return validOrNull(route, httpTtsList) ?: SpeechRoute()
     }

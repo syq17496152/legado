@@ -122,18 +122,66 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
         }
         when (val configTag = intent.getStringExtra("configTag")) {
             ConfigTag.OTHER_CONFIG -> replaceFragment(configTag, OtherConfigFragment::class.java)
-            ConfigTag.THEME_CONFIG -> replaceFragment(configTag, ThemeConfigFragment::class.java)
+            // decoration-center-20261204：旧「主题设置」降级为装扮中心 Hub 深链
+            ConfigTag.THEME_CONFIG -> openDecorationCenter(configTag)
             ConfigTag.BACKUP_CONFIG -> replaceFragment(configTag, BackupConfigFragment::class.java)
             ConfigTag.AI_CONFIG -> replaceFragment(configTag, AiConfigFragment::class.java)
-            ConfigTag.COVER_CONFIG -> replaceFragment(configTag, CoverConfigFragment::class.java)
-            ConfigTag.WELCOME_CONFIG -> replaceFragment(configTag, WelcomeConfigFragment::class.java)
+            // 旧「封面配置」降级为外观细节的封面锚点
+            ConfigTag.COVER_CONFIG -> openDecorationAppearance(
+                ConfigTag.DECORATION_APPEARANCE,
+                DecorationAnchor.APPEARANCE_COVER
+            )
+            // 旧「欢迎页配置」降级为外观细节的欢迎页锚点
+            ConfigTag.WELCOME_CONFIG -> openDecorationAppearance(
+                ConfigTag.DECORATION_APPEARANCE,
+                DecorationAnchor.APPEARANCE_WELCOME
+            )
             ConfigTag.PRECISE_MANAGE -> replaceFragment(configTag, PreciseManageFragment::class.java)
             ConfigTag.DISCOVERY_SUBSCRIPTION_CONFIG ->
                 replaceFragment(configTag, DiscoverySubscriptionConfigFragment::class.java)
             // video-player-dual-layout：视频播放器全局设置页（路线 B 普通 Fragment）
             ConfigTag.VIDEO_PLAYER -> replaceFragment(configTag, VideoPlayerConfigFragment::class.java)
+            // decoration-center-20261204：装扮中心总览（我的页唯一外观入口）
+            ConfigTag.DECORATION_CENTER -> openDecorationCenter(configTag)
+            // decoration-center-20261204：外观细节子页
+            ConfigTag.DECORATION_APPEARANCE -> openDecorationAppearance(configTag)
+            // ui-ux-consolidation AD-23 合并页降级为 Hub 分区宫格深链（类保留）
+            ConfigTag.INTERFACE_COMPONENT -> openDecorationCenter(
+                ConfigTag.DECORATION_CENTER,
+                DecorationAnchor.GRID
+            )
             else -> finish()
         }
+    }
+
+    /** 打开装扮中心 Hub；[tag] 保留调用方原始 Tag（仅用于 Fragment tag 唯一性）。 */
+    private fun openDecorationCenter(
+        tag: String,
+        anchor: String = intent.getStringExtra(EXTRA_DECORATION_ANCHOR).orEmpty()
+    ) {
+        if (anchor.isNotBlank()) {
+            intent.putExtra(EXTRA_DECORATION_ANCHOR, anchor)
+        }
+        replaceFragment(tag, DecorationCenterFragment::class.java, "$tag:$anchor")
+    }
+
+    /**
+     * 打开外观细节页。
+     *
+     * `ComposeSettingFragment` 只从 `activity.intent` 的 `targetKey` 读取定位项，
+     * 因此把锚点归一为真实 item key 后再交给宿主（见 [DecorationAnchor.appearanceTargetKey]）。
+     */
+    private fun openDecorationAppearance(
+        tag: String,
+        anchor: String = intent.getStringExtra(EXTRA_DECORATION_ANCHOR).orEmpty()
+    ) {
+        if (anchor.isNotBlank()) {
+            intent.putExtra(EXTRA_DECORATION_ANCHOR, anchor)
+            if (intent.getStringExtra(EXTRA_DECORATION_TARGET_KEY).isNullOrBlank()) {
+                intent.putExtra(EXTRA_DECORATION_TARGET_KEY, anchor)
+            }
+        }
+        replaceFragment(tag, DecorationAppearanceFragment::class.java, "$tag:$anchor")
     }
 
     override fun setTitle(resId: Int) {
@@ -146,20 +194,44 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
         titleText = title?.toString().orEmpty()
     }
 
-    fun <T : Fragment> replaceFragment(configTag: String, fragmentClass: Class<T>) {
+    /**
+     * 替换内容 Fragment。
+     *
+     * @param configTag 规范化 Tag（写入 intent，保证重建后仍能路由）
+     * @param fragmentTag FragmentManager 标签；装扮中心需带锚点避免同 Tag 复用旧实例
+     */
+    fun <T : Fragment> replaceFragment(
+        configTag: String,
+        fragmentClass: Class<T>,
+        fragmentTag: String = configTag
+    ) {
         intent.putExtra("configTag", configTag)
         // 切换目标页时清空上一页上报的菜单，由新页 onViewCreated 上报自己的菜单
         menuActions = emptyList()
-        val configFragment = supportFragmentManager.findFragmentByTag(configTag)
+        val configFragment = supportFragmentManager.findFragmentByTag(fragmentTag)
             ?: fragmentClass.newInstance()
         supportFragmentManager.beginTransaction()
-            .replace(R.id.configFrameLayout, configFragment, configTag)
+            .replace(R.id.configFrameLayout, configFragment, fragmentTag)
             .commit()
     }
 
     override fun observeLiveBus() {
         super.observeLiveBus()
         // RECREATE 订阅上移 BaseActivity（主题架构 v2），此处不再重复订阅
+    }
+
+    companion object {
+        // AD-23：界面组件管理初始 Tab（由 ThemeConfig/CoverConfig/资源中心等入口指定）
+        const val EXTRA_INTERFACE_COMPONENT_TAB = "interfaceComponentTab"
+        const val TAB_THEME = "theme"
+        const val TAB_TOPBAR = "topbar"
+        const val TAB_NAVBAR = "navbar"
+        const val TAB_COVER = "cover"
+        const val TAB_BUBBLE = "bubble"
+
+        // decoration-center-20261204：Hub / 外观细节锚点与外观定位键
+        const val EXTRA_DECORATION_ANCHOR = "decorationAnchor"
+        const val EXTRA_DECORATION_TARGET_KEY = "targetKey"
     }
 
 }

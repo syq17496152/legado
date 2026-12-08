@@ -123,8 +123,8 @@ class ChangeRssArticleSourceDialog : ComposeDialogFragment() {
 
     private fun onSourceClick(item: SourceItem) {
         val activity = activity as? AppCompatActivity ?: return
-        // 更新 Holder，让新的详情页可继续换源
-        RssSearchSourceHolder.articles = hashMapOf(item.origin to item.rssArticle)
+        // AD-10 / 5.4：不再把 Holder.articles 缩成单条——保持多源映射完整，
+        // 阅读页/播放页内仍可继续换源；这里只切换当前文章。
         // 调用 ReadRss.readRss 重新加载（使用 Activity 重载方法）
         // 传入搜索结果列表 rssArticles，支持播放页上/下一个切换文章（废除 AD-07 简化原则）
         ReadRss.readRss(

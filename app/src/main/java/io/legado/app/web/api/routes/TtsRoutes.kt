@@ -5,10 +5,9 @@ import io.legado.app.api.ReturnData
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.service.kernel.AudioKernel
 import io.legado.app.service.kernel.TtsKernel
-import io.legado.app.utils.GSON
-import io.legado.app.utils.fromJsonObject
 import io.legado.app.web.TokenManager.Level
 import io.legado.app.web.api.ApiRoute
+import io.legado.app.web.api.parseRequestBody
 
 /**
  * D 组 · TTS 与朗读路由声明（web-mcp-productization 三期 · spec 4.3，共 6 端点）。
@@ -38,7 +37,7 @@ object TtsRoutes {
 
         // ---- D3 朗读参数保存（admin）；保存后由 kernel 广播（REQ-3-303）----
         ApiRoute(Method.POST, "/saveTtsConfig", Level.ADMIN, mcpToolName = "tts_config_save") { ctx ->
-            val body = GSON.fromJsonObject<Map<String, Any?>>(ctx.requirePostData()).getOrThrow()
+            val body = parseRequestBody<Map<String, Any?>>(ctx.requirePostData())
             ReturnData().setData(
                 TtsKernel.configSave(
                     engine = str(body, "engine"),
@@ -57,7 +56,7 @@ object TtsRoutes {
 
         // ---- D4 试听（manage）；音频流能力缺失 ⇒ kernel 如实降级回告 ----
         ApiRoute(Method.POST, "/testTts", Level.MANAGE, mcpToolName = "tts_test") { ctx ->
-            val body = GSON.fromJsonObject<Map<String, Any?>>(ctx.requirePostData()).getOrThrow()
+            val body = parseRequestBody<Map<String, Any?>>(ctx.requirePostData())
             ReturnData().setData(
                 TtsKernel.testTts(
                     ttsUrl = str(body, "ttsUrl"),
@@ -75,13 +74,13 @@ object TtsRoutes {
 
         // ---- D7 HTTP TTS 保存（manage；`id` 相同即覆盖，DAO 为 REPLACE 语义）----
         ApiRoute(Method.POST, "/saveHttpTts", Level.MANAGE) { ctx ->
-            val spec = GSON.fromJsonObject<HttpTTS>(ctx.requirePostData()).getOrThrow()
+            val spec = parseRequestBody<HttpTTS>(ctx.requirePostData())
             ReturnData().setData(TtsKernel.httpTtsSave(spec))
         },
 
         // ---- D8 HTTP TTS 删除（manage）----
         ApiRoute(Method.POST, "/deleteHttpTts", Level.MANAGE) { ctx ->
-            val body = GSON.fromJsonObject<Map<String, Any?>>(ctx.requirePostData()).getOrThrow()
+            val body = parseRequestBody<Map<String, Any?>>(ctx.requirePostData())
             val id = (body["id"] as? Number)?.toLong()
                 ?: throw IllegalArgumentException("参数id不能为空")
             ReturnData().setData(TtsKernel.httpTtsDelete(id))
@@ -89,7 +88,7 @@ object TtsRoutes {
 
         // ---- D5 听书控制（manage，端侧指令：下发后回读播放态）----
         ApiRoute(Method.POST, "/audioControl", Level.MANAGE, mcpToolName = "audio_control") { ctx ->
-            val body = GSON.fromJsonObject<Map<String, Any?>>(ctx.requirePostData()).getOrThrow()
+            val body = parseRequestBody<Map<String, Any?>>(ctx.requirePostData())
             ReturnData().setData(
                 AudioKernel.audioControl(
                     action = str(body, "action")

@@ -5,6 +5,7 @@ import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern.archiveFileRegex
 import io.legado.app.constant.AppPattern.bookFileRegex
+import io.legado.app.help.importer.ImportConverter
 import io.legado.app.constant.PreferKey
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.utils.AlphanumComparator
@@ -122,7 +123,7 @@ class ImportBookViewModel(application: Application) : BaseViewModel(application)
                 when {
                     item.name.startsWith(".") -> false
                     item.isDir -> true
-                    else -> item.name.matches(bookFileRegex) || item.name.matches(archiveFileRegex)
+                    else -> isImportableName(item.name)
                 }
             }
             dataCallback?.setItems(docList!!)
@@ -130,6 +131,17 @@ class ImportBookViewModel(application: Application) : BaseViewModel(application)
             context.toastOnUi("获取文件列表出错\n${it.localizedMessage}")
         }
     }
+
+    /**
+     * R-MOZ-03：可转换格式（html/htm/md）也必须出现在导入列表里。
+     *
+     * 否则 `ImportConverter` 永远选不到这些文件 —— 网关接了但用户点不到，等于没做。
+     * 这里**不改** `AppPattern.bookFileRegex`（全局正则会影响系统文件关联与压缩包筛选）。
+     */
+    private fun isImportableName(name: String): Boolean =
+        name.matches(bookFileRegex) ||
+            name.matches(archiveFileRegex) ||
+            ImportConverter.needsConvert(name)
 
     suspend fun scanDoc(fileDoc: FileDoc) {
         dataCallback?.clear()
@@ -147,9 +159,7 @@ class ImportBookViewModel(application: Application) : BaseViewModel(application)
                     if (it.isDir) {
                         n++
                         channel.trySend(it)
-                    } else if (it.name.matches(bookFileRegex)
-                        || it.name.matches(archiveFileRegex)
-                    ) {
+                    } else if (isImportableName(it.name)) {
                         list.add(it)
                     }
                 }

@@ -12,6 +12,7 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.search.SearchResultFilter
 import io.legado.app.model.webBook.SearchModel
 import io.legado.app.ui.video.VideoBookPreloader
 import io.legado.app.utils.ConflateLiveData
@@ -32,6 +33,21 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
     var isSearchLiveData = MutableLiveData<Boolean>()
     var searchKey: String = ""
     var hasMore = true
+
+    /** CT-04：最近一次原始结果（未筛选），切换筛选条件时用于重放 */
+    private var lastRawBooks: List<SearchBook> = emptyList()
+
+    /** CT-04：结果后二次筛选状态（持久化；关闭时零变化） */
+    var filterState: SearchResultFilter.State =
+        SearchResultFilter.State.fromJson(AppConfig.searchSecondaryFilterJson)
+        private set
+
+    /** CT-04：更新筛选条件并立即重放当前结果 */
+    fun setSecondaryFilter(state: SearchResultFilter.State) {
+        filterState = state
+        AppConfig.searchSecondaryFilterJson = state.toJson()
+        searchBookLiveData.postValue(SearchResultFilter.apply(lastRawBooks, state))
+    }
     private var searchID = 0L
     private val searchModel = SearchModel(viewModelScope, object : SearchModel.CallBack {
 
@@ -44,8 +60,10 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
         }
 
         override fun onSearchSuccess(searchBooks: List<SearchBook>) {
+            lastRawBooks = searchBooks
             VideoBookPreloader.preloadSearchBooks(viewModelScope, searchBooks)
-            searchBookLiveData.postValue(searchBooks)
+            // CT-04：结果后二次筛选（关闭时 apply 原样返回）
+            searchBookLiveData.postValue(SearchResultFilter.apply(searchBooks, filterState))
         }
 
         override fun onSearchFinish(isEmpty: Boolean, hasMore: Boolean) {

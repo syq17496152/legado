@@ -7,7 +7,6 @@ import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.ReplaceAnalyzer
@@ -15,6 +14,8 @@ import io.legado.app.help.http.decompressed
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.text
+import io.legado.app.service.kernel.ReplaceRuleKernel
+import io.legado.app.help.source.SourceTrustStore
 import io.legado.app.model.RuleUpdate
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.isJsonArray
@@ -77,7 +78,7 @@ class ImportReplaceRuleViewModel(app: Application) : BaseViewModel(app) {
                     selectRules.add(rule)
                 }
             }
-            appDb.replaceRuleDao.insert(*selectRules.toTypedArray())
+            ReplaceRuleKernel.insertRules(selectRules)
         }.onFinally {
             finally.invoke()
         }
@@ -119,6 +120,10 @@ class ImportReplaceRuleViewModel(app: Application) : BaseViewModel(app) {
         RuleUpdate.cacheReplaceRuleMap[url]?.also {
             allRules.addAll(it)
             RuleUpdate.cacheReplaceRuleMap.remove(url)
+            // T0-08：用户已确认该订阅内容 ⇒ 记录内容指纹，后续内容不变时静默更新
+            RuleUpdate.cacheDigestMap.remove(url)?.let { digest ->
+                SourceTrustStore.trust(url, digest)
+            }
             return
         }
         okHttpClient.newCallResponseBody {
@@ -136,7 +141,7 @@ class ImportReplaceRuleViewModel(app: Application) : BaseViewModel(app) {
     private fun comparisonSource() {
         execute {
             allRules.forEach {
-                val rule = appDb.replaceRuleDao.findById(it.id)
+                val rule = ReplaceRuleKernel.findRule(it.id)
                 checkRules.add(rule)
                 selectStatus.add(rule == null)
             }

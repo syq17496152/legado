@@ -38,9 +38,21 @@ object DiagKernel {
     private const val CRASH_DIR_NAME = "crash"
     private const val HEAP_DUMP_DIR_NAME = "heapDump"
 
-    /** URL 敏感 query 参数键（打码用；不区分大小写）。 */
+    /**
+     * URL 敏感 query 参数键（打码用；不区分大小写）。
+     *
+     * ⚠️ 必须与 `web/utils/AuditSanitizer.SECRET_KEYS` **人工保持超集**（G-22 禁止 Kernel 依赖 web 层，
+     * 故不能直接 import）。此前本表缺 `access_token` / `refresh_token` / `app_key` / `pwd` / `session*`
+     * 等常见 OAuth/会话参数 ⇒ 诊断与 `urlRecordQuery` 会把凭证原样返回给调用方。
+     */
     private val SENSITIVE_KEYS = listOf(
-        "token", "key", "apikey", "api_key", "password", "passwd", "secret", "auth", "sign", "signature", "cookie"
+        "token", "accesstoken", "access_token", "refreshtoken", "refresh_token",
+        "key", "apikey", "api_key", "appkey", "app_key",
+        "secret", "client_secret", "clientsecret",
+        "password", "passwd", "pwd",
+        "auth", "authorization", "credential", "credentials",
+        "cookie", "session", "sessionid", "session_id",
+        "sign", "signature", "sig"
     )
     private val SENSITIVE_QUERY = Regex(
         "(?i)([?&](?:${SENSITIVE_KEYS.joinToString("|")})=)([^&#\\s]*)"

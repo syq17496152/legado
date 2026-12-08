@@ -720,7 +720,11 @@ public class QueryTTF {
                                 glyphId = (unicode + idDelta) & 0xFFFF;
                             } else {
                                 int gIndex = (idRangeOffset / 2) + unicode - unicodeInclusive + segmentIndex - segCount;
-                                if (gIndex < glyphIdArrayLength) glyphId = f.glyphIdArray[gIndex] + idDelta;
+                                // 防御（2026-12-02）：畸形字体的 idRangeOffset 可能指到 glyphIdArray 之前（gIndex 为负）。
+                                // 原实现只判上界 ⇒ 负下标越界异常会让该源的整个正文解析失败；越界一律按「无映射」处理。
+                                if (gIndex >= 0 && gIndex < glyphIdArrayLength) {
+                                    glyphId = f.glyphIdArray[gIndex] + idDelta;
+                                }
                             }
                             if (glyphId == 0) continue; // 排除轮廓索引为0的Unicode
                             unicodeToGlyphId.put(unicode, glyphId);
@@ -812,7 +816,8 @@ public class QueryTTF {
                     var glyphSimpleFlag = reader.ReadUInt8();
                     glyph.glyphSimple.flags[n] = glyphSimpleFlag;
                     if ((glyphSimpleFlag & 0x08) == 0x08) {
-                        for (int m = reader.ReadUInt8(); m > 0; --m) {
+                        // 防御（2026-12-02）：重复次数声明超过剩余点数时不得越界写（畸形字体原会 AIOOBE）
+                        for (int m = reader.ReadUInt8(); m > 0 && n + 1 < flagLength; --m) {
                             glyph.glyphSimple.flags[++n] = glyphSimpleFlag;
                         }
                     }

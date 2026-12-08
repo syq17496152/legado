@@ -304,7 +304,7 @@ class ReadSelectionImageDialog() : ComposeDialogFragment() {
         val chapter = ReadBook.curTextChapter?.chapter ?: return false
         val rawContent = BookHelp.getContent(book, chapter).orEmpty()
         if (rawContent.isBlank()) return false
-        val contentProcessor = ContentProcessor.get(book.name, book.origin)
+        val contentProcessor = ContentProcessor.get(book)
         val lines = contentProcessor.getContent(book, chapter, rawContent, includeTitle = false)
             .textList
             .toMutableList()

@@ -95,12 +95,55 @@ class OfflineMappingKeyProvider(
 }
 
 /**
- * 全局密钥入口：默认离线映射；研究轨/测试可在启动早期替换为其它实现。
+ * 全局密钥入口：默认离线映射；研究轨/测试可在启动早期替换 [baseProvider]。
+ *
+ * SD-03 新增**瞬时 key**（源下发）：优先于离线映射命中，进程内有效、不落盘；
+ * 换集/退出时由 `VideoPlay.clearCenc()` → [clearTransient] 清零。
  */
 object CencKeyStore {
 
+    /**
+     * 离线映射默认实现的**惰性**构造：`OfflineMappingKeyProvider()` 需要 `appCtx.filesDir`，
+     * 在 object 初始化阶段构造会在无 Application 的环境（如 Robolectric `Application::class`、
+     * 单元测试直接访问本对象）抛 IllegalStateException。改为按需创建，行为不变。
+     */
+    private val defaultBaseProvider: CencKeyProvider by lazy { OfflineMappingKeyProvider() }
+
     @Volatile
-    var provider: CencKeyProvider = OfflineMappingKeyProvider()
+    private var injectedBaseProvider: CencKeyProvider? = null
+
+    /** 可替换的兜底 key 来源（默认离线映射；研究轨/测试可注入）。 */
+    var baseProvider: CencKeyProvider
+        get() = injectedBaseProvider ?: defaultBaseProvider
+        set(value) {
+            injectedBaseProvider = value
+        }
+
+    private val transientKeys = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    /** 播放层统一入口：瞬时 key 优先，其次离线映射/研究轨实现。 */
+    val provider: CencKeyProvider = object : CencKeyProvider {
+        override fun key(kid: String): ByteArray? = resolve(kid)
+    }
+
+    fun resolve(kid: String): ByteArray? {
+        val normalized = kid.trim().lowercase()
+        return transientKeys[normalized] ?: baseProvider.key(kid)
+    }
+
+    /** 注册源下发的瞬时 key（复制入表；空/非法 key 忽略）。 */
+    fun registerTransient(kid: String, key: ByteArray) {
+        if (kid.isBlank() || key.size != 16) return
+        val normalized = kid.trim().lowercase()
+        transientKeys[normalized]?.fill(0)
+        transientKeys[normalized] = key.copyOf()
+    }
+
+    /** 清零并移除全部瞬时 key（换集/退出/清空声明时调用）。 */
+    fun clearTransient() {
+        transientKeys.values.forEach { it.fill(0) }
+        transientKeys.clear()
+    }
 }
 
 /** 32 位 hex -> 16 字节；非法返回 null（不去猜、不补齐） */

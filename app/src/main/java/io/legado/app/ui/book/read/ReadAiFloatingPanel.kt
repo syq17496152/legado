@@ -540,7 +540,7 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
         content: String,
         sessionId: String = currentSessionId
     ) {
-        updateSession(context, sessionId) { session ->
+        updateSession(context, sessionId, updateCurrent = false) { session ->
             session.copy(
                 updatedAt = System.currentTimeMillis(),
                 messages = session.messages.map {
@@ -589,23 +589,36 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
     }
 
     private fun updateCurrentSession(context: ReadContext, mapper: (ReadAiSession) -> ReadAiSession) {
-        updateSession(context, currentSessionId, mapper)
+        updateSession(context, currentSessionId, mapper = mapper)
     }
 
+    /**
+     * 更新指定会话。
+     *
+     * @param updateCurrent 是否把 currentSessionId 切到该会话。后台回写（结果替换/流程消息收尾）
+     *        必须传 false：否则用户在请求进行中切到别的会话后，迟到的回写会把「当前会话」拉回去。
+     */
     private fun updateSession(
         context: ReadContext,
         sessionId: String,
+        updateCurrent: Boolean = true,
         mapper: (ReadAiSession) -> ReadAiSession
     ) {
         val history = currentBookHistory(context)
+        // 不回落其它会话：新会话在持久化层可能暂时为空，回落会把新问题写进旧会话
         val session = history.sessions.firstOrNull { it.id == sessionId }
-            ?: ensureSession(context, createNew = false)
+            ?: ReadAiSession(
+                id = sessionId,
+                title = resources.getString(R.string.ai_new_chat),
+                chapterTitle = readContext?.chapterTitle.orEmpty(),
+                chapterIndex = readContext?.chapterIndex ?: -1
+            )
         val mapped = mapper(session)
         saveBookHistory(
             context,
             history.copy(
                 updatedAt = System.currentTimeMillis(),
-                currentSessionId = mapped.id,
+                currentSessionId = if (updateCurrent) mapped.id else history.currentSessionId,
                 sessions = listOf(mapped) + history.sessions.filterNot { it.id == mapped.id }
             )
         )
@@ -1219,7 +1232,7 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
 
     private fun finishActiveProcessMessages(sessionId: String, success: Boolean) {
         val context = readContext ?: return
-        updateSession(context, sessionId) { session ->
+        updateSession(context, sessionId, updateCurrent = false) { session ->
             session.copy(
                 updatedAt = System.currentTimeMillis(),
                 messages = session.messages.map { message ->

@@ -115,6 +115,8 @@ class CacheManageActivity :
                     onUploadAll = ::uploadAll,
                     onDeleteAll = ::deleteAll,
                     onCleanOrphan = ::cleanOrphanCache,
+                    onRecomputeWords = ::recomputeWordCounts,
+                    onDeleteSelected = ::deleteSelected,
                     onItemAction = ::dispatchItemAction
                 )
             }
@@ -495,6 +497,70 @@ class CacheManageActivity :
         }.onError {
             toastOnUi("扫描失败：${it.localizedMessage}")
         }
+    }
+
+    /**
+     * W2-3.6：按书多选清理。
+     *
+     * 复用既有批量删除链（目标选择 → 二次确认 → `deleteBookCaches`），只把「全部」换成「选中」；
+     * 锁定中的任务（音频/视频/WebDav 运行中）不参与，避免删掉正在写的文件。
+     */
+    private fun deleteSelected(items: List<CacheBookItem>) {
+        val available = items.filter {
+            !it.hasLockedCacheTask() && (it.localCachedCount > 0 || it.hasRemoteCache())
+        }
+        if (available.isEmpty()) {
+            toastOnUi(R.string.cache_manage_batch_empty)
+            return
+        }
+        val localAvailable = available.any { it.localCachedCount > 0 }
+        val remoteAvailable = available.any { it.hasRemoteCache() }
+        selectDeleteTarget(localAvailable = localAvailable, remoteAvailable = remoteAvailable) { target ->
+            val targets = available.filter { item -> target.canDelete(item) }
+            if (targets.isEmpty()) {
+                toastOnUi(R.string.cache_manage_batch_empty)
+                return@selectDeleteTarget
+            }
+            confirmDeleteTarget(target, targets.size) {
+                viewModel.deleteBookCaches(targets, target) { result ->
+                    toastDeleteResult(result)
+                }
+            }
+        }
+    }
+
+    /**
+     * W2-3.6：离线字数重算 —— 只读本地目录与缓存正文，**不触网**。
+     *
+     * 结果写回书架 `wordCount`（有变化才写）；完成后重新加载列表并提示更新本数。
+     */
+    private fun recomputeWordCounts() {
+        val books = displayItems.map { it.book }
+        if (books.isEmpty()) {
+            toastOnUi(R.string.cache_manage_batch_empty)
+            return
+        }
+        showComposeConfirmDialog(
+            title = getString(R.string.cache_manage_recompute_words),
+            message = getString(R.string.cache_manage_recompute_words_message),
+            positiveText = getString(R.string.cache_manage_recompute_words_confirm),
+            onPositive = {
+                Coroutine.async {
+                    viewModel.recomputeWordCounts(books)
+                }.onSuccess { count ->
+                    toastOnUi(
+                        if (count > 0) {
+                            getString(R.string.cache_manage_recompute_words_done, count)
+                        } else {
+                            getString(R.string.cache_manage_recompute_words_none)
+                        }
+                    )
+                    viewModel.load(modeState)
+                }.onError {
+                    toastOnUi(getString(R.string.cache_manage_recompute_words_failed, it.localizedMessage))
+                }
+            }
+        )
     }
 
     private fun deleteAll() {

@@ -51,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import io.legado.app.ui.theme.ThemeSync
 import io.legado.app.ui.theme.subtitleLarge
 import io.legado.app.ui.theme.subtitleLargeX
+import io.legado.app.ui.widget.components.AppShapes
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.components.contrastOn
 
@@ -234,7 +235,8 @@ private fun AppManagementSearchField(
         modifier = modifier.fillMaxWidth(),
         color = Color(palette.settings.row),
         contentColor = palette.settings.primaryText,
-        cornerRadius = palette.miuix.actionRadius ?: 12.dp,
+        // U12：搜索框圆角统一走 AppShapes.Search 同源（18dp × 圆角倍率），不再用 actionRadius(9dp)
+        cornerRadius = AppShapes.SearchRadius,
         insidePadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Row(

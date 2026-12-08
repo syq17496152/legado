@@ -54,6 +54,7 @@ import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
 import io.legado.app.help.source.SourceRecycleBinHelp
+import io.legado.app.service.kernel.TtsKernel
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.model.ReadAloud
@@ -201,26 +202,44 @@ class SpeakEngineDialog() : ComposeDialogFragment(), SpeakEngineDialogActions {
             message = getString(R.string.sure_del) + "\n" + httpTTS.name,
             positiveText = getString(R.string.yes),
             negativeText = getString(R.string.no),
-            onPositive = {
-                val appContext = requireContext().applicationContext
-                lifecycleScope.launch(IO) {
-                    // NEW-64 回收站：删除前回收（开关关闭时 recycle 内部直接 return，不影响原行为；runCatching 防回收异常阻断删除）
-                    kotlin.runCatching { SourceRecycleBinHelp.recycleHttpTtsRules(listOf(httpTTS)) }
-                    appDb.httpTTSDao.delete(httpTTS)
-                    val result = SpeechRouteSanitizer.cleanDeletedHttpTts(httpTTS)
-                    if (result.changed) {
-                        val message = buildList {
-                            if (result.characterCount > 0) add("${result.characterCount} 个角色")
-                            if (result.bookCount > 0) add("${result.bookCount} 本书")
-                            if (result.speakerGroupItemCount > 0) add("${result.speakerGroupItemCount} 个发言人分组条目")
-                            if (result.globalCleared) add("通用朗读引擎")
-                        }.joinToString("、")
-                        appContext.toastOnUi("已清理 $message 的失效朗读配置")
-                    }
-                    notifyReadAloudEngineChanged()
-                }
-            }
+            onPositive = { removeHttpTts(httpTTS, forceRecycle = false) }
         )
+    }
+
+    override fun moveToRecycleBin(httpTTS: HttpTTS) {
+        showComposeConfirmDialog(
+            title = getString(R.string.draw),
+            message = getString(R.string.move_to_recycle_bin_msg) + "\n" + httpTTS.name,
+            positiveText = getString(R.string.yes),
+            negativeText = getString(R.string.no),
+            onPositive = { removeHttpTts(httpTTS, forceRecycle = true) }
+        )
+    }
+
+    /**
+     * 删除朗读引擎并清理失效朗读配置。
+     * [forceRecycle] = true 表示「显式移入回收站」——忽略全局开关强制入库。
+     */
+    private fun removeHttpTts(httpTTS: HttpTTS, forceRecycle: Boolean) {
+        val appContext = requireContext().applicationContext
+        lifecycleScope.launch(IO) {
+            // NEW-64 回收站：删除前回收（开关关闭时 recycle 内部直接 return，不影响原行为；runCatching 防回收异常阻断删除）
+            kotlin.runCatching {
+                SourceRecycleBinHelp.recycleHttpTtsRules(listOf(httpTTS), force = forceRecycle)
+            }
+            TtsKernel.deleteHttpTtsWithoutRecycle(httpTTS.id)
+            val result = SpeechRouteSanitizer.cleanDeletedHttpTts(httpTTS)
+            if (result.changed) {
+                val message = buildList {
+                    if (result.characterCount > 0) add("${result.characterCount} 个角色")
+                    if (result.bookCount > 0) add("${result.bookCount} 本书")
+                    if (result.speakerGroupItemCount > 0) add("${result.speakerGroupItemCount} 个发言人分组条目")
+                    if (result.globalCleared) add("通用朗读引擎")
+                }.joinToString("、")
+                appContext.toastOnUi("已清理 $message 的失效朗读配置")
+            }
+            notifyReadAloudEngineChanged()
+        }
     }
 
     private fun notifyReadAloudEngineChanged() {
@@ -388,6 +407,7 @@ private interface SpeakEngineDialogActions {
     fun addHttpTts()
     fun editHttpTts(id: Long)
     fun deleteHttpTts(httpTTS: HttpTTS)
+    fun moveToRecycleBin(httpTTS: HttpTTS)
     fun login(group: SpeechVoiceEngineGroup)
     fun importDefault()
     fun importLocal()
@@ -448,7 +468,8 @@ private fun SpeakEngineScreen(
                             },
                             onEdit = httpTts?.let { { actions.editHttpTts(it.id) } },
                             onExport = httpTts?.let { { actions.exportHttpTts(it) } },
-                            onDelete = httpTts?.let { { actions.deleteHttpTts(it) } }
+                            onDelete = httpTts?.let { { actions.deleteHttpTts(it) } },
+                            onMoveToRecycleBin = httpTts?.let { { actions.moveToRecycleBin(it) } }
                         )
                     }
                 }
@@ -602,7 +623,8 @@ private fun EngineGroupRow(
     onLogin: (() -> Unit)?,
     onEdit: (() -> Unit)?,
     onExport: (() -> Unit)?,
-    onDelete: (() -> Unit)?
+    onDelete: (() -> Unit)?,
+    onMoveToRecycleBin: (() -> Unit)?
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
@@ -634,7 +656,7 @@ private fun EngineGroupRow(
                     }
                 }
             }
-            if (onLogin != null || onEdit != null || onExport != null || onDelete != null) {
+            if (onLogin != null || onEdit != null || onExport != null || onDelete != null || onMoveToRecycleBin != null) {
                 Row(
                     modifier = Modifier.padding(top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -642,6 +664,7 @@ private fun EngineGroupRow(
                     onLogin?.let { InlineEngineAction("登录", style.accent, it) }
                     onEdit?.let { InlineEngineAction("编辑", style.accent, it) }
                     onExport?.let { InlineEngineAction("导出", style.accent, it) }
+                    onMoveToRecycleBin?.let { InlineEngineAction("移入回收站", style.primaryText, it) }
                     onDelete?.let { InlineEngineAction("删除", style.danger, it) }
                 }
             }

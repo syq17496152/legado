@@ -20,12 +20,14 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.storage.LocalBookWebDavPlan
 import io.legado.app.model.BookCover
+import io.legado.app.model.ChapterProgressBounds
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.relay.RelayContentSanitizer
 import io.legado.app.utils.cnCompare
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -48,18 +50,16 @@ import java.util.concurrent.TimeUnit
  * **只搬家不改行为**（design §2「原则」）：本类逻辑自 `api/controller/BookController.kt` 原样迁入，
  * 仅把 `runBlocking(IO) { … }` 换成 `withContext(IO) { … }`；错误话术仍由门面层拼装，故对外可见文案不变。
  *
- * 已知上限（**pre-existing，本次仅搬家未改**）：封面/正文图片缓存用的是非线程安全的 `WeakHashMap`，
- * 而 NanoHTTPD 为多线程处理请求 ⇒ 并发下理论上有竞态；升级路径：换 `ConcurrentHashMap` +
- * 显式淘汰策略（不属本期范围，避免"搬家顺手重构"引入回归）。
+ * 已知上限（**pre-existing**）：封面缩略图缓存 `defaultCoverCache` 仍用非线程安全的 `WeakHashMap`
+ * （与原 Controller 一致，未在本期改动）；正文图片复用的「书+书源」单槽缓存已改为原子快照（[BookSourceCache]）。
  */
 object BookKernel {
 
     /** 正文分页默认不启用（`length = null` ⇒ 返回整章），见 [sliceContent]。 */
     const val CONTENT_NO_LIMIT: Int = -1
 
-    private var cachedBook: Book? = null
-    private var cachedBookSource: BookSource? = null
-    private var cachedBookUrl: String = ""
+    /** 单槽「书 + 书源」缓存（原子替换，避免并发请求读到跨书混合组合）。 */
+    private val imageCache = BookSourceCache()
     private val defaultCoverCache by lazy { WeakHashMap<Drawable, Bitmap>() }
 
     // ============================================================ 读
@@ -73,6 +73,15 @@ object BookKernel {
     /** 章节列表（空列表表示尚未拉取过目录，由调用方决定是否触发 [refreshToc]）。 */
     suspend fun chapterList(bookUrl: String): List<BookChapter> =
         withContext(IO) { appDb.bookChapterDao.getChapterList(bookUrl) }
+
+    /**
+     * 书籍是否存在（供上层在「更新目录期间」判断书是否已被删除）。
+     *
+     * G-77：UI 不得直连 DAO；批量更新中途用户删书时，上层需要这一步存在性检查，
+     * 否则会向已删书籍写孤儿章节（原实现放在 ViewModel 里属于内核旁路）。
+     */
+    suspend fun bookExists(bookUrl: String): Boolean =
+        withContext(IO) { appDb.bookDao.getBook(bookUrl) != null }
 
     /**
      * 刷新目录并落库，返回新目录。
@@ -136,7 +145,7 @@ object BookKernel {
                 ?: throw NoStackTraceException("未找到书源")
             WebBook.getContentAwait(bookSource, book, chapter)
         }
-        return ContentProcessor.get(book.name, book.origin)
+        return ContentProcessor.get(book)
             .getContent(book, chapter, content, includeTitle = false)
             .toString()
     }
@@ -155,6 +164,8 @@ object BookKernel {
         try {
             ftBitmap.get(3, TimeUnit.SECONDS)
         } catch (e: Exception) {
+            // AE-03 C2：协程取消不得被当成业务失败吞掉（兜底封面路径同样适用）
+            if (e is CancellationException) throw e
             // 缓存键是 Drawable 本身（原实现语义）；非线程安全为 pre-existing（见类注释）
             defaultCoverCache.getOrPut(BookCover.defaultDrawable) {
                 Glide.with(appCtx)
@@ -174,17 +185,18 @@ object BookKernel {
      * 复用 [cachedBook]/[cachedBookSource]（同书连续取图免重复查库，原 Controller 行为）。
      */
     suspend fun image(bookUrl: String, src: String, width: Int): Bitmap {
-        if (cachedBookUrl != bookUrl || cachedBook == null) {
+        // 命中返回「同一时刻写入的 book+source」快照；未命中查库后原子写入。
+        // 旧实现三个可变字段分开读写，NanoHTTPD 多线程下会把 A 请求读到 B 的字段组合（串图/写错缓存目录）。
+        val entry = imageCache.get(bookUrl) ?: run {
             val book = withContext(IO) { appDb.bookDao.getBook(bookUrl) }
                 ?: throw NoStackTraceException("bookUrl不对")
-            cachedBook = book
-            cachedBookSource = withContext(IO) { appDb.bookSourceDao.getBookSource(book.origin) }
-            cachedBookUrl = bookUrl
+            val bookSource = withContext(IO) { appDb.bookSourceDao.getBookSource(book.origin) }
+            BookSourceCache.Entry(bookUrl, book, bookSource).also {
+                imageCache.put(bookUrl, it.book, it.bookSource)
+            }
         }
-        val book = cachedBook!!
-        val bookSource = cachedBookSource
-        ImageProvider.cacheImage(book, src, bookSource)
-        return withContext(IO) { ImageProvider.getImage(book, src, width) }
+        ImageProvider.cacheImage(entry.book, src, entry.bookSource)
+        return withContext(IO) { ImageProvider.getImage(entry.book, src, width) }
     }
 
     /** Web 阅读界面配置（无配置返回 null）。 */
@@ -210,6 +222,16 @@ object BookKernel {
         val book = withContext(IO) {
             appDb.bookDao.getBook(bookProgress.name, bookProgress.author)
         } ?: return false
+        // 外部（Web/云同步）写入是系统边界：负数索引/负位置会让打开即错误页、进度条错乱并落库
+        val chapterSize = book.totalChapterNum
+        if (chapterSize > 0 &&
+            !ChapterProgressBounds.isValid(bookProgress.durChapterIndex, chapterSize)
+        ) {
+            throw IllegalArgumentException("章节索引越界：${bookProgress.durChapterIndex}")
+        }
+        if (!ChapterProgressBounds.isValidPos(bookProgress.durChapterPos)) {
+            throw IllegalArgumentException("章节位置不能为负：${bookProgress.durChapterPos}")
+        }
         book.durChapterIndex = bookProgress.durChapterIndex
         book.durChapterPos = bookProgress.durChapterPos
         book.durChapterTitle = bookProgress.durChapterTitle
@@ -328,7 +350,39 @@ object BookKernel {
     internal fun sliceContent(content: String, offset: Int, length: Int): String {
         val start = offset.coerceAtLeast(0)
         if (start >= content.length) return ""
-        val end = if (length < 0) content.length else (start + length).coerceAtMost(content.length)
+        // Long 运算防溢出：offset + Int.MAX_VALUE 在 Int 下会回绕成负数，
+        // substring(start, 负数) 直接抛越界（Web/MCP 传入超大 length 时表现为 500）。
+        val end = if (length < 0) {
+            content.length
+        } else {
+            (start.toLong() + length).coerceAtMost(content.length.toLong()).toInt()
+        }
         return content.substring(start, end)
+    }
+}
+
+/**
+ * 正文图片复用的单槽缓存（书 + 书源必须成对一致）。
+ *
+ * 缺陷（原实现）：`cachedBook/cachedBookSource/cachedBookUrl` 三个可变字段分开判断与赋值，
+ * NanoHTTPD 多线程下 A 请求通过判空后 B 请求覆盖字段，A 会读到「A 的 url + B 的 book」这类混合组合
+ * ⇒ 图片按错误的书缓存在错误目录（串图）。这里用 `AtomicReference` 整体替换快照，读取时校验 url。
+ */
+internal class BookSourceCache {
+
+    data class Entry(val bookUrl: String, val book: Book, val bookSource: BookSource?)
+
+    private val ref = java.util.concurrent.atomic.AtomicReference<Entry?>(null)
+
+    /** 命中且 url 匹配才返回（绝不返回其它书的陈旧组合）。 */
+    fun get(bookUrl: String): Entry? = ref.get()?.takeIf { it.bookUrl == bookUrl }
+
+    fun put(bookUrl: String, book: Book, bookSource: BookSource?) {
+        ref.set(Entry(bookUrl, book, bookSource))
+    }
+
+    /** 仅供单测：清空缓存。 */
+    internal fun clear() {
+        ref.set(null)
     }
 }

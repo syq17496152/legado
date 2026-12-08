@@ -20,6 +20,8 @@ import io.legado.app.ui.book.cache.CacheActivity
 import io.legado.app.utils.activityPendingIntent
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.servicePendingIntent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -49,7 +51,14 @@ class CacheBookService : BaseService() {
     private var downloadJob: Job? = null
     private var notificationContent = appCtx.getString(R.string.service_starting)
     private var mutex = Mutex()
-    private val sourceKeyOrder = mutableListOf<String>()
+
+    /**
+     * 限流注入过的书源 key。并发口径：`addDownloadData`（execute/IO，可多次并发）与
+     * `download()` 协程都会 `applyRateToAll` 写入，`restoreAllRates` 在协程里遍历+clear。
+     * 原 `mutableListOf` 非线程安全 ⇒ 并发 add 可能丢 key（该源限流记录不被恢复）
+     * 或遍历时 CME（restore 抛错 ⇒ stopSelf 不执行，服务残留）。
+     */
+    private val sourceKeyOrder: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val notificationBuilder by lazy {
         val builder = NotificationCompat.Builder(this, AppConst.channelIdDownload)
             .setSmallIcon(R.drawable.ic_download)
@@ -115,12 +124,15 @@ class CacheBookService : BaseService() {
                 mutex.withLock {
                     val name = book.name
                     if (book.tocUrl.isEmpty()) {
-                        kotlin.runCatching {
+                        try {
                             WebBook.getBookInfoAwait(cacheBook.bookSource, book)
-                        }.onFailure {
+                        } catch (e: CancellationException) {
+                            // 服务销毁/取消不是业务失败：不得移除缓存任务、不得弹错误提示
+                            throw e
+                        } catch (e: Exception) {
                             removeDownload(bookUrl)
-                            val msg = "《$name》目录为空且加载详情页失败\n${it.localizedMessage}"
-                            AppLog.put(msg, it, true)
+                            val msg = "《$name》目录为空且加载详情页失败\n${e.localizedMessage}"
+                            AppLog.put(msg, e, true)
                             return@execute
                         }
                     }
@@ -155,6 +167,8 @@ class CacheBookService : BaseService() {
     }
 
     private fun removeDownload(bookUrl: String?) {
+        // 防御：Intent 缺 bookUrl 时 ConcurrentHashMap[null] 会抛 NPE（服务主线程直接崩）
+        if (bookUrl.isNullOrBlank()) return
         CacheBook.cacheBookMap[bookUrl]?.stop()
         postEvent(EventBus.UP_DOWNLOAD, "")
         if (downloadJob == null && CacheBook.isRun) {
@@ -167,15 +181,36 @@ class CacheBookService : BaseService() {
     }
 
     private fun download() {
-        downloadJob?.cancel()
-        downloadJob = lifecycleScope.launch(cachePool) {
-            sourceKeyOrder.clear()
-            applyRateToAll()
-            CacheBook.startProcessJob(cachePool)
-            AppLog.put("缓存任务全部完成")
-            restoreAllRates()
-            stopSelf()
+        // 先摘引用再取消旧 Job：否则旧 Job 的 finally 可能在新引用赋值前看到「自己仍是当前」，
+        // 误清引用并 stopSelf，把刚入队的新任务连服务一起停掉。
+        val previous = downloadJob
+        downloadJob = null
+        previous?.cancel()
+        // LAZY 起跑：先把引用赋给 downloadJob 再启动，确保 finally 里的身份比较始终成立
+        val job = lifecycleScope.launch(cachePool, start = CoroutineStart.LAZY) {
+            try {
+                sourceKeyOrder.clear()
+                applyRateToAll()
+                CacheBook.startProcessJob(cachePool)
+                AppLog.put("缓存任务全部完成")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 非取消异常必须收尾：否则 restoreAllRates/stopSelf 不执行，
+                // 并发率注入残留且前台服务+通知常驻
+                AppLog.put("缓存任务异常", e)
+            } finally {
+                // 仅本 Job 仍是当前任务时才收尾：旧 Job 不得恢复新 Job 刚注入的并发率，
+                // 也不得踩掉新 Job 的引用或停服
+                if (downloadJob === coroutineContext[Job]) {
+                    restoreAllRates()
+                    downloadJob = null
+                    stopSelf()
+                }
+            }
         }
+        downloadJob = job
+        job.start()
     }
 
     /**

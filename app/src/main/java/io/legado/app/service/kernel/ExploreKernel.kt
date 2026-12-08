@@ -4,6 +4,7 @@ import io.legado.app.constant.AppPattern
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.exploreKinds
 import io.legado.app.model.webBook.WebBook
@@ -81,6 +82,14 @@ object ExploreKernel {
                 mapOf("name" to name, "count" to sources.size, "sources" to sources)
             },
         )
+    }
+
+    /**
+     * 发现文件夹书源详情：按 URL 取书源投影（UI 层不直连 DAO，门禁 G-77）。
+     * 找不到时返回 null（由调用方决定提示文案）。
+     */
+    suspend fun bookSourcePart(sourceUrl: String): BookSourcePart? = withContext(IO) {
+        appDb.bookSourceDao.getBookSourcePart(sourceUrl)
     }
 
     /**

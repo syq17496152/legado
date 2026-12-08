@@ -48,6 +48,8 @@ import io.legado.app.ui.main.ai.AiWorldBookConfig
 import io.legado.app.ui.main.ai.AiWorldBookEntry
 import io.legado.app.ui.main.ai.AI_API_MODE_CHAT_COMPLETIONS
 import io.legado.app.ui.main.ai.AI_API_MODE_RESPONSES
+import io.legado.app.ui.book.read.AiHistoryLegacyMerge
+import io.legado.app.ui.book.read.AiHistorySessionFilter
 import io.legado.app.ui.book.read.ReadAiBookHistory
 import splitties.init.appCtx
 import java.net.InetAddress
@@ -68,6 +70,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val isCronet = appCtx.getPrefBoolean(PreferKey.cronet)
     var useAntiAlias = appCtx.getPrefBoolean(PreferKey.antiAlias)
     var useHighRefreshRate = appCtx.getPrefBoolean(PreferKey.highBrush, true)
+
+    /** R-18：阅读满 N 分钟自动入架（仅未入架书籍） */
+    var autoShelf = appCtx.getPrefBoolean(PreferKey.autoShelf)
+    var autoShelfMinutes = appCtx.getPrefInt(PreferKey.autoShelfMinutes, 3)
     var userAgent: String = getPrefUserAgent()
     var customHosts = appCtx.getPrefString(PreferKey.customHosts)
     var editTheme = appCtx.getPrefInt(PreferKey.editTheme, 0)
@@ -91,16 +97,14 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.immersiveManageBar, true)
 
     /**
-     * 管理页背景透明度 fraction（followup F4 v3 最终语义）：0f=不透明（默认，原状），
-     * 1f=全透明（透出 decorView 底图/背景）。E-Ink 强制 0f（不透明契约）。
-     * 消费点：内容层根/顶栏 backgroundColor.copy(alpha=fraction) 半透明叠加，可透出底图；
-     * 禁止预混不透明色（v2 教训：底图透出被消灭）。
+     * 管理页背景透明度 fraction（AD-07 定稿：只承诺管理页）：
+     * `0f`=透出背景底图（默认），`1f`=完全不透明（叠加底色）。
+     * 消费点 `AppManagementScaffold` 以 `bgAlpha > 0` 才叠加底色 ⇒ 与文案一致；
+     * 设置页 `AppSettingComponents` 在 0 档保留实色、顶栏 `TopBarConfig` 在 0 档回退实色（可读性保护，不改）。
+     * E-Ink 强制 `1f`（墨水屏清晰度契约：完全不透明）。
      */
     val manageBgAlphaFraction: Float
-        get() {
-            if (isEInkMode) return 0f
-            return appCtx.getPrefInt(PreferKey.manageBgAlpha, 0).coerceIn(0, 100) / 100f
-        }
+        get() = manageBgAlphaFractionOf(appCtx.getPrefInt(PreferKey.manageBgAlpha, 0), isEInkMode)
     var optimizeRender = CanvasRecorderFactory.isSupport
             && appCtx.getPrefBoolean(PreferKey.optimizeRender, false)
     /**
@@ -119,6 +123,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     var editAutoComplete = appCtx.getPrefBoolean(PreferKey.editAutoComplete, true)
     var showBoardLine = appCtx.getPrefInt(PreferKey.showBoardLine, 1)
     var adaptSpecialStyle = appCtx.getPrefBoolean(PreferKey.adaptSpecialStyle, true)
+    /**
+     * CT-12：OLED 纯黑（默认关）。
+     *
+     * 为什么默认关：AMOLED 上把纯黑背景映射为像素熄灭可省电，但纯黑会牺牲层次与部分主题套件的
+     * 底色表达；仅在用户显式开启时生效，关闭时与改造前**零差异**。
+     */
+    var oledPureBlack = appCtx.getPrefBoolean(PreferKey.oledPureBlack, false)
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         when (key) {
@@ -128,6 +139,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             PreferKey.editAutoComplete -> editAutoComplete = appCtx.getPrefBoolean(PreferKey.editAutoComplete, true)
             PreferKey.showBoardLine -> showBoardLine = appCtx.getPrefInt(PreferKey.showBoardLine, 1)
             PreferKey.adaptSpecialStyle -> adaptSpecialStyle = appCtx.getPrefBoolean(PreferKey.adaptSpecialStyle, true)
+            PreferKey.oledPureBlack -> oledPureBlack = appCtx.getPrefBoolean(PreferKey.oledPureBlack, false)
 
             PreferKey.themeMode -> {
                 themeMode = appCtx.getPrefString(PreferKey.themeMode, "0")
@@ -199,6 +211,11 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             PreferKey.highBrush -> {
                 useHighRefreshRate = appCtx.getPrefBoolean(PreferKey.highBrush, true)
             }
+
+            PreferKey.autoShelf -> autoShelf = appCtx.getPrefBoolean(PreferKey.autoShelf)
+
+            PreferKey.autoShelfMinutes ->
+                autoShelfMinutes = appCtx.getPrefInt(PreferKey.autoShelfMinutes, 3)
 
             PreferKey.useDefaultCover -> useDefaultCover =
                 appCtx.getPrefBoolean(PreferKey.useDefaultCover, false)
@@ -341,9 +358,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val isTransparentStatusBar: Boolean
         get() = true
 
-    val isMainTransparentStatusBar: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.mainTransparentStatusBar, false)
-
     val immNavigationBar: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.immNavigationBar, true)
 
@@ -360,6 +374,18 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefInt(PreferKey.bookshelfLayout, 0)
         set(value) {
             appCtx.putPrefInt(PreferKey.bookshelfLayout, value)
+        }
+
+    /**
+     * CT-F-02 / 8F.6：外观风格档位存储（原始字符串）。
+     *
+     * 只存枚举名，解析与回落由 `UiStyle.fromStorage` 负责（未知值一律 Classic）；
+     * 本键**只影响页面级间距**，不参与圆角/配色（圆角唯一权威=`uiCornerScale`）。
+     */
+    var uiStyle: String
+        get() = appCtx.getPrefString(PreferKey.uiStyle) ?: ""
+        set(value) {
+            appCtx.putPrefString(PreferKey.uiStyle, value)
         }
 
     var saveTabPosition: Int
@@ -813,7 +839,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
                 .filter { it.bookUrl.isNotBlank() && it.sessions.isNotEmpty() }
                 .map { history ->
                     val sessions = history.sessions
-                        .filter { it.id.isNotBlank() && it.messages.any { message -> message.content.isNotBlank() } }
+                        .filter { AiHistorySessionFilter.keep(it, history.currentSessionId) }
                         .map { session ->
                             session.copy(
                                 messages = session.messages.filter { it.content.isNotBlank() }
@@ -842,7 +868,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
                 .mapNotNull { history ->
                     val bookUrl = history.bookUrl.trim()
                     val sessions = history.sessions
-                        .filter { it.id.isNotBlank() && it.messages.any { message -> message.content.isNotBlank() } }
+                        .filter { AiHistorySessionFilter.keep(it, history.currentSessionId) }
                         .map { session ->
                             session.copy(
                                 messages = session.messages.filter { it.content.isNotBlank() }.takeLast(80)
@@ -875,10 +901,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     private fun readAiReadHistories(): List<ReadAiBookHistory> {
         val raw = appCtx.getPrefString(PreferKey.aiReadHistoryList).orEmpty()
         val histories = GSON.fromJsonArray<ReadAiBookHistory>(raw).getOrDefault(emptyList())
-        if (histories.any { it.sessions.isNotEmpty() }) {
-            return histories
-        }
-        return migrateLegacyReadAiHistories(raw)
+        // 混合格式：新格式条目与旧 records 可能同时存在（逐版本升级/多设备），
+        // 必须按 bookUrl 合并，不能因「已有新格式」就整段丢弃旧迁移结果（否则下次写入永久丢失）。
+        return AiHistoryLegacyMerge.merge(histories, migrateLegacyReadAiHistories(raw))
     }
 
     private fun migrateLegacyReadAiHistories(raw: String): List<ReadAiBookHistory> {
@@ -1196,6 +1221,35 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     var crashHardeningActionsEnabled: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.crashHardeningActionsEnabled, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.crashHardeningActionsEnabled, value)
+
+    // ---------------- OOM 审计 v6.6：弹性内存治理开关（默认开，逐项可回滚） ----------------
+
+    var memoryGovernorEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.memoryGovernorEnabled, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.memoryGovernorEnabled, value)
+
+    var pixelBudgetEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.pixelBudgetEnabled, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.pixelBudgetEnabled, value)
+
+    var imageDynamicCacheEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.imageDynamicCacheEnabled, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.imageDynamicCacheEnabled, value)
+
+    /** 大响应落盘开关（关闭时回退为一次性 body.text()）。 */
+    var httpSpillEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.httpSpillEnabled, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.httpSpillEnabled, value)
+
+    /** EPUB legacy 已读章节字节释放开关（关闭时回退为原“永不释放”）。 */
+    var epubResourceTrimEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.epubResourceTrimEnabled, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.epubResourceTrimEnabled, value)
+
+    /** 封面像素预算开关（关闭时回退为 SIZE_ORIGINAL + ARGB_8888）。 */
+    var coverDecodeBudgetEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.coverDecodeBudgetEnabled, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.coverDecodeBudgetEnabled, value)
 
     var aiReadAloudRoleEnabled: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.aiReadAloudRoleEnabled, false) &&
@@ -2115,8 +2169,12 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val onlyUpdateRead: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.onlyUpdateRead)
 
+    /**
+     * 标题段评图开关（T1-35）：原实现被 `BuildConfig.BUILD_DEBUG &&` 锁死 ⇒ 正式包恒 false，
+     * 功能等于不存在。现改为正式偏好（默认关，用户可在阅读菜单开启）。
+     */
     var enableReview: Boolean
-        get() = BuildConfig.BUILD_DEBUG && appCtx.getPrefBoolean(PreferKey.enableReview, false)
+        get() = appCtx.getPrefBoolean(PreferKey.enableReview, false)
         set(value) {
             appCtx.putPrefBoolean(PreferKey.enableReview, value)
         }
@@ -2150,8 +2208,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.ttsFollowSys, value)
         }
 
-    val noAnimScrollPage: Boolean
+    var noAnimScrollPage: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.noAnimScrollPage, false)
+        // W4-5.16（D3）：统一「翻页设置」页需要可写入口（原只有 getter，设置项无法从 UI 修改）
+        set(value) = appCtx.putPrefBoolean(PreferKey.noAnimScrollPage, value)
 
     const val defaultSpeechRate = 5
 
@@ -2324,6 +2384,18 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.sniffRaceEnabled, true)
         set(value) = appCtx.putPrefBoolean(PreferKey.sniffRaceEnabled, value)
 
+    // SD-02：无 kid 时是否启用流式解密（默认关闭 ⇒ 走下载解密的本地明文，零设备依赖）。
+    var cencStreamingDecryptEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.cencStreamingDecrypt, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.cencStreamingDecrypt, value)
+
+    // P1（2026-11-25 真机）：有 kid 时是否优先 DRM/ClearKey。默认关闭 ⇒ 下载 + 本地解密。
+    // 背景：真机 `isClearKeySupported()` 为 true，但 DRM 会话构建抛 IllegalStateException，
+    // ExoPlayer 以 1004 终止；本地解密通路在真机已实证可播。
+    var cencDrmPreferred: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.cencDrmPreferred, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.cencDrmPreferred, value)
+
     // W7 8.2 / REQ-30：文章级离线预取（默认关闭）。
     // 开启后打开文章即把该文章全部图片逐条 `downloadOnly` 落到 Glide 磁盘缓存，
     // 口径固定为「并发 2 / 单文章 ≤200 张 / 单张失败不阻塞」（见 ImageCanvasViewModel.prefetchArticleImages）。
@@ -2433,6 +2505,62 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.tocUiUseReplace, value)
         }
 
+    /** NF-04：正文页码/翻页提示清洗（默认开；关闭后与现状完全一致） */
+    var cleanPageNoise: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.cleanPageNoise, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.cleanPageNoise, value)
+        }
+
+    /** NF-08：语义段落修复（默认开；关闭后与改造前逐字节一致） */
+    var semanticParagraphMerge: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.semanticParagraphMerge, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.semanticParagraphMerge, value)
+        }
+
+    /** W4-5.6（R-NS-05）：阅读时叠加 AI 校对 diff（默认关；关闭即与改造前逐字节一致） */
+    var proofreadOverlay: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.proofreadOverlay)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.proofreadOverlay, value)
+        }
+
+    /** W4-5.7（R-NS-06）：每日 AI 预算（分；0 = 不限，默认不限 ⇒ 升级前后行为一致） */
+    var aiBudgetDailyCents: Int
+        get() = appCtx.getPrefInt(PreferKey.aiBudgetDailyCents)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.aiBudgetDailyCents, value)
+        }
+
+    /** W4-5.7（R-NS-06）：单本书 AI 预算（分；0 = 不限） */
+    var aiBudgetBookCents: Int
+        get() = appCtx.getPrefInt(PreferKey.aiBudgetBookCents)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.aiBudgetBookCents, value)
+        }
+
+    /** W4-5.7（R-NS-06）：输入单价（分/百万 token）；两档都为 0 时无法算钱，预算不会触发 */
+    var aiPriceInputCentsPerMTok: Int
+        get() = appCtx.getPrefInt(PreferKey.aiPriceInputCentsPerMTok)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.aiPriceInputCentsPerMTok, value)
+        }
+
+    /** W4-5.7（R-NS-06）：输出单价（分/百万 token） */
+    var aiPriceOutputCentsPerMTok: Int
+        get() = appCtx.getPrefInt(PreferKey.aiPriceOutputCentsPerMTok)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.aiPriceOutputCentsPerMTok, value)
+        }
+
+    /** NF-06：阅读页窗口四角跟随屏幕圆角（默认开；直角屏/平板/分屏下策略自动不裁切） */
+    var readScreenCorner: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readScreenCorner, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.readScreenCorner, value)
+        }
+
     var tocCountWords: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.tocCountWords, true)
         set(value) {
@@ -2530,6 +2658,34 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.preDownloadNum, value)
         }
 
+    /** R-SRV-02：自动缓存仅 WiFi（默认关 ⇒ 与升级前行为一致） */
+    var autoCacheWifiOnly = appCtx.getPrefBoolean(PreferKey.autoCacheWifiOnly)
+        set(value) {
+            field = value
+            appCtx.putPrefBoolean(PreferKey.autoCacheWifiOnly, value)
+        }
+
+    /** R-SRV-02：自动缓存仅充电时（默认关） */
+    var autoCacheChargingOnly = appCtx.getPrefBoolean(PreferKey.autoCacheChargingOnly)
+        set(value) {
+            field = value
+            appCtx.putPrefBoolean(PreferKey.autoCacheChargingOnly, value)
+        }
+
+    /** R-SRV-02：低电量阈值（默认 20，与 Exo2MediaPlayer 的电量口径一致） */
+    var autoCacheBatteryFloor = appCtx.getPrefInt(PreferKey.autoCacheBatteryFloor, 20)
+        set(value) {
+            field = value.coerceIn(0, 100)
+            appCtx.putPrefInt(PreferKey.autoCacheBatteryFloor, field)
+        }
+
+    /** R-INK-02：WebDAV 允许明文传输（默认 false ⇒ 只接受 https/davs） */
+    var webDavAllowCleartext = appCtx.getPrefBoolean(PreferKey.webDavAllowCleartext)
+        set(value) {
+            field = value
+            appCtx.putPrefBoolean(PreferKey.webDavAllowCleartext, value)
+        }
+
     val syncBookProgress get() = appCtx.getPrefBoolean(PreferKey.syncBookProgress, true)
 
     val syncBookProgressPlus get() = appCtx.getPrefBoolean(PreferKey.syncBookProgressPlus, false)
@@ -2538,10 +2694,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     val readAloudByMediaButton
         get() = appCtx.getPrefBoolean(PreferKey.readAloudByMediaButton, false)
-
-    var showReadAloudFloatingBall: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.showReadAloudFloatingBall, true)
-        set(value) = appCtx.putPrefBoolean(PreferKey.showReadAloudFloatingBall, value)
 
     var readAloudFloatingFontSize: Int
         get() = appCtx.getPrefInt(PreferKey.readAloudFloatingFontSize, 20).coerceIn(14, 34)
@@ -2927,6 +3079,53 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.mangaPreDownloadNum, value)
         }
 
+    /**
+     * R-01：段落阅读模式（默认关闭）。
+     *
+     * 开启后阅读页用段落流（RecyclerView）替代 Canvas 分页；进度仍按章节内字符偏移保存，
+     * 两种模式可随时互切且不丢进度。仅对文本阅读生效（EPUB/富渲染/漫画面不受影响）。
+     */
+    var paragraphMode: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.paragraphMode, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.paragraphMode, value)
+        }
+
+    /**
+     * T0-04：登录头严格作用域（默认关）。
+     *
+     * 开启后：登录页跳转到**非书源注册域**时，凭据类头（cookie/token/authorization…）不再外发；
+     * 默认关 ⇒ 请求头与改造前完全一致（零行为变化）。跨域检测结果另写 WARN 网络日志（只记指纹）。
+     */
+    var loginHeaderScopeStrict: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.loginHeaderScopeStrict, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.loginHeaderScopeStrict, value)
+        }
+
+    /**
+     * M-01：漫画缺图/缺章时尝试从其它书源补齐（默认开启）。
+     *
+     * 仅在当前源解析出 0 图且非卷时触发，单次总超时 8s、最多 3 个候选源、失败冷却 1 小时。
+     */
+    var mangaMultiSourceFill: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.mangaMultiSourceFill, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.mangaMultiSourceFill, value)
+        }
+
+    /**
+     * T1-36：漫画长图分条加载（默认开启）。
+     *
+     * 开启后超过 3 屏高的单页图片按 4MB/条切分解码（内存峰值显著下降）；
+     * 关闭 = 整图解码（与改造前行为一致，用于故障回退）。
+     */
+    var mangaLongImageSplit: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.mangaLongImageSplit, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.mangaLongImageSplit, value)
+        }
+
     //点击翻页
     var disableClickScroll
         get() = appCtx.getPrefBoolean(PreferKey.disableClickScroll, false)
@@ -3037,8 +3236,14 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     var bookSourceCacheFirst = appCtx.getPrefBoolean(PreferKey.bookSourceCacheFirst, false)
     var bookSourceInjectJs = appCtx.getPrefString(PreferKey.bookSourceInjectJs)
     var recordNetworkLog = appCtx.getPrefBoolean(PreferKey.recordNetworkLog, false)
-    var sourceRecycleBinEnabled = appCtx.getPrefBoolean(PreferKey.sourceRecycleBinEnabled, false)
-    var debugLogFloatingBall = appCtx.getPrefBoolean(PreferKey.debugLogFloatingBall, false)
+    // AD-12 / 6.2：改为 computed getter/setter（实时读写 SP，任意页面可安全切换；键名不变，MCP 白名单不含它们）
+    var sourceRecycleBinEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.sourceRecycleBinEnabled, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.sourceRecycleBinEnabled, value)
+
+    var debugLogFloatingBall: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.debugLogFloatingBall, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.debugLogFloatingBall, value)
 
     // P0-S1/S3 书源安全开关：computed getter 实时读 SP（无设置页时 adb 改 SP 即时生效，避免单例加载期求值镜像假开关）
     val bookSourceFileSandbox get() = appCtx.getPrefBoolean(PreferKey.bookSourceFileSandbox, false)
@@ -3089,6 +3294,20 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.sourceMargin, value)
         }
 
+    /** 文件夹拼图档位：2/3/4（经典订阅文件夹、经典发现文件夹、书架分组网格共用）。 */
+    var folderMosaicSize: Int
+        get() = appCtx.getPrefInt(PreferKey.folderMosaicSize, 2).coerceIn(2, 4)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.folderMosaicSize, value.coerceIn(2, 4))
+        }
+
+    /** 经典发现文件夹视图开关（默认开启：三端统一为桌面文件夹形态；关闭后回到原发现列表）。 */
+    var exploreFolderView: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.exploreFolderView, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.exploreFolderView, value)
+        }
+
     private fun migrateSourceConfigIfNeeded() {
         if (appCtx.getPrefBoolean(PreferKey.sourceConfigMigrated, false)) return
         val oldViewMode = appCtx.getPrefInt(PreferKey.sourceViewMode, 1)
@@ -3136,6 +3355,18 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         set(value) {
             appCtx.putPrefInt(PreferKey.searchThreadCount, value.coerceIn(1, 128))
         }
+
+    /** CT-04：搜索结果二次筛选状态 JSON（null/空 = 未设置，按关闭处理） */
+    var searchSecondaryFilterJson: String?
+        get() = appCtx.getPrefString(PreferKey.searchSecondaryFilterJson)
+        set(value) {
+            appCtx.putPrefString(PreferKey.searchSecondaryFilterJson, value)
+        }
+
+    /** CT-14：正文插图加载策略（超时 + 单图重试）；默认关 = 历史行为 */
+    var imageLoadPolicyEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.imageLoadPolicyEnabled, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.imageLoadPolicyEnabled, value)
 
     var updateCacheThreadCount: Int
         get() = appCtx.getPrefInt(PreferKey.updateCacheThreadCount, 16)
@@ -3284,4 +3515,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     /** EPUB 引擎取值：富管线（保真排版；阶段 5.1 起为默认）。 */
     const val EPUB_READ_ENGINE_CORE = "core"
+}
+
+/**
+ * AD-07 管理页透明度纯函数（供 ManageBgAlphaPolicyTest 断言，不触发 AppConfig 单例初始化）。
+ * 语义：0=透出底图，100=完全不透明；E-Ink 强制 100%（完全不透明）。
+ */
+internal fun manageBgAlphaFractionOf(manageBgAlphaPref: Int, isEInk: Boolean): Float {
+    if (isEInk) return 1f
+    return manageBgAlphaPref.coerceIn(0, 100) / 100f
 }

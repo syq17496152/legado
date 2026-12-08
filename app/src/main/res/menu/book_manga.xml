@@ -122,6 +122,22 @@
         android:title="@string/enable_manga_gray"
         app:showAsAction="never"/>
 
+    <!-- M-01：缺图/缺章时从其它书源自动补齐 -->
+    <item
+        android:id="@+id/menu_manga_multi_source_fill"
+        android:checkable="true"
+        android:checked="true"
+        android:title="@string/manga_multi_source_fill"
+        app:showAsAction="never" />
+
+    <!-- T1-36：长图分条加载（关闭=整图解码，用于故障回退） -->
+    <item
+        android:id="@+id/menu_manga_long_image_split"
+        android:checkable="true"
+        android:checked="true"
+        android:title="@string/manga_long_image_split"
+        app:showAsAction="never" />
+
     <!-- W8 9.3（REQ-32）：漫画路径名场面书签（当前页打标） -->
     <item
         android:id="@+id/menu_add_scene_bookmark"

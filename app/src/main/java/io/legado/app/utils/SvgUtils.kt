@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import android.graphics.drawable.PictureDrawable
 import android.util.Size
+import io.legado.app.help.MemoryPressure
+import io.legado.app.help.memory.PixelBudget
 import java.io.FileInputStream
 import java.io.InputStream
 import com.caverock.androidsvg.SVG
@@ -66,15 +68,29 @@ object SvgUtils {
     /////// private method
     private fun createBitmap(svg: SVG, width: Int? = null, height: Int? = null): Bitmap {
         val size = getSize(svg)
-        val wRatio = width?.let { size.width / it } ?: -1
-        val hRatio = height?.let { size.height / it } ?: -1
+        // 期望尺寸 <=0 视为「该维不限制」：原实现直接整除，width=0 会抛 ArithmeticException
+        val wRatio = imageSampleRatio(size.width, width)
+        val hRatio = imageSampleRatio(size.height, height)
         //如果超出指定大小，则缩小相应的比例
         val ratio = when {
             wRatio > 1 && hRatio > 1 -> max(wRatio, hRatio)
             wRatio > 1 -> wRatio
             hRatio > 1 -> hRatio
             else -> 1
-        }
+        }.coerceAtLeast(
+            if (width != null && width > 0) {
+                PixelBudget.clamp(
+                    srcWidth = size.width,
+                    srcHeight = size.height,
+                    viewportWidth = width,
+                    viewportHeight = height ?: size.height,
+                    available = MemoryPressure.availableMemory(),
+                    level = MemoryPressure.currentLevel
+                ).inSampleSize
+            } else {
+                1
+            }
+        )
 
         val viewBox: RectF? = svg.documentViewBox
         if (viewBox == null && size.width > 0 && size.height > 0) {
@@ -84,8 +100,8 @@ object SvgUtils {
         svg.setDocumentWidth("100%")
         svg.setDocumentHeight("100%")
 
-        val bitmapWidth = size.width / ratio
-        val bitmapHeight = size.height / ratio
+        val bitmapWidth = (size.width / ratio).coerceAtLeast(1)
+        val bitmapHeight = (size.height / ratio).coerceAtLeast(1)
         val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
 
         svg.renderToCanvas(Canvas(bitmap))

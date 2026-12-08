@@ -4,9 +4,7 @@ import io.legado.app.utils.GSON
 
 class RuleData : RuleDataInterface {
 
-    override val variableMap by lazy {
-        hashMapOf<String, String>()
-    }
+    override val variableMap = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     override fun putBigVariable(key: String, value: String?) {
         if (value == null) {

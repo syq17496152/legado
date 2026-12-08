@@ -70,7 +70,7 @@ interface SearchBookDao {
         on t1.origin = t2.bookSourceUrl 
         where t1.name = :name and t1.author like '%'||:author||'%'
         and t2.bookSourceGroup like '%'||:sourceGroup||'%'
-        and (originName like '%'||:key||'%' or t1.latestChapterTitle like '%'||:key||'%')
+        and (instr(lower(originName), lower(:key)) > 0 or instr(lower(t1.latestChapterTitle), lower(:key)) > 0)
         and t2.enabled = 1 
         and $SAFE_SEARCH_BOOK_ROW_T1
         order by t2.customOrder"""

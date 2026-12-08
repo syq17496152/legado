@@ -13,6 +13,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.HighlightMatcher
+import io.legado.app.help.HighlightNinePatch
 import io.legado.app.help.HighlightStyle
 import io.legado.app.help.PaperInkHelper
 import io.legado.app.help.book.isAudio
@@ -52,6 +53,15 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * 段评内联锚点的延时点击哨兵（须与书源 `NV_BUBBLE_CLICK` 常量严格一致）。
+ * 以 JS 字符串字面量形式交给 `callBack.clickImg`，由书源侧 `onImageClick` 处理。
+ */
+private const val BUBBLE_CLICK_SENTINEL = "__legado_main_js_image_click_deferred__"
+
+/** 段评内联锚点协议前缀（书源 `<a href>` 与历史 `<img src>` 共用）。 */
+private const val BUBBLE_SRC_PREFIX = "bubble://paragraph"
 
 /**
  * 阅读内容视图
@@ -124,6 +134,20 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         HighlightDraw.drawFillRun(
             canvas, left, right, top, bottom, color, shape, pillLeftRadius, pillRightRadius
         )
+    }
+
+    /**
+     * R-03：绘制高亮背景图（四条 fit 通道 + 点九切片 + 外扩）。
+     *
+     * @param dst 已含外扩的目标框（调用方按 `HighlightNinePatch.expand` 算好）
+     */
+    fun drawHighlightBgImage(
+        canvas: Canvas,
+        bitmap: Bitmap,
+        dst: HighlightNinePatch.Rect,
+        style: HighlightStyle
+    ) {
+        HighlightDraw.drawBgImage(canvas, bitmap, dst, style)
     }
 
     init {
@@ -211,15 +235,19 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         }
     }
 
-    /** 本章手动高亮(BookHighlight)转成章内半开区间; 其 chapterPos/chapterPosEnd 已是章内口径 */
+    /**
+     * 本章手动高亮(BookHighlight)转成章内半开区间。
+     * W3-4.2：区间经 [ReadBook.renderedHighlightRanges] 按**当前**渲染态换算（源坐标 → 渲染坐标）；
+     * 老数据/无上下文时该函数内部回退 `chapterPos`，与改造前一致。
+     */
     private fun highlightsOfChapter(page: TextPage): List<HighlightMatcher.Range> {
         val book = ReadBook.book ?: return emptyList()
         if (book.isAudio || book.isImage) {
             return emptyList()
         }
         val chapter = page.getTextChapter().chapter
-        return ReadBook.highlightsOfChapter(chapter.index).mapNotNull { h ->
-            HighlightMatcher.Range(h.chapterPos, h.chapterPosEnd, h.styleObj())
+        return ReadBook.renderedHighlightRanges(chapter.index).map { range ->
+            HighlightMatcher.Range(range.start, range.end, range.highlight.styleObj())
         }
     }
 
@@ -573,56 +601,19 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                     handled = true
                 }
 
-                is ImageColumn -> when (AppConfig.clickImgWay) {
-                    "1" -> { //预览图片
-                        activity?.showDialogFragment(PhotoDialog(column.src, isBook = true))
-                        handled = true
-                    }
-                    "2" -> { //兼容处理
-                        if (!debounceClick) {
-                            if (ReadBook.book?.isOnLineTxt == true) {
-                                val click = column.click
-                                val src = column.src
-                                if (!click.isNullOrBlank()) {
-                                    callBack.clickImg(click, src)
-                                    handled = true
-                                } else {
-                                    handled = callBack.oldClickImg(src)
-                                }
-                            }
-                        }
-                    }
-                    "3" -> { //关闭
-                        handled = false
-                    }
-                    "4" -> { //双击
-                        if (doubleClick) {
-                            val click = column.click
-                            if (!click.isNullOrBlank()) {
-                                callBack.clickImg(click, column.src)
-                                handled = true
-                            }
-                        } else {
-                            handled = true
-                        }
-                    }
-                    else -> { //默认点击
-                        if (!debounceClick) {
-                            val click = column.click
-                            if (!click.isNullOrBlank()) {
-                                callBack.clickImg(click, column.src)
-                                handled = true
-                            }
-                        }
-                    }
-                }
+                is ImageColumn -> handled = handleImageClick(column, debounceClick)
                 is TextHtmlColumn -> {
-                    column.linkUrl?.let {
-                        if (it.startsWith(EPUB_MEDIA_LINK_PREFIX)) {
+                    column.linkUrl?.let { url ->
+                        if (url.startsWith(BUBBLE_SRC_PREFIX)) {
+                            // 段评内联锚点（书源 `<a href="bubble://paragraph?…">[N]</a>`）：
+                            // 交给书源 onImageClick；click 用延时哨兵表达式，result 传锚点 URL
+                            // （书源从 URL 的 displayText/para 反查段号）。
+                            callBack.clickImg("'$BUBBLE_CLICK_SENTINEL'", url)
+                        } else if (url.startsWith(EPUB_MEDIA_LINK_PREFIX)) {
                             context.toastOnUi(R.string.epub_media_not_supported)
                         } else {
                             activity?.startActivity<OpenUrlConfirmActivity> {
-                                putExtra("uri", it)
+                                putExtra("uri", url)
                             }
                         }
                         handled = true
@@ -630,7 +621,102 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                 }
             }
         }
+        if (!handled) {
+            // 段评气泡兜底命中：`<usehtml>` 正文里的气泡是独占一行的 `<img>`，
+            // 其热区由 lineTop/lineBottom 推导，真机上存在历史 padding 偏移 ⇒ 精确点击落空
+            // （被父视图判成翻页/弹菜单，用户反馈「点段评没反应」）。
+            // 这里只对 `bubble://` 图片做「行 y 附近」兜底，不扩大到普通图片。
+            handled = clickParagraphBubble(x, y)
+        }
         return handled
+    }
+
+    /**
+     * 段评气泡兜底命中：在点击位置**附近的任意行**里找 `bubble://` 图片列并触发其 click。
+     *
+     * 为什么不能复用 `touch()`：内联气泡的 `ImageColumn` 挂在**文本行**（`line.isImage=false`），
+     * 而 `TextLine.isTouch` 的 x 上界是 `lineEnd + 20dp`，图片列又按 `getPrimaryHorizontal`
+     * 推算热区，与 ImageSpan 实际绘制位置常有偏差 ⇒ 精确命中失败，点击落到父视图变成翻页/菜单。
+     *
+     * 这里改为按图片列的矩形（start..end 与 lineTop..lineBottom）做**容差命中**，
+     * 只对 `bubble://paragraph` 协议生效，不影响正文图片与文本选择。
+     */
+    private fun clickParagraphBubble(x: Float, y: Float): Boolean {
+        val tolX = 16f * resources.displayMetrics.density
+        val tolY = 12f * resources.displayMetrics.density
+        for (relativePos in 0..lastRelativePageIndex()) {
+            if (!isInRelativePage(x, relativePos)) continue
+            val offset = relativeOffset(relativePos)
+            val localX = x - pageHorizontalOffset(relativePos)
+            val page = relativePage(relativePos)
+            for (line in page.lines) {
+                if (y < line.lineTop + offset - tolY || y > line.lineBottom + offset + tolY) continue
+                for (column in line.columns) {
+                    if (column !is ImageColumn) continue
+                    if (!column.src.startsWith(BUBBLE_SRC_PREFIX)) continue
+                    if (localX < column.start - tolX || localX > column.end + tolX) continue
+                    return handleImageClick(column, false)
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * 图片列点击（原 `click()` 内联逻辑外提，供精确命中与图片行容差重试共用，行为保持一致）。
+     */
+    private fun handleImageClick(column: ImageColumn, debounceClick: Boolean): Boolean {
+        // 段评锚点：书源一般不给 `click` 规则（从 src 的 para/displayText 反查段号），
+        // 而下方默认分支在 `click` 为空时返回 false ⇒ 点击落到父视图被当成翻页/菜单
+        // （用户反馈「气泡点不动」）。这里对段评协议直接以延时哨兵交给书源 onImageClick。
+        if (!debounceClick && column.src.startsWith(BUBBLE_SRC_PREFIX)) {
+            callBack.clickImg("'$BUBBLE_CLICK_SENTINEL'", column.src)
+            return true
+        }
+        return when (AppConfig.clickImgWay) {
+            "1" -> { //预览图片
+                activity?.showDialogFragment(PhotoDialog(column.src, isBook = true))
+                true
+            }
+            "2" -> { //兼容处理
+                if (debounceClick) {
+                    false
+                } else if (ReadBook.book?.isOnLineTxt == true) {
+                    val click = column.click
+                    if (!click.isNullOrBlank()) {
+                        callBack.clickImg(click, column.src)
+                        true
+                    } else {
+                        callBack.oldClickImg(column.src)
+                    }
+                } else {
+                    false
+                }
+            }
+            "3" -> false //关闭
+            "4" -> { //双击
+                val click = column.click
+                if (doubleClick) {
+                    if (!click.isNullOrBlank()) {
+                        callBack.clickImg(click, column.src)
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            }
+            else -> { //默认点击
+                val click = column.click
+                if (!debounceClick && !click.isNullOrBlank()) {
+                    callBack.clickImg(click, column.src)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     private fun handleEpubNoteClick(x: Float, y: Float): Boolean? {
@@ -1115,10 +1201,13 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         val page = relativePage(selectStart.relativePagePos)
         page.getTextChapter().let { chapter ->
             ReadBook.book?.let { book ->
+                val chapterPos = chapter.getReadLength(page.index) +
+                        page.getPosByLineColumn(selectStart.lineIndex, selectStart.columnIndex)
                 return book.createBookMark().apply {
                     chapterIndex = page.chapterIndex
-                    chapterPos = chapter.getReadLength(page.index) +
-                            page.getPosByLineColumn(selectStart.lineIndex, selectStart.columnIndex)
+                    this.chapterPos = chapterPos
+                    // W3-4.2：同存源坐标（该章排版上下文缺失时保持 -1，消费侧回退渲染坐标）
+                    sourcePos = ReadBook.toSourcePositionOrNull(page.chapterIndex, chapterPos) ?: -1
                     chapterName = chapter.title
                     bookText = getSelectedText()
                 }

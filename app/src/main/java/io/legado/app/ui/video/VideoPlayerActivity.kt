@@ -10,9 +10,12 @@ import android.content.Context
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.view.WindowManager
 import android.view.textclassifier.TextClassifier
 import io.legado.app.lib.permission.Permissions
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SwapVert
@@ -57,9 +61,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.viewpager2.widget.ViewPager2
-import androidx.core.widget.NestedScrollView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
@@ -94,6 +99,7 @@ import io.legado.app.help.TextViewTagHandler
 import io.legado.app.help.WebCacheManager
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.player.PlaybackDiagnostics
 import io.legado.app.help.player.PlaybackErrorPolicy
 // add-dlna-cast：DLNA/UPnP 投屏（菜单入口 + 本地播放器控制通道 + 会话状态）
 import io.legado.app.help.dlna.CastPhase
@@ -102,6 +108,8 @@ import io.legado.app.help.dlna.PlayerControl
 import io.legado.app.help.exoplayer.FirstFramePreloader
 import io.legado.app.help.gsyVideo.ChoiceEpisodeDialog
 import io.legado.app.help.gsyVideo.EpisodePanelBinder
+import io.legado.app.help.gsyVideo.Exo2MediaPlayer
+import io.legado.app.help.gsyVideo.ExoPlayerManager
 import io.legado.app.help.gsyVideo.VideoPlayer
 import io.legado.app.help.player.ErrorMapper
 import io.legado.app.help.webView.PooledWebView
@@ -114,10 +122,14 @@ import io.legado.app.help.webView.WebJsExtensions.Companion.nameSource
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.lib.theme.themeUiPalette
+import io.legado.app.lib.theme.ThemeStore
+import io.legado.app.lib.theme.UiCorner
 import io.legado.app.model.VideoPlay
 import io.legado.app.model.VideoPlaybackQueue
 import io.legado.app.help.video.NextEpisodeResolver
 import io.legado.app.help.video.PlaybackMode
+import io.legado.app.help.video.UnsupportedEpisodesStore
 import io.legado.app.help.video.VideoPlaylistHolder
 import io.legado.app.help.video.VideoTrace
 import io.legado.app.service.VideoPlayService
@@ -137,6 +149,8 @@ import io.legado.app.ui.rss.search.RssSearchSourceHolder
 import io.legado.app.ui.rss.source.edit.RssSourceEditActivity
 import io.legado.app.ui.video.config.SettingsDialog
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.theme.UiStyleSpacing
+import io.legado.app.ui.theme.UiStyleStore
 import io.legado.app.ui.widget.components.AppDropdownMenu
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.components.MenuAction
@@ -221,9 +235,6 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
          */
         private const val LAYOUT_SWITCH_NOTICE_MS = 4000L
 
-        /** R7 / V4：选集标题可点击提示（多集时追加在「第X集 · 共Y集」之后） */
-        private const val EPISODE_PICKER_ARROW = " >"
-
         /** R10 / V6：听视频模式 CPU 唤醒锁（仅保持 CPU，不亮屏） */
         private const val LISTEN_WAKE_LOCK_TAG = "legado:videoListen"
         private const val LISTEN_WAKE_LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
@@ -294,15 +305,37 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
     // R3 沉浸竖滑风格：ViewPager2 相关
     // video-player-dual-layout D1：初值由持久化 layoutMode 决定（0=沉浸式 ViewPager，1=传统 legacy）
     private var useViewPagerMode = VideoPlay.layoutMode == 0
+
+    /**
+     * 播放器锁定态（由当前 VideoFragment 的锁按钮回调同步）。
+     * 锁定后必须同时关闭竖滑翻页与手势切集/换片，否则「锁定」只挡住了控件层，仍可上下滑动换内容。
+     */
+    private var isPlayerLocked = false
     private var videoPagerAdapter: VideoPagerAdapter? = null
     private var currentFragment: VideoFragment? = null
     internal var settingsPanel: VideoSettingsPanel? = null  // 阶段5：当前打开的设置面板引用
+
+    /** R-NS-46 播放统计浮层（只读，默认关闭；懒创建后挂到内容根视图）。 */
+    private var statsOverlay: PlayerStatisticsOverlay? = null
 
     /**
      * 传统布局内嵌选集面板绑定器（2026-10-25）：跨多次 rebind 复用同一实例，
      * 保证「正序/倒序」的用户选择在切集/刷新信息区后不丢失；分组与网格渲染与弹框共用同一实现。
      */
     private var episodePanelBinder: EpisodePanelBinder? = null
+
+    /**
+     * 2026-11-26 竞品式分屏：用户手动拖动过手柄后置 true，`onPrepared` 不再按视频比例覆盖高度。
+     */
+    private var userAdjustedSplit = false
+    /** 播放区占满时信息头/选集区是否已收起（拖动越过阈值才切换，供全屏返回时恢复）。 */
+    private var splitContentCollapsed = false
+    private var splitDragStartHeight = 0
+    private var splitDragStartRawY = 0f
+
+    /** 2026-11-26 简介折叠：默认 [introCollapsedLines] 行，点击展开全文。 */
+    private var introExpanded = false
+    private val introCollapsedLines = 3
     // P0-1.4: 视频播放错误对话框引用（防止重复弹窗）
     private var errorDialog: AlertDialog? = null
     private var initIntroView = false
@@ -313,6 +346,13 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
             view.revealOnFocusHint = false
         }
+        // 2026-11-26 竞品式简介折叠：默认 3 行省略，点击切换展开/收起。
+        // 关掉文本选择，否则点击会被选词手势吞掉（复制简介让位于展开/收起）。
+        view.maxLines = introCollapsedLines
+        view.ellipsize = TextUtils.TruncateAt.END
+        view.setTextIsSelectable(false)
+        view.isLongClickable = false
+        view.setOnClickListener { toggleIntroExpanded() }
         view
     }
     private var pooledWebView: PooledWebView? = null
@@ -581,6 +621,9 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         if (isNew) {
             // 每次新会话说起都从「未就绪」开始：被 onPause 取消时 onResume 依此补跑
             sessionReady = false
+            // P5：新会话按「起播静音」设置重新起算（清会话内记忆 + 清旧版落盘记忆键）
+            VideoPlay.sessionMutedOrNull = null
+            VideoPlay.migrateLegacyMuteMemory()
             intent.getStringExtra("videoUrl")?.let {
                 // CENC（AD-05）：直连 URL 播放不带 DRM 声明，先清上一会话残留
                 if (shouldClearCencForDirectUrl(it)) VideoPlay.clearCenc()
@@ -836,7 +879,8 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             isUserInputEnabled = pagerUserInputEnabled(
                 mode = VideoPlay.playbackModeState.mode,
                 isSinglePage = isSinglePage,
-                listSize = VideoPlay.rssArticles?.size ?: 0
+                listSize = VideoPlay.rssArticles?.size ?: 0,
+                locked = isPlayerLocked,
             )
             adapter = videoPagerAdapter
             pageChangeCallback = object : ViewPager2.OnPageChangeCallback() {
@@ -906,6 +950,10 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         binding.legacyContainer.visible()
         updateSourceDependentMenu()
         setupPlayerView()
+        // P3（2026-11-25）：传统布局选集只保留页内内嵌分组面板，
+        // GSY 控制条的「选集/下一集」是重复入口 —— 实例级抑制，不影响沉浸式
+        binding.playerView.episodesUiSuppressed = true
+        binding.playerView.applyEpisodeUiSuppression()
         bindLegacyActions()
         bindLegacyInfo()
         composeTitle = VideoPlay.videoTitle ?: ""
@@ -924,12 +972,11 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
                 toastOnUi(getString(R.string.video_no_play_url))
                 return@setOnClickListener
             }
-            val taskType = if (url.endsWith(".m3u8")) {
-                io.legado.app.service.DownloadTaskType.HLS
-            } else {
-                io.legado.app.service.DownloadTaskType.DIRECT
-            }
-            io.legado.app.model.Download.start(this, url, VideoPlay.videoTitle ?: "", taskType, VideoPlay.currentPlayHeaders)
+            // 下载类型交下载层按 URL 自动判定：m3u8 常带 query/token 且可能大写扩展名，
+            // 旧 endsWith(".m3u8") 会误判为直链 ⇒ 下载到的是清单文本（与 VideoFragment 的 contains 口径一致）
+            io.legado.app.model.Download.start(
+                this, url, VideoPlay.videoTitle ?: "", null, VideoPlay.currentPlayHeaders
+            )
             toastOnUi(getString(R.string.action_download))
         }
         // 收藏：复用沉浸式同一链（已收藏弹编辑框，未收藏先收藏）
@@ -939,8 +986,8 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         binding.actionNext.setOnClickListener { switchLegacyFilm(+1) }
         // 悬浮窗：复用既有双分支实现（legacy 自动取 playerView）
         binding.actionFloat.setOnClickListener { startFloatingWindow() }
-        // 设置：BottomSheet 面板（与沉浸式同一组件，host=PLAYER_PAGE）
-        binding.actionSettings.setOnClickListener { showLegacySettingsPanel() }
+        // 设置：AD-22 传统布局只保留单一设置入口——齿轮直接开配置弹框（与更多菜单原项同源）
+        binding.actionSettings.setOnClickListener { openSettingsDialog() }
         // add-dlna-cast AD-05 兜底②：投屏中状态条 —— 面板被关/通知被清后用户仍能看到并回到面板
         lifecycleScope.launch {
             DlnaCastManager.state.collect { st ->
@@ -956,13 +1003,12 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         binding.dlnaCastBanner.setOnClickListener { openCastPanel() }
     }
 
-    /** W2-B2：打开设置面板（镜像 VideoFragment.showSettingsPanel 的 Activity 版） */
-    private fun showLegacySettingsPanel() {
-        val panel = VideoSettingsPanel.newInstance()
-        panel.playerView = playerView
-        panel.callback = this
-        settingsPanel = panel
-        panel.show(supportFragmentManager, VideoSettingsPanel.TAG)
+    /** AD-22：传统布局唯一设置入口——配置弹框（含布局/播放设置，切换布局即时重建续播）。 */
+    private fun openSettingsDialog() {
+        showDialogFragment(SettingsDialog(this).apply {
+            onLayoutModeSelected = { target -> requestLayoutModeSwitch(target) }
+            onSrRebuildRequested = { onSrRebuildRequested() }
+        })
     }
 
     /**
@@ -1406,6 +1452,8 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
      * `VideoPlay.dispatchVerticalSwitch` 按会话模式分派（FEED=换作品 / SERIES=切本剧集数）。
      */
     fun onBookVerticalFling(velocityY: Float) {
+        // 锁定态不响应上下滑切集/换片（P-01 的补强：手势层与 ViewPager 两条路都要挡住）
+        if (isPlayerLocked) return
         if (!useViewPagerMode) return
         // 书源与「有集数上下文的订阅源」都可能走到这里；两者都没有则无事可做
         if (VideoPlay.book == null && VideoPlay.rssArticles.isNullOrEmpty() &&
@@ -1444,9 +1492,165 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         isViewInitialized = true
         viewModel.upStarMenuData.observe(this) { upStarMenu() }
         binding.root.setBackgroundColor(backgroundColor)
+        applyInfoCardStyle()
+        initLegacySplitUI()
         // P0-1: 统一 ViewPager2 模式，旧版 UI 初始化全部移除
         // Fragment 自行管理播放器和控件，设置面板由 VideoSettingsPanel 提供
         // 返回按钮由 Compose 顶栏 initComposeTopBar 的 onNavClick 直接委托 onBackPressedDispatcher
+    }
+
+    /**
+     * 2026-11-26 竞品式重做：信息区**不再套卡片圆角框**（用户反馈"顶部图片区域非要包一个框"）。
+     *
+     * 背景保持页面底色，仅靠 `data` / `chapters_container` 各自的 16dp 外边距形成留白；
+     * 历史版本在此处给两块加卡片底色与内边距，既造成双层边距、又让选集贴边，故移除。
+     * 同时清理可能残留的旧背景/内边距（切布局、换主题后重入）。
+     */
+    private fun applyInfoCardStyle() {
+        binding.legacyHeader.background = null
+        binding.legacyHeader.setPadding(0, 0, 0, 0)
+        binding.data.background = null
+        binding.data.setPadding(0, 0, 0, 0)
+        binding.chaptersContainer.background = null
+        binding.chaptersContainer.setPadding(0, 0, 0, 0)
+    }
+
+    /**
+     * 2026-11-26 竞品式上下分屏：
+     * - 18dp 手柄按住上下拖动，实时改播放区高度（可用高 22%~50%，下限另保 96dp）
+     * - 信息头设限高，保证下方 weight=1 的选集网格永远留有空间
+     */
+    private fun initLegacySplitUI() {
+        val density = resources.displayMetrics.density
+        // 短杠配色取主题主文字色（K1 token，不写字面色值）：白底黑杠 / 夜间白杠都可见
+        val barColor = ThemeStore.textColorPrimary(this)
+        binding.splitHandleBar.background = UiCorner.opaqueRounded(barColor, 2.5f * density)
+        binding.splitHandle.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    splitDragStartHeight = binding.playerSlot.height
+                    splitDragStartRawY = event.rawY
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    applyPlayerSlotHeight(
+                        splitDragStartHeight + (event.rawY - splitDragStartRawY).toInt()
+                    )
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // 用户手动调过比例：之后 onPrepared 不再按视频比例覆盖（切集沿用用户高度）
+                    if (binding.playerSlot.height != splitDragStartHeight) {
+                        userAdjustedSplit = true
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
+        binding.legacyContainer.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
+            updateHeaderMaxHeight()
+            // 可用高变化（顶栏/投屏条显隐、全屏返回）时，未被用户调整过则按新可用高重新夹取
+            if (!userAdjustedSplit && bottom != oldBottom) {
+                applyPlayerSlotHeight(binding.playerSlot.height)
+            }
+        }
+    }
+
+    /**
+     * 把播放区高度夹到 [可用高 22%, 上限] 后应用（下限另保 96dp）。
+     *
+     * 2026-11-26 用户诉求：手柄要能一路拖到「最下方按钮区上方」，把详情/选集整块遮掉，
+     * 因此上限不再是 50%，而是 `可用高 - 手柄 - 底部按钮区`；到达该区间后信息头与选集区
+     * 一并收起（只留手柄与按钮），拖回去再恢复。
+     */
+    private fun applyPlayerSlotHeight(target: Int) {
+        if (target <= 0) return
+        val density = resources.displayMetrics.density
+        val available = binding.legacyContainer.height.takeIf { it > 0 }
+            ?: resources.displayMetrics.heightPixels
+        val handleHeight = binding.splitHandle.height.takeIf { it > 0 } ?: (28 * density).toInt()
+        val actionsHeight = binding.legacyActions.height.takeIf { it > 0 } ?: (52 * density).toInt()
+        val maxPlayer = (available - handleHeight - actionsHeight).coerceAtLeast(0)
+        var height = clampDragPlayerHeight(
+            targetHeight = target,
+            availableHeight = available,
+            minAbsolutePx = (96 * density).toInt(),
+            maxLimitPx = maxPlayer,
+        )
+        // 剩余空间放不下「选集头 + 两行格子」时收起信息区，并把画面补满到按钮区上方（不留空白）；
+        // 恢复阈值额外 +48dp 形成滞回，避免在临界点反复闪烁。
+        val barHeight = binding.legacyEpisodeBar.height.takeIf { it > 0 } ?: (34 * density).toInt()
+        val minGridPx = (84 * density).toInt()
+        val collapseThreshold = barHeight + minGridPx
+        val expandThreshold = collapseThreshold + (48 * density).toInt()
+        val remaining = available - height - handleHeight - actionsHeight
+        val collapse = if (splitContentCollapsed) {
+            remaining < expandThreshold
+        } else {
+            remaining < collapseThreshold
+        }
+        if (collapse) height = maxPlayer.coerceAtLeast(height)
+        val lp = binding.playerSlot.layoutParams
+        if (lp.height != height) {
+            lp.height = height
+            binding.playerSlot.layoutParams = lp
+        }
+        // 播放器本体同步高度：player_slot 固定高后若子视图仍是旧高度，缩小时画面会被裁、放大时留黑块。
+        // 这里只改容器高度，画面仍由 GSY 按片源比例居中/适配渲染，不做拉伸。
+        val playerLp = binding.playerView.layoutParams
+        if (playerLp.height != height) {
+            playerLp.height = height
+            binding.playerView.layoutParams = playerLp
+        }
+        if (collapse != splitContentCollapsed) {
+            splitContentCollapsed = collapse
+            val visibility = if (collapse) View.GONE else View.VISIBLE
+            binding.headerScroll.visibility = visibility
+            binding.legacyEpisodeBar.visibility = visibility
+            binding.legacyEpisodeHost.visibility = visibility
+        }
+        // 播放区变化后剩余高变了，信息头限高同步刷新
+        updateHeaderMaxHeight()
+    }
+
+    /**
+     * 信息头限高：min(45% 可用高, 可用高 - 播放区 - 手柄 - 选集头 - 底部操作栏 - 两行格子 84dp)。
+     *
+     * 必须扣除播放区与各固定块：否则播放区 + 头部会超过可用高，把选集网格压成 0。
+     * 播放区已占满（信息区被收起）时限高归 0。
+     */
+    private fun updateHeaderMaxHeight() {
+        val available = binding.legacyContainer.height
+        if (available <= 0) return
+        val density = resources.displayMetrics.density
+        val playerHeight = binding.playerSlot.height
+        val handleHeight = binding.splitHandle.height.takeIf { it > 0 } ?: (28 * density).toInt()
+        val barHeight = binding.legacyEpisodeBar.height.takeIf { it > 0 } ?: (34 * density).toInt()
+        val actionsHeight = binding.legacyActions.height.takeIf { it > 0 } ?: (52 * density).toInt()
+        val minGridPx = (84 * density).toInt()
+        val max = if (splitContentCollapsed) {
+            0
+        } else {
+            minOf(
+                (available * 0.45f).toInt(),
+                available - playerHeight - handleHeight - barHeight - actionsHeight - minGridPx
+            )
+        }
+        binding.headerScroll.maxHeight = max.coerceAtLeast(0)
+    }
+
+    /** 2026-11-26 简介展开/收起（默认 [introCollapsedLines] 行省略，点击切换）。 */
+    private fun toggleIntroExpanded() {
+        if (introTextView.text.isNullOrBlank()) return
+        introExpanded = !introExpanded
+        introTextView.maxLines = if (introExpanded) Int.MAX_VALUE else introCollapsedLines
+        introTextView.ellipsize = if (introExpanded) null else TextUtils.TruncateAt.END
+        introTextView.scrollTo(0, 0)
+        binding.tvIntroContainer.requestLayout()
     }
 
     /**
@@ -1475,7 +1679,11 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
                             }
                         }
                         if (showRefresh) {
-                            IconButton(onClick = { recreate() }) {
+                            IconButton(onClick = {
+                                // CT-02：先失效当前集解析缓存，再重建页面（否则仍复用失效地址）
+                                VideoPlay.invalidateChapterSource()
+                                recreate()
+                            }) {
                                 Icon(
                                     imageVector = Icons.Filled.Refresh,
                                     contentDescription = getString(R.string.refresh)
@@ -1562,17 +1770,7 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
                 onClick = { openCastPanel() }
             )
         }
-        // 配置设置
-        actions += MenuAction(
-            icon = Icons.Filled.Settings,
-            title = getString(R.string.config_settings),
-            onClick = {
-                // video-player-dual-layout：设置弹框内切换布局模式 → 即时重建续播（R7）
-                showDialogFragment(SettingsDialog(this).apply {
-                    onLayoutModeSelected = { target -> requestLayoutModeSwitch(target) }
-                })
-            }
-        )        // 登录（源配置了登录地址才显示）
+        // 登录（源配置了登录地址才显示）
         if (showLogin) {
             actions += MenuAction(
                 icon = Icons.Filled.Login,
@@ -1612,6 +1810,12 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             title = getString(R.string.edit_book_source),
             onClick = { editSource() }
         )
+        // 播放统计（R-NS-46，只读浮层，默认关）
+        actions += MenuAction(
+            icon = Icons.Filled.Speed,
+            title = "播放统计",
+            onClick = { toggleStatsOverlay() }
+        )
         // 日志
         actions += MenuAction(
             icon = Icons.Filled.Info,
@@ -1619,6 +1823,92 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             onClick = { showDialogFragment<AppLogDialog>() }
         )
         return actions
+    }
+
+    /**
+     * R-NS-46：切换播放统计浮层（只读，默认关）。
+     *
+     * 懒创建后挂到 Activity 内容根视图（`android.R.id.content` 恒为 FrameLayout，不依赖 `activity_video_player.xml` 结构，
+     * 满足「禁止重排布局」约束）。切集/换播放器由浮层内 `sessionToken` 代次自动作废旧帧。
+     */
+    private fun toggleStatsOverlay() {
+        val host = findViewById<FrameLayout>(android.R.id.content) ?: return
+        val overlay = statsOverlay ?: PlayerStatisticsOverlay(this).also {
+            host.addView(
+                it,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            statsOverlay = it
+        }
+        if (overlay.isShowing) {
+            overlay.hide()
+            return
+        }
+        overlay.bind(binding.playerView, PlayerStatsSource { readCurrentPlayerStats() })
+        overlay.show()
+    }
+
+    /**
+     * 读取当前播放器只读快照（R3.1）。
+     *
+     * 数据链：`VideoPlayer` → `ExoVideoManager` → `Exo2MediaPlayer.exoPlayerInstance`（internal，同模块可访问）→
+     * ExoPlayer 公共 API。渲染帧/丢帧当前链路未导出（`Exo2MediaPlayer` 无公开访问器，追加访问器属跨窗口范围）⇒
+     * 返回 -1 由浮层显示「—」，不伪造数据。全程 runCatching，任何异常都不影响播放。
+     */
+    private fun readCurrentPlayerStats(): PlayerStats {
+        val exo = runCatching {
+            // 访问链（GSY 11.3.0 实测）：ExoVideoManager.player 是 IPlayerManager → ExoPlayerManager.getMediaPlayer()
+            // → Exo2MediaPlayer.exoPlayerInstance。不能直接强转 manager.player（那是 IPlayerManager，非 MediaPlayer）。
+            val manager = binding.playerView.getGSYVideoManager()
+            val playerManager = manager.player as? ExoPlayerManager
+            (playerManager?.getMediaPlayer() as? Exo2MediaPlayer)?.exoPlayerInstance
+        }.getOrNull() ?: return PlayerStats(available = false)
+        val token = System.identityHashCode(exo)
+        return runCatching {
+            val stateText = when (exo.playbackState) {
+                Player.STATE_IDLE -> "空闲"
+                Player.STATE_BUFFERING -> "缓冲中"
+                Player.STATE_READY -> if (exo.isPlaying) "播放中" else "暂停"
+                Player.STATE_ENDED -> "已结束"
+                else -> "未知"
+            }
+            var decoder = ""
+            var bitrateKbps = 0
+            var width = 0
+            var height = 0
+            exo.currentTracks.groups.forEach { group ->
+                if (group.type == C.TRACK_TYPE_VIDEO && group.isSupported) {
+                    val format = group.getTrackFormat(0)
+                    decoder = format.codecs ?: format.sampleMimeType ?: ""
+                    bitrateKbps = if (format.bitrate > 0) format.bitrate / 1000 else 0
+                    if (format.width > 0 && format.height > 0) {
+                        width = format.width
+                        height = format.height
+                    }
+                }
+            }
+            val size = exo.videoSize
+            if (size.width > 0 && size.height > 0) {
+                width = size.width
+                height = size.height
+            }
+            val bufferMs = (exo.bufferedPosition - exo.currentPosition).coerceAtLeast(0L)
+            PlayerStats(
+                sessionToken = token,
+                available = true,
+                state = stateText,
+                decoder = decoder,
+                bitrateKbps = bitrateKbps,
+                bufferMs = bufferMs,
+                renderedFrames = -1L,
+                droppedFrames = -1L,
+                videoWidth = width,
+                videoHeight = height
+            )
+        }.getOrElse { PlayerStats(sessionToken = token, available = false) }
     }
 
     // ==================== 下拉菜单动作实现（迁移自 onCompatOptionsItemSelected） ====================
@@ -2063,7 +2353,8 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             ?: EpisodePanelBinder(
                 context = this,
                 container = binding.episodePanel.root,
-                maxGridHeightPx = null, // 内嵌：随内容展开，由 legacy_scroll 滚动
+                maxGridHeightPx = null, // 内嵌：网格独占剩余高度，由 RecyclerView 自身滚动
+                orderToggleOverride = binding.tvEpisodeOrder, // 倒序固定在「选集」标题行
                 onSelect = { position -> selectEpisodeAt(position) },
             ).also { episodePanelBinder = it }
         panel.bind(
@@ -2071,6 +2362,10 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             initialSelection = current,
             showHeader = false, // 外层已有「选集 · 第X集 · 共Y集」标题
             groupRowTopPaddingDp = 4,
+            // P-04 / 9.6.4：已知不可播集置灰（订阅源 book 为空 ⇒ 空集，不置灰）
+            unsupportedIndexes = UnsupportedEpisodesStore.unsupportedIndexes(
+                VideoPlay.book?.bookUrl ?: ""
+            ),
         )
         if (bookEpisodes != null) {
             // 缓存角标是 IO 任务（列举缓存目录 + .mp4 名比对），完成后再回主线程刷新
@@ -2147,17 +2442,21 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
      * F183（2026-09-21）：选集区块标题的位置计数（「选集 · 第3集 · 共36集」）。
      * 索引越界钳制后再拼串，避免异步列表变更期间出现「第 0 集 / 超出总数」的失真文案。
      *
-     * video-cache-and-multiep R7 / V4：多集时追加「 ▾」并把标题做成选集弹框入口
-     * （传统模式与沉浸式左下角同一交互：分组 + 集数网格，见 [showEpisodePicker]）。
+     * P3（2026-11-25 用户反馈）：标题改为**纯展示**——传统布局选集入口已收敛到页内
+     * 内嵌分组面板（[bindInlineEpisodePanel]），点击标题再弹一层列表属重复入口，故去掉点击与箭头。
+     * 沉浸式左下角的选集入口不受影响（走 `VideoFragment` 自己的点击链）。
      */
     private fun upEpisodeLabelPosition(episodeIndex: Int, total: Int) {
         if (total <= 0) return
         val safeIndex = episodeIndex.coerceIn(0, total - 1)
-        val indicator = getString(R.string.video_playlist_position_episode, safeIndex + 1, total)
-        binding.tvEpisodeLabel.text = getString(R.string.video_section_episodes) +
-            " · " + indicator + if (total > 1) EPISODE_PICKER_ARROW else ""
-        binding.tvEpisodeLabel.isClickable = total > 1
-        binding.tvEpisodeLabel.setOnClickListener { showEpisodePicker() }
+        // 2026-11-26：优先用当前集标题里的真实集号（目录可能非 1 起始，如 4..60），取不到回退序号制
+        val realNo = VideoPlay.episodes?.getOrNull(safeIndex)?.title
+            ?.let { Regex("(\\d+)").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+        val indicator = getString(R.string.video_playlist_position_episode, realNo ?: (safeIndex + 1), total)
+        // 2026-11-26：固定选集头右侧进度（原「选集 · …」标题改由 XML 静态「选集」承担）
+        binding.tvEpisodeProgress.text = indicator
+        binding.tvEpisodeLabel.isClickable = false
+        binding.tvEpisodeLabel.setOnClickListener(null)
     }
 
     /**
@@ -2173,7 +2472,29 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
      * 的双重空档导致上滑无任何响应。
      */
     internal fun shouldHandleVerticalFling(): Boolean =
-        useViewPagerMode && !binding.viewPager.isUserInputEnabled
+        !isPlayerLocked && useViewPagerMode && !binding.viewPager.isUserInputEnabled
+
+    /**
+     * 锁按钮状态同步（VideoFragment.setVideoLocked 回调）。
+     *
+     * 锁定：竖滑翻页立刻关闭，ViewPager 不再消费上下滑；
+     * 解锁：按当前播放模式恢复（SERIES/单页仍禁翻页，FEED 有列表才允许）。
+     */
+    internal fun onPlayerLockChanged(locked: Boolean) {
+        if (isPlayerLocked == locked) return
+        isPlayerLocked = locked
+        applyPagerInputState()
+    }
+
+    /** 按当前模式 + 锁定态刷新 ViewPager 竖滑开关（唯一口径） */
+    private fun applyPagerInputState() {
+        binding.viewPager.isUserInputEnabled = pagerUserInputEnabled(
+            mode = VideoPlay.playbackModeState.mode,
+            isSinglePage = VideoPlay.singleUrl || VideoPlay.book != null,
+            listSize = VideoPlay.rssArticles?.size ?: 0,
+            locked = isPlayerLocked,
+        )
+    }
 
     /**
      * 多集选集弹框（video-cache-and-multiep R7 / AD-03）。
@@ -2252,6 +2573,8 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             currentIndex,
             liveIndex,
             cachedIndexes,
+            // P-04 / 9.6.4：弹框与内嵌面板共用同一置灰口径
+            UnsupportedEpisodesStore.unsupportedIndexes(VideoPlay.book?.bookUrl ?: ""),
         )
         dialog.show()
     }
@@ -2267,12 +2590,8 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             // 2026-10-25：内嵌面板高亮跟随（切线路/切集后同步）
             episodePanelBinder?.updateSelection(VideoPlay.rssEpisodeIndex)
         }
-        // §12.6/§12.9：模式可能已降级（SERIES→SINGLE），翻页能力随之刷新
-        binding.viewPager.isUserInputEnabled = pagerUserInputEnabled(
-            mode = VideoPlay.playbackModeState.mode,
-            isSinglePage = VideoPlay.singleUrl || VideoPlay.book != null,
-            listSize = VideoPlay.rssArticles?.size ?: 0
-        )
+        // §12.6/§12.9：模式可能已降级（SERIES→SINGLE），翻页能力随之刷新（锁定态同样生效）
+        applyPagerInputState()
     }
 
     private fun showVolumes(volumes: List<BookChapter>) {
@@ -2313,12 +2632,10 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         recyclerView.postDelayed({
             val adapter = recyclerView.adapter as? ChapterAdapter
             adapter?.updateSelectedPosition(index)
-            // video-source-dual-track AD-04：集数区已并入 legacy_scroll 整体滚动
-            // （layout_height=wrap_content + nestedScrollingEnabled=false），RecyclerView 自身滚动范围≈0，
-            // 原 LinearSmoothScroller 定位在此形态下失效；改为计算目标子项在滚动容器内的偏移并滚动父容器。
-            val scrollContainer = findViewById<NestedScrollView>(R.id.legacy_scroll)
+            // 2026-11-26：集数定位改在限高信息头内滚动（原 legacy_scroll 已拆分为 header_scroll + 独立网格）
+            val scrollContainer = binding.headerScroll
             val targetChild = recyclerView.layoutManager?.findViewByPosition(index)
-            if (scrollContainer != null && targetChild != null) {
+            if (targetChild != null) {
                 scrollContainer.smoothScrollTo(0, offsetInAncestor(targetChild, scrollContainer))
             }
         }, 200)
@@ -2389,8 +2706,11 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
                 // video-player-dual-layout W2-B1：传统布局全屏同步隐藏 Compose 顶栏（与沉浸式 F1 真全屏一致）
                 binding.composeTopBar.gone()
                 supportActionBar?.hide()
-                binding.chaptersContainer.gone()
-                binding.data.gone()
+                // 2026-11-26：隐藏限高信息头 + 分屏手柄 + 固定选集头/网格（GSY 全屏会把播放器移入全屏窗口）
+                binding.headerScroll.gone()
+                binding.splitHandle.gone()
+                binding.legacyEpisodeBar.gone()
+                binding.legacyEpisodeHost.gone()
                 binding.legacyActions?.gone()
                 playerView.startWindowFullscreen(this, false, false)
             }
@@ -2409,7 +2729,13 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
                 supportActionBar?.show()
                 // video-player-dual-layout W3（用户反馈③）：所有源类型统一恢复 data+按钮区
                 // （原 book 分支才恢复 data，订阅源全屏返回后信息区/按钮区丢失）
-                binding.data.visible()
+                // 2026-11-26：信息头/分屏手柄/固定选集头与网格同步恢复；播放区占满时保持收起态
+                binding.splitHandle.visible()
+                if (!splitContentCollapsed) {
+                    binding.headerScroll.visible()
+                    binding.legacyEpisodeBar.visible()
+                    binding.legacyEpisodeHost.visible()
+                }
                 binding.legacyActions.visible()
                 if (VideoPlay.book != null) {
                     binding.chaptersContainer.visible()
@@ -2481,8 +2807,11 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         val videoWidth = playerView.currentVideoWidth
         val videoHeight = playerView.currentVideoHeight
         val height = if (videoWidth > 0 && videoHeight > 0) (screenWidth * videoHeight / videoWidth) else (screenWidth * 9 / 16) //默认16:9
-        //高度不超过一半屏幕
-        layoutParams.height = if (height < screenHeight / 2) height else screenHeight / 2
+        // 8F.4.10：竖屏视频 22%~50% 屏高、横屏保持 16:9（仅 50% 上界）—— 与 onPrepared 回填同口径
+        // 2026-11-26：用户拖动过分屏手柄后不再覆盖其高度
+        if (!userAdjustedSplit) {
+            layoutParams.height = clampPlayerHeight(height, screenHeight, VideoPlay.isPortraitVideo)
+        }
         playerView.layoutParams = layoutParams
         playerView.isNeedOrientationUtils = false //关闭自带的屏幕方向控制
         // video-player-dual-layout W2-B1（用户反馈①）：全屏按钮常显并移到倍速按钮之前（底部控制栏右下区域）
@@ -2505,6 +2834,9 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         }
         playerView.fullscreenButton.setOnClickListener { toggleFullScreen() }
         playerView.setBackFromFullScreenListener { toggleFullScreen() }
+        // 2026-11-26：播放器高度落定后刷新信息头限高（首次布局时 player_slot 高度还是 0，
+        // 若只在容器 bottom 变化时刷新，会把头部上限算大、压掉选集网格）
+        playerView.post { updateHeaderMaxHeight() }
         playerView.setVideoAllCallBack(object : GSYSampleCallBack() {
             @SuppressLint("SourceLockedOrientationActivity")
             override fun onPrepared(url: String?, vararg objects: Any?) {
@@ -2534,9 +2866,12 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
                         val height = (parentWidth * aspectRatio).toInt()
                         val displayMetrics = resources.displayMetrics
                         val screenHeight = displayMetrics.heightPixels
-                        //高度不超过一半屏幕
-                        layoutParams.height = if (height < screenHeight / 2) height else screenHeight / 2
-                        playerView.layoutParams = layoutParams
+                        // 8F.4.10：竖屏 22%~50% 屏高；横屏 16:9 仅设 50% 上界（防超高视频顶掉信息区）
+                        // 2026-11-26：用户手动拖动过分屏手柄时保持其高度
+                        if (!userAdjustedSplit) {
+                            layoutParams.height = clampPlayerHeight(height, screenHeight, isPortraitVideo)
+                            playerView.layoutParams = layoutParams
+                        }
                     }
                 }
             }
@@ -2679,6 +3014,18 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
      */
     override fun onLayoutModeSelected(target: Int) {
         requestLayoutModeSwitch(target)
+    }
+
+    /**
+     * video-super-resolution B-04：关闭超分 → 重建实例彻底移除 GL 效果链。
+     *
+     * media3 1.10.1 无 clearVideoEffects；空列表注入同样会保留/激活 GL VideoGraph。
+     * 因此按设计先保存进度，再重建 Activity（播放器实例随之重建，效果链自然清空），
+     * 新实例按 `VideoPlay` 进度续播。
+     */
+    override fun onSrRebuildRequested() {
+        VideoPlay.saveRead()
+        recreate()
     }
 
     override fun observeLiveBus() {
@@ -2957,17 +3304,42 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         )
         // AD-03: 接入 ErrorMapper 获取用户友好错误提示
         val userError = ErrorMapper.map(errorInfo)
+        // CT-01：确定性不可解码（ByteVC2/VVC 等）不给「重试」（换线/重试必然复现）
+        val unsupportedCodec = io.legado.app.help.video.VideoPlaybackPipeline
+            .isUnsupportedCodec(VideoPlay.cencCodec)
         errorDialog = alert(title = getString(userError.titleResId), message = getString(userError.messageResId)) {
-            positiveButton(getString(R.string.retry)) {
-                // F2 决策日志：用户手动重试
-                AppLog.put("降级决策: ExoPlayer 重试(user choice), title=$title")
-                retryCurrentPlayback()
+            if (!unsupportedCodec) {
+                positiveButton(getString(R.string.retry)) {
+                    // F2 决策日志：用户手动重试
+                    AppLog.put("降级决策: ExoPlayer 重试(user choice), title=$title")
+                    retryCurrentPlayback()
+                }
             }
             if (browserUrl != null) {
                 negativeButton(getString(R.string.open_in_browser)) {
                     AppLog.put("降级决策: ExoPlayer→系统浏览器(user choice), title=$title, urlLen=${browserUrl.length}")
                     openInSystemBrowser(browserUrl)
                 }
+            }
+            // CT-06：导出脱敏诊断（含错误大类/线路/预算/冷却/最近日志；不含完整 URL 与 key）
+            neutralButton(getString(R.string.export_playback_diagnostics)) {
+                val text = PlaybackDiagnostics.build(
+                    PlaybackDiagnostics.Snapshot(
+                        playerState = if (VideoPlay.videoUrl.isNullOrBlank()) "no_url" else "error",
+                        kind = VideoPlay.lastPlaybackErrorKind,
+                        routeIndex = VideoPlay.rssRouteIndex,
+                        routeCount = VideoPlay.rssRoutes?.size ?: 0,
+                        attempts = VideoPlay.routeSelfHealSession.attempts,
+                        coolingDown = VideoPlay.routeSelfHealSession.isCoolingDown(),
+                        errorInfo = errorInfo,
+                        cencCodec = VideoPlay.cencCodec,
+                        hasKey = VideoPlay.cencKeyTransient != null,
+                        logs = AppLog.logs.take(PlaybackDiagnostics.MAX_LOG_LINES)
+                            .map { "${it.level}: ${it.message}" }
+                    )
+                )
+                sendToClip(text)
+                toastOnUi(getString(R.string.copied_to_clipboard))
             }
         }
     }
@@ -3121,6 +3493,8 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
      */
     internal fun onListenModeChanged(enable: Boolean) {
         if (enable) acquireListenWakeLock() else releaseListenWakeLock()
+        // 听视频画面 alpha=0 仍会解码：立即挂起超分，避免对不可见画面空烧 GPU（design §3.4 规则 6）
+        io.legado.app.help.exoplayer.sr.SrSessionRegistry.active()?.setActive(!enable)
     }
 
     /** PARTIAL_WAKE_LOCK：仅保持 CPU 唤醒（不亮屏），最长 6 小时自动过期兜底 */
@@ -3152,11 +3526,17 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             "mode" to if (useViewPagerMode) "viewpager" else "legacy"
         )
         releaseListenWakeLock()
+        // R-NS-46：先停掉播放统计浮层轮询并移除视图，避免销毁后 Handler 回调泄漏
+        statsOverlay?.detach()
+        statsOverlay = null
         // app-stability-round2 P2-2: 先取消抓取协程（含嗅探 WebView），再释放播放器资源
         // 根因：原顺序 destroyWeb 先执行、stopLoading 后置，嗅探协程取消时序混乱，且 runCatching 误捕获 CancellationException
         // 修复：stopLoading 提前到最前，协程取消后 BackstageWebView.invokeOnCancellation 主动销毁嗅探 WebView
         VideoPlay.stopLoading()
         destroyWeb()
+        // 进度必须在 super.onDestroy() 之前结算：ViewPager2 模式下 super 会触发 Fragment
+        // 释放播放器，此时 currentPosition 已归零，晚存会把断点覆写为 0。
+        VideoPlay.saveRead()
         super.onDestroy()
         // P0-1.4: 清理错误对话框，防止窗口泄漏
         errorDialog?.dismiss()
@@ -3164,7 +3544,6 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         if (initGetter) {
             glideImageGetter.clear()
         }
-        VideoPlay.saveRead()
         // R3: ViewPager2 模式下旧 playerView 未使用，Fragment 自行管理释放
         if (!useViewPagerMode) {
             playerView.getCurrentPlayer().release()
@@ -3184,4 +3563,55 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         pooledWebView?.let { WebViewPool.release(it) }
         pooledWebView = null
     }
+}
+
+/**
+ * 8F.4.10（P-06c）视频区高度约束：竖屏视频 22%~50% 屏高，横屏视频保持 16:9（仅设 50% 上界）。
+ *
+ * 抽成顶层纯函数的原因：`setupPlayerView()` 与 `onPrepared`（真实比例回填）两处都要用同一口径，
+ * 且该口径可在 JVM 单测直接断言边界值（无需构造 Activity / 播放器）。
+ *
+ * @param computedHeight 按视频宽高比算出的高度（横屏为 16:9 兜底值）
+ * @param screenHeight 当前屏幕高度（px）
+ * @param isPortraitVideo 是否竖屏视频（aspectRatio > 1.2，与既有判定同源）
+ */
+internal fun clampPlayerHeight(
+    computedHeight: Int,
+    screenHeight: Int,
+    isPortraitVideo: Boolean,
+): Int {
+    if (screenHeight <= 0) return computedHeight
+    // 横屏片源保持 16:9 计算值，仅设 50% 上界
+    if (!isPortraitVideo) return computedHeight.coerceAtMost(screenHeight / 2)
+    // 2026-11-26 竞品口径：竖版片源默认盒高最多 42%（原 50% 会把选集网格挤到几乎不可见），
+    // 下界保持 22%；用户仍可用分屏手柄在 22%~50% 之间手动放大
+    val min = (screenHeight * 0.22f).toInt()
+    val max = (screenHeight * 0.42f).toInt()
+    return computedHeight.coerceIn(min, max)
+}
+
+/**
+ * 2026-11-26 分屏拖拽高度约束（与竞品 `splitTopHeight` 同口径，上限按页面放开）：
+ * 播放区高度夹在 `[max(minAbsolutePx, 22%×可用高), maxLimitPx]`；未指定上限时按 50%。
+ *
+ * @param targetHeight 拖动后的目标高度（px）
+ * @param availableHeight 播放页内容区可用高度（px，已扣顶栏/投屏条）
+ * @param minAbsolutePx 绝对下限（96dp 换算值），保证画面不被压成一条
+ * @param maxLimitPx 页面允许的最大高度（传统播放页传「可用高 - 手柄 - 底部按钮区」，
+ *   使用户可把手柄拖到按钮区上方、遮掉详情与选集）；<=0 时回退 50% 口径
+ */
+internal fun clampDragPlayerHeight(
+    targetHeight: Int,
+    availableHeight: Int,
+    minAbsolutePx: Int,
+    maxLimitPx: Int = 0,
+): Int {
+    if (availableHeight <= 0) return targetHeight.coerceAtLeast(0)
+    val max = if (maxLimitPx > 0) {
+        maxLimitPx.coerceAtMost(availableHeight)
+    } else {
+        (availableHeight * 0.5f).toInt()
+    }
+    val min = maxOf(minAbsolutePx, (availableHeight * 0.22f).toInt()).coerceAtMost(max)
+    return targetHeight.coerceIn(min, max)
 }

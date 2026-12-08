@@ -66,7 +66,7 @@ internal class MdCacheStore(
             if (total <= maxBytes) return removed
             val size = file.length()
             val key = file.name.removeSuffix(Suffix)
-            if (delete(key) >= 0 && !file.exists()) {
+            if (deleteEntryWithRetry(key, file)) {
                 total -= size
                 removed++
             }
@@ -74,10 +74,50 @@ internal class MdCacheStore(
         return removed
     }
 
+    /**
+     * 清空全部缓存条目。
+     *
+     * 2026-12-02：原实现直接 `file.delete()` 且忽略返回值、按「尝试条数」返回 ——
+     * Windows 上刚写完的文件可能被扫描器/索引器短暂占用导致删除失败，表现为
+     * 「提示已清理 2 项、实际还剩 1 项」（全量跑 `清理入口清空全部条目` 实测偶发）。
+     * 现改为走 [AtomicTextFileStore.delete]（同时清掉该键的 staging/backup）并做有限重试，
+     * 只统计**确实消失**的条目。
+     *
+     * @return 实际删除的条目数。
+     */
     fun clear(): Int {
-        val files = listEntries()
-        files.forEach { file -> file.delete() }
-        return files.size
+        var removed = 0
+        listEntries().forEach { file ->
+            val key = file.name.removeSuffix(Suffix)
+            if (deleteEntryWithRetry(key, file)) removed++
+        }
+        // 2026-12-02：原子写在「从未提交成功」时会留下 `<key>.md.html.staging/.backup`，
+        // 它们不以 Suffix 结尾 ⇒ 不被 listEntries 收录，也不受 trim 的容量核算约束，
+        // 会永久占用磁盘。用户点「清理缓存」应把这类无主残留一并清掉（不计入条目数）。
+        listOrphanArtifacts().forEach { deleteFileWithRetry(it) }
+        return removed
+    }
+
+    private fun deleteEntryWithRetry(key: String, file: File): Boolean {
+        repeat(DELETE_ATTEMPTS) { attempt ->
+            runCatching { AtomicTextFileStore(fileOf(key)).delete() }
+            if (!file.exists()) return true
+            if (attempt < DELETE_ATTEMPTS - 1) {
+                runCatching { Thread.sleep(DELETE_RETRY_DELAY_MS) }
+            }
+        }
+        return !file.exists()
+    }
+
+    private fun deleteFileWithRetry(file: File): Boolean {
+        repeat(DELETE_ATTEMPTS) { attempt ->
+            runCatching { file.delete() }
+            if (!file.exists()) return true
+            if (attempt < DELETE_ATTEMPTS - 1) {
+                runCatching { Thread.sleep(DELETE_RETRY_DELAY_MS) }
+            }
+        }
+        return !file.exists()
     }
 
     fun totalBytes(): Long = listEntries().sumOf { it.length() }
@@ -90,11 +130,28 @@ internal class MdCacheStore(
         return dir.listFiles { file -> file.isFile && file.name.endsWith(Suffix) }?.toList().orEmpty()
     }
 
+    /** 原子写的临时/回滚残留（`<key>.md.html.staging|backup`），主文件可能从未生成。 */
+    private fun listOrphanArtifacts(): List<File> {
+        val dir = root
+        if (!dir.isDirectory) return emptyList()
+        return dir.listFiles { file ->
+            file.isFile && (file.name.endsWith(Suffix + StagingSuffix) ||
+                file.name.endsWith(Suffix + BackupSuffix))
+        }?.toList().orEmpty()
+    }
+
     private fun fileOf(key: String): File = File(root, "$key$Suffix")
 
     companion object {
         const val SchemaVersion = 1
         const val DefaultMaxBytes = 200L * 1024 * 1024
         private const val Suffix = ".md.html"
+        /** 与 [AtomicTextFileStore] 的残留命名保持一致：`.<target>.staging` / `.backup` */
+        private const val StagingSuffix = ".staging"
+        private const val BackupSuffix = ".backup"
+
+        /** 删除重试：Windows 扫描器/索引器的短暂占用通常在一个调度周期内释放 */
+        private const val DELETE_ATTEMPTS = 3
+        private const val DELETE_RETRY_DELAY_MS = 20L
     }
 }

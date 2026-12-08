@@ -14,11 +14,13 @@ import io.legado.app.constant.AppPattern
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.crypto.JsCryptoBridge
 import io.legado.app.help.http.BackstageWebView
 import io.legado.app.help.http.CookieManager.cookieJarHeader
 import io.legado.app.help.http.CookieStore
 import io.legado.app.help.http.SSLHelper
 import io.legado.app.help.http.StrResponse
+import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.source.BookSourceFileAccessPolicy
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.SourceInteractionBlockedException
@@ -55,11 +57,16 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.toStringArray
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okio.use
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Connection
 import org.jsoup.Jsoup
 import splitties.init.appCtx
@@ -94,6 +101,40 @@ interface JsExtensions : JsEncodeUtils {
 
     fun getSource(): BaseSource?
     fun getTag(): String?
+
+    /**
+     * N-03：同 key 合并并发调用，共享同一结果（复用 [JsConcurrency.singleFlight]）。
+     * 用法：`java.singleFlight("k") { ... }`。
+     */
+    fun singleFlight(key: String, block: org.mozilla.javascript.Function): Any? {
+        return runBlocking(context) {
+            JsConcurrency.singleFlight.execute(key) { Box(JsConcurrency.invokeJs(block)) }.value
+        }
+    }
+
+    /**
+     * N-03：按 key 互斥执行，最大等待 [timeoutMs]（建议 ≤5000），超时抛可读异常，避免阻塞 Rhino 线程。
+     * 用法：`java.lock("k", 5000) { ... }`。
+     */
+    fun lock(key: String, timeoutMs: Long, block: org.mozilla.javascript.Function): Any? {
+        val nullMarker = Any()
+        val result = runBlocking(context) {
+            val mutex = JsConcurrency.mutexFor(key)
+            withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+                mutex.withLock { JsConcurrency.invokeJs(block) ?: nullMarker }
+            }
+        }
+        if (result == null) {
+            throw IllegalStateException("lock($key) 等待超时(${timeoutMs}ms)")
+        }
+        return if (result === nullMarker) null else result
+    }
+
+    /**
+     * N-03：节流闸门；距上次放行 ≥ [intervalMs] 才返回 true 并刷新时间戳。
+     * 用法：`if (java.tick("k", 1000)) { ... }`。
+     */
+    fun tick(key: String, intervalMs: Long): Boolean = JsConcurrency.tick(key, intervalMs)
 
     private val context: CoroutineContext
         get() = rhinoContextOrNull?.coroutineContext ?: EmptyCoroutineContext
@@ -225,6 +266,20 @@ interface JsExtensions : JsEncodeUtils {
         }.getOrElse {
             StrResponse(analyzeUrl.url, it.stackTraceStr)
         }
+    }
+
+    /**
+     * S-09：把已有字符串包装成 `StrResponse`（跨规则传递 / 离线调试 / 二次加工）。
+     *
+     * Rhino 按**参数个数**选重载，故必须写两个实体函数：
+     * 若只写一个带默认参数的函数，两参调用会命中错重载导致 body 丢失。
+     */
+    fun strResponse(body: String?): StrResponse {
+        return StrResponse("http://localhost/", body)
+    }
+
+    fun strResponse(url: String?, body: String?): StrResponse {
+        return StrResponse(url ?: "http://localhost/", body)
     }
 
     fun webView(html: String?, url: String?, js: String?): String? {
@@ -593,6 +648,36 @@ interface JsExtensions : JsEncodeUtils {
         return response
     }
 
+    /**
+     * 二进制 POST（SD-01 扩展）：请求体是 gzip/加密字节流时使用。
+     *
+     * 为什么不能复用 [post]：jsoup 的 `requestBody(String)` 会在发送时按 UTF-8 重新编码，
+     * 0x80 以上字节被改写成多字节序列 ⇒ `Content-Encoding: gzip` 的正文被破坏，
+     * 且与按**原始字节**计算的签名/摘要（如 `x-ss-stub`）不再一致（上游直接返回空体 200）。
+     *
+     * 返回 [StrResponse]（`code()/body()/headers()`），与 [get]/[post] 的 Response 读取口径一致。
+     */
+    fun postBytes(urlStr: String, body: ByteArray, headers: Map<String, String>): StrResponse {
+        val contentType = headers.entries
+            .firstOrNull { it.key.equals("Content-Type", true) }
+            ?.value
+            ?.toMediaTypeOrNull()
+        val builder = Request.Builder().url(urlStr).post(body.toRequestBody(contentType))
+        headers.forEach { (name, value) ->
+            if (!name.equals("Content-Type", true)) {
+                builder.header(name, value)
+            }
+        }
+        rhinoContextOrNull?.ensureActive()
+        val response = okHttpClient.newCall(builder.build()).execute()
+        return response.use { r ->
+            // 先取原始字节再解码：二进制信封（TTEncrypt）经 `body()` 会失真，
+            // 需要逐字节判定的调用方读 `bytes()`（SD 匿名注册）。
+            val bytes = r.body?.bytes()
+            StrResponse(r, bytes?.let { String(it, Charsets.UTF_8) }, bytes)
+        }
+    }
+
     /* Str转ByteArray */
     fun strToBytes(str: String): ByteArray {
         return str.toByteArray(charset("UTF-8"))
@@ -670,6 +755,59 @@ interface JsExtensions : JsEncodeUtils {
         return HexUtil.encodeHexStr(utf8)
     }
 
+    /* ======================================================================
+     * SD-01 通用密码原语（自用源调用；只含通用算法，无任何上游常量/业务逻辑）
+     * 约束：不打印入参/出参；密钥仅内存（design §4）。
+     * ==================================================================== */
+
+    /** 十六进制字符串 → 字节数组（非法 hex 抛可读异常）。 */
+    fun hexDecodeToBytes(hex: String): ByteArray = JsCryptoBridge.hexDecode(hex)
+
+    /** 字节数组 → 小写十六进制字符串（新增重载，保留 String 版本）。 */
+    fun hexEncodeToString(bytes: ByteArray): String = JsCryptoBridge.hexEncode(bytes)
+
+    fun md5Hex(input: Any): String = JsCryptoBridge.md5Hex(input)
+
+    fun sha512Hex(input: Any): String = JsCryptoBridge.sha512Hex(input)
+
+    fun sm3Hex(input: Any): String = JsCryptoBridge.sm3Hex(input)
+
+    fun sm3Bytes(input: Any): ByteArray = JsCryptoBridge.sm3Bytes(input)
+
+    fun aesCbcEncrypt(input: Any, key: Any, iv: Any): ByteArray =
+        JsCryptoBridge.aesCbcEncrypt(input, JsCryptoBridge.toBytes(key), JsCryptoBridge.toBytes(iv), true)
+
+    fun aesCbcEncrypt(input: Any, key: Any, iv: Any, pkcs7: Boolean): ByteArray =
+        JsCryptoBridge.aesCbcEncrypt(input, JsCryptoBridge.toBytes(key), JsCryptoBridge.toBytes(iv), pkcs7)
+
+    fun aesCbcDecrypt(input: Any, key: Any, iv: Any): ByteArray =
+        JsCryptoBridge.aesCbcDecrypt(input, JsCryptoBridge.toBytes(key), JsCryptoBridge.toBytes(iv), true)
+
+    fun aesCbcDecrypt(input: Any, key: Any, iv: Any, pkcs7: Boolean): ByteArray =
+        JsCryptoBridge.aesCbcDecrypt(input, JsCryptoBridge.toBytes(key), JsCryptoBridge.toBytes(iv), pkcs7)
+
+    fun aesCtr(input: Any, key: Any, iv: Any): ByteArray =
+        JsCryptoBridge.aesCtr(input, JsCryptoBridge.toBytes(key), JsCryptoBridge.toBytes(iv))
+
+    fun gzip(input: Any): ByteArray = JsCryptoBridge.gzip(input)
+
+    fun gunzip(input: Any): ByteArray = JsCryptoBridge.gunzip(input)
+
+    fun randomBytes(n: Int): ByteArray = JsCryptoBridge.randomBytes(n)
+
+    fun base64UrlNoPad(input: Any): String =
+        JsCryptoBridge.base64UrlNoPad(JsCryptoBridge.toBytes(input))
+
+    fun varintEncode(value: Long): ByteArray = JsCryptoBridge.varintEncode(value)
+
+    fun varintDecode(input: Any): Long = JsCryptoBridge.varintDecode(JsCryptoBridge.toBytes(input))
+
+    fun simonEncrypt(input: Any, key: Any): ByteArray =
+        JsCryptoBridge.simonEncrypt(input, JsCryptoBridge.toBytes(key))
+
+    fun simonDecrypt(input: Any, key: Any): ByteArray =
+        JsCryptoBridge.simonDecrypt(input, JsCryptoBridge.toBytes(key))
+
     /**
      * 格式化时间
      */
@@ -745,8 +883,9 @@ interface JsExtensions : JsEncodeUtils {
             cachePath + File.separator + path
         }
         val file = File(aPath)
-        val safePath = appCtx.externalCache.parent!!
-        if (!file.canonicalPath.startsWith(safePath)) {
+        val safePath = File(appCtx.externalCache.parent!!).canonicalPath
+        // T0-06：前缀判定补分隔符（原 startsWith 无分隔符 ⇒ `/cacheEvil` 可越界）
+        if (!SandboxPathGuard.isInside(safePath, file.canonicalPath)) {
             throw SecurityException("非法路径")
         }
         return file
@@ -787,6 +926,15 @@ interface JsExtensions : JsEncodeUtils {
         val file = getFile(path)
         // P0-S1 书源文件沙箱：删除前校验整个子树在沙箱内（防符号链接/嵌套逃逸）；无沙箱上下文时 no-op
         SourceSandboxExtensions.requireContainedTree(getSource(), file)
+        // 破坏性操作加严：空路径会解析成缓存根、`..` 会落到父目录，二者都不得删除（沙箱默认关闭时唯一防线）
+        if (!JsFileDeletePolicy.isDeletable(
+                cacheRootCanonicalPath = appCtx.externalCache.canonicalPath,
+                targetCanonicalPath = file.canonicalPath,
+                rawPath = path,
+            )
+        ) {
+            throw SecurityException("非法路径")
+        }
         return FileUtils.delete(file, true)
     }
 

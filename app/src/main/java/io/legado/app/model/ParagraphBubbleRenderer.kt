@@ -60,7 +60,16 @@ object ParagraphBubbleRenderer {
         val svg = config.svgTemplate
             .replaceBubbleValue(listOf("displayText", "num"), text)
             .replaceBubbleValue(listOf("displayColor", "color"), color)
-        return SvgUtils.createBitmap(ByteArrayInputStream(svg.toByteArray()), width.coerceAtLeast(1), height)
+        val targetWidth = width.coerceAtLeast(1)
+        val bitmap = SvgUtils.createBitmap(
+            ByteArrayInputStream(svg.toByteArray()), targetWidth, height
+        ) ?: return null
+        // SvgUtils 的 width 参数只用于**缩小**（ratio>1 才生效）⇒ sizeScale>1 时需补一次等比放大，
+        // 否则 getSize 返回 96 而位图仍是 64，内联宽度与像素不一致。
+        if (bitmap.width == targetWidth) return bitmap
+        val targetHeight = height
+            ?: (bitmap.height.toFloat() * targetWidth / bitmap.width).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
     }
 
     private fun resolveColor(

@@ -15,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
@@ -36,6 +37,15 @@ sealed class HlsResult {
     /** 非 AES-128 加密流（DRM/SAMPLE-AES 等）不支持（AES-128 已支持解密下载） */
     object UnsupportedCrypto : HlsResult()
 
+    /**
+     * 清单形态不支持下载：
+     * - `#EXT-X-BYTERANGE` 字节区间分片（按整文件取流会重复写入同一资源）
+     * - `#EXT-X-MAP` fMP4/CMAF（缺初始化段，拼接后不可播）
+     *
+     * 显式失败，避免产出「任务成功但文件损坏」的产物。
+     */
+    object UnsupportedPlaylist : HlsResult()
+
     /** 下载/合并失败（携带错误码） */
     class Failed(val error: DownloadError) : HlsResult()
 }
@@ -46,8 +56,6 @@ sealed class HlsResult {
  * 转换失败时保留 .ts，保证"下载成功不丢数据"。AES-128 加密支持解密（与播放器能力对齐），仅 DRM 拒绝。
  */
 object HlsDownloader {
-
-    private const val SEG_CONCURRENCY = 4
 
     /**
      * log-compliance-cleanup 2.8: 转封装诊断日志单点收编（原 9 处裸 Log.d("HlsRemux")）。
@@ -68,6 +76,7 @@ object HlsDownloader {
      *
      * @param outputMp4 目标 mp4 文件（转换成功时产出）
      * @param tempDir   分片/临时 ts 存放目录（完成后清理）
+     * @param client    网络客户端（默认复用视频流单例；单测可注入普通客户端隔离全局拦截器）
      */
     suspend fun download(
         m3u8Url: String,
@@ -75,7 +84,8 @@ object HlsDownloader {
         tempDir: File,
         headers: Map<String, String>,
         onProgress: (downloaded: Long, total: Long) -> Unit,
-        onMerged: (tsFile: File) -> Unit = {}
+        onMerged: (tsFile: File) -> Unit = {},
+        client: OkHttpClient = videoStreamClient
     ): HlsResult {
         return runCatching {
             // 断点续传（用户2026-08-27反馈"杀进程重启后点继续直接下载失败"）：
@@ -92,14 +102,14 @@ object HlsDownloader {
                 ?.forEach { it.delete() }
 
             val primaryFetch = runCatching {
-                var p = fetch(m3u8Url, headers)
+                var p = fetch(m3u8Url, headers, client)
                 var m = m3u8Url
                 // master 清单：选择 BANDWIDTH 最高的主码流
                 if (p.contains("#EXT-X-STREAM-INF")) {
                     val variant = pickBestVariant(p)
                         ?: throw IOException("master 清单无法解析码流")
                     m = resolve(m, variant)
-                    p = fetch(m, headers)
+                    p = fetch(m, headers, client)
                 }
                 p to m
             }
@@ -109,9 +119,10 @@ object HlsDownloader {
                 val (p, m) = primaryFetch.getOrThrow()
                 playlist = p
                 mediaUrl = m
-                // 刷新保存的清单：续传成功后下次回退用最新内容
-                runCatching { manifestFile.writeText(playlist) }
-                runCatching { mediaUrlFile.writeText(mediaUrl) }
+                // 刷新保存的清单：续传成功后下次回退用最新内容。
+                // 必须原子写：半截清单会被下次续传当成有效存档（少解析分片 ⇒ 静默产出缺尾视频）。
+                runCatching { writeAtomically(manifestFile, playlist) }
+                runCatching { writeAtomically(mediaUrlFile, mediaUrl) }
             } else {
                 // 主清单拉取失败：回退到上次保存的清单（断点续传场景）
                 val savedUrl = mediaUrlFile.takeIf { it.exists() }?.readText()?.trim().orEmpty()
@@ -131,8 +142,19 @@ object HlsDownloader {
 
             // 加密流处理：AES-128（标准 HLS 加密）与播放器能力对齐——播放器能播的分片下载也支持解密；
             // 仅非 AES-128（DRM 等）才拒绝（与内置播放器能力保持一致，避免"能看不能下"的反常体验）。
-            val crypto = parseCrypto(mediaUrl, playlist, headers)
+            val crypto = parseCrypto(mediaUrl, playlist, headers, client)
             if (crypto is Crypto.Unsupported) return HlsResult.UnsupportedCrypto
+
+            // 清单形态门禁（与加密门禁同口径）：字节区间分片 / fMP4 初始化段当前下载链路无法正确
+            // 还原 —— 继续下载只会产出「任务成功但文件损坏」的产物，必须显式失败。
+            val hasByteRange = M3u8Parser.hasByteRangeSegments(playlist)
+            val hasInitSegment = M3u8Parser.hasInitSegment(playlist)
+            if (hasByteRange || hasInitSegment) {
+                AppLog.put(
+                    "Hls 清单形态不支持下载: byteRange=$hasByteRange, fmp4=$hasInitSegment"
+                )
+                return HlsResult.UnsupportedPlaylist
+            }
 
             // 清单含 EXT-X-DISCONTINUITY（广告/多段不同编码拼接）：MediaExtractor 单轨连续模型
             // 在编码参数切换点会把后续样本视为新轨/结束当前轨，remux 会提前截断（铁证：用户反馈
@@ -141,6 +163,22 @@ object HlsDownloader {
             val (segments, totalDurationMs) = parseSegments(playlist)
             if (segments.isEmpty()) throw IOException("未解析到分片")
 
+            // 断点续传一致性（清单结构指纹）：tempDir 按任务/章节复用，若本次清单的分片数或总时长
+            // 与上次不同（换集/源站换码流/重新切片），旧 `seg_*.ts` 属于另一份清单 —— 索引范围可能
+            // 刚好重叠，继续复用会把两段不同内容拼进同一个 ts（可播放但内容错乱，且无任何报错）。
+            val planFile = File(tempDir, "manifest_plan.txt")
+            val plan = HlsResumePlan.of(segments.size, totalDurationMs)
+            val savedPlan = runCatching { planFile.takeIf { it.exists() }?.readText() }.getOrNull()
+            if (!HlsResumePlan.matches(savedPlan, plan)) {
+                AppLog.put(
+                    "Hls 清单结构变化，废弃旧分片重新下载: segments=${segments.size}, durMs=$totalDurationMs"
+                )
+                tempDir.listFiles()
+                    ?.filter { it.name.startsWith("seg_") }
+                    ?.forEach { it.delete() }
+            }
+            runCatching { writeAtomically(planFile, plan) }
+
             val segFiles = mutableListOf<File>()
             val segUrls = segments.map { resolve(mediaUrl, it) }
             // 进度回调用"字节"而非"分片数"表示：累计每个分片实际下载字节数，
@@ -148,12 +186,18 @@ object HlsDownloader {
             // 断点续传：tempDir 中已存在的 seg_*.ts（进程被杀/暂停残留）按"已下"跳过并计入已有字节。
             // 只统计正式分片（seg_*.ts），排除 .tmp 半截文件：半截分片续传时会重新下载，避免合并出损坏 ts。
             val totalSegments = segments.size
+            // 清理与当前清单不匹配的残留分片（索引越界/非法命名）：修复前合并阶段扫描整个目录，
+            // 清单变短或换码流后旧的 `seg_00099.ts` 会被追加进 ts（多出上一版视频片段/内容错乱）。
+            tempDir.listFiles()
+                ?.filter { it.name.startsWith("seg_") }
+                ?.filterNot { isCurrentSegmentFile(it.name, totalSegments) }
+                ?.forEach { it.delete() }
             fun existingSegFiles(): List<File> =
-                tempDir.listFiles()?.filter { it.name.startsWith("seg_") && it.name.endsWith(".ts") } ?: emptyList()
+                tempDir.listFiles()?.filter { isCurrentSegmentFile(it.name, totalSegments) } ?: emptyList()
             val existingBytes = existingSegFiles().sumOf { it.length() }
             val doneBytes = AtomicLong(existingBytes)
             val doneCount = AtomicInteger(existingSegFiles().size)
-            val semaphore = Semaphore(SEG_CONCURRENCY)
+            val semaphore = Semaphore(DownloadConcurrencyPolicy.segmentPermits())
 
             coroutineScope {
                 for (i in segUrls.indices) {
@@ -163,7 +207,7 @@ object HlsDownloader {
                         semaphore.withPermit {
                             // 已下分片（长度>0）跳过，进度已计入 existingBytes
                             if (segFile.exists() && segFile.length() > 0) return@withPermit
-                            downloadSegment(segUrls[i], headers, crypto, i, segFile)
+                            downloadSegment(segUrls[i], headers, crypto, i, segFile, client)
                             val segSize = segFile.length()
                             doneBytes.addAndGet(segSize)
                             doneCount.incrementAndGet()
@@ -182,12 +226,11 @@ object HlsDownloader {
             // 默认覆盖模式会把前面已合并的分片清掉，最终 ts 只含最后一个分片，转出的 mp4 会严重缩水。
             val tsFile = File(tempDir, outputMp4.nameWithoutExtension + ".ts")
             tsFile.outputStream().use { out ->
-                tempDir.listFiles()
-                    ?.filter { it.name.startsWith("seg_") }
-                    ?.sortedBy { it.name }
-                    ?.forEach { f ->
-                        f.inputStream().use { it.copyTo(out) }
-                    }
+                // 只合并当前清单对应的分片（segFiles 已按索引有序）：扫描目录会把上一版清单/其它
+                // 码流残留的 `seg_*.ts` 一并追加，产出多段内容的损坏 ts。
+                segFiles.forEach { f ->
+                    f.inputStream().use { it.copyTo(out) }
+                }
             }
             tsFileLenCheck(tsFile)
 
@@ -203,7 +246,19 @@ object HlsDownloader {
             }
 
             // ts → mp4 重封装（csd 严格校验不满足时跳过，保留 ts）
-            val ok = TsToMp4Remuxer.remux(tsFile, outputMp4, expectedDurationMs = totalDurationMs)
+            // R-NS-51：先写 .part，校验 ftyp 后再原子提升为正式 mp4；失败保留 ts，绝不留半截 mp4
+            val partMp4 = File(outputMp4.parentFile, outputMp4.name + ".part")
+            runCatching { partMp4.delete() }
+            var ok = TsToMp4Remuxer.remux(tsFile, partMp4, expectedDurationMs = totalDurationMs)
+            if (ok) {
+                ok = DownloadAtomic.promote(partMp4, outputMp4)
+                if (!ok) {
+                    remuxLog("mp4 产物校验失败（无 ftyp），回退保留 ts")
+                    runCatching { partMp4.delete() }
+                }
+            } else {
+                runCatching { partMp4.delete() }
+            }
             // 无论如何清理分片（网络/临时产物）；根据转换结果决定是否保留 ts
             segFiles.forEach { it.delete() }
             if (ok) {
@@ -215,28 +270,75 @@ object HlsDownloader {
         }.getOrElse { e ->
             // 取消（暂停/删除）：重新抛出保留协程取消语义，绝不当失败处理
             if (e is kotlinx.coroutines.CancellationException) throw e
-            HlsResult.Failed(when (e) {
-                is DownloadException -> e.code
-                is java.net.SocketTimeoutException, is java.net.ConnectException,
-                is java.net.UnknownHostException -> DownloadError.NETWORK
-                else -> DownloadError.NETWORK
-            })
+            HlsResult.Failed(classifyFailure(e))
         }
+    }
+
+    /**
+     * 失败原因归一为 [DownloadError]（JVM 可测的纯函数）。
+     *
+     * 修复：原实现把「清单 HTTP 非 2xx」「本地写盘失败」等普通 `IOException` 一律归为 NETWORK，
+     * 管理页会把 404/磁盘满显示成「网络错误」。分类顺序：带码异常 > 瞬时网络异常 > 其余 IO > 未知。
+     */
+    internal fun classifyFailure(e: Throwable): DownloadError = when (e) {
+        is DownloadException -> e.code
+        is java.net.SocketTimeoutException,
+        is java.net.ConnectException,
+        is java.net.UnknownHostException,
+        is java.net.SocketException,
+        is javax.net.ssl.SSLException -> DownloadError.NETWORK
+        is IOException -> DownloadError.IO
+        else -> DownloadError.NETWORK
     }
 
     private fun tsFileLenCheck(f: File) {
         if (!f.exists() || f.length() == 0L) throw IOException("合并后的 ts 为空")
     }
 
-    private suspend fun fetch(url: String, headers: Map<String, String>): String =
+    /**
+     * 文件是否为当前清单可用的正式分片（`seg_{5位索引}.ts` 且索引在 `[0, segmentCount)`）。
+     *
+     * 纯函数：续传时用于①清理越界残留（清单变短/换码流）②只统计/合并当前分片。
+     * 非本命名（含 `.tmp` 半截文件）一律不认。
+     */
+    internal fun isCurrentSegmentFile(name: String, segmentCount: Int): Boolean {
+        if (segmentCount <= 0) return false
+        if (!name.startsWith("seg_") || !name.endsWith(".ts")) return false
+        val index = name.removePrefix("seg_").removeSuffix(".ts").toIntOrNull() ?: return false
+        return index in 0 until segmentCount
+    }
+
+    /**
+     * 原子写文本（同目录 `.tmp` + rename）。
+     *
+     * 续传存档（媒体清单 / 媒体地址 / 结构指纹）必须「要么完整、要么不存在」：进程在写盘瞬间被强杀
+     * 留下半截清单时，下次回退会把它当有效清单解析 —— 分片数变少 ⇒ 下完合并仍报成功，
+     * 用户得到的是**缺尾但可播放**的视频，现场零报错。
+     */
+    internal fun writeAtomically(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        try {
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                // rename 不可用（如 Windows 目标已存在）/跨目录：退化为覆盖复制
+                tmp.copyTo(file, overwrite = true)
+            }
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
+        }
+    }
+
+    private suspend fun fetch(url: String, headers: Map<String, String>, client: OkHttpClient): String =
         withContext(Dispatchers.IO) {
             val request = Request.Builder().url(url)
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
                 .get()
                 .build()
-            videoStreamClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-                resp.body?.string() ?: throw IOException("清单体为空")
+            client.newCall(request).execute().use { resp ->
+                // 清单 HTTP 失败必须带码抛（原为普通 IOException ⇒ 被归为 NETWORK，UI 误报「网络错误」）
+                if (!resp.isSuccessful) throw DownloadException(DownloadError.HTTP, "清单 HTTP ${resp.code}")
+                resp.body?.string() ?: throw DownloadException(DownloadError.IO, "清单体为空")
             }
         }
 
@@ -245,25 +347,34 @@ object HlsDownloader {
         headers: Map<String, String>,
         crypto: Crypto,
         segIndex: Int,
-        destFile: File
+        destFile: File,
+        client: OkHttpClient
     ) = withContext(Dispatchers.IO) {
         destFile.parentFile?.mkdirs()
         val request = Request.Builder().url(url)
             .apply { headers.forEach { (k, v) -> header(k, v) } }
             .get()
             .build()
-        videoStreamClient.newCall(request).execute().use { resp ->
+        client.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) throw DownloadException(DownloadError.HTTP, "分片 HTTP ${resp.code}")
             val body = resp.body ?: throw DownloadException(DownloadError.IO, "响应体为空")
-            val raw = body.bytes()
-            // AES-128 加密分片：下载原始密文后解密写入；明文分片直接落盘
-            val data = if (crypto is Crypto.Aes128) crypto.decrypt(raw, segIndex) else raw
             // 原子写：先写 .tmp 临时文件，完整后再 rename 为正式分片。
             // 修复（用户2026-08-27 反馈断点续传失败）：进程被强杀时正在写的分片会留半截，
             // 若直接写正式文件名，续传时 exists && length>0 会把它当成"已下分片"跳过，
             // 合并的 ts 损坏（转 mp4 失败/内容残缺）。.tmp 残留不会被当分片，续传时重新下载。
             val tmpFile = File(destFile.parentFile, destFile.name + ".tmp")
-            tmpFile.outputStream().use { out -> out.write(data) }
+            // OOM v6.6：流式解密/写盘，不再 body.bytes() + 明文副本双份驻留。
+            tmpFile.outputStream().use { out ->
+                when (crypto) {
+                    is Crypto.Aes128 -> crypto.openDecryptStream(body.byteStream(), segIndex)
+                        .use { it.copyTo(out, DEFAULT_BUFFER_SIZE) }
+
+                    is Crypto.None -> body.byteStream()
+                        .use { it.copyTo(out, DEFAULT_BUFFER_SIZE) }
+
+                    else -> throw DownloadException(DownloadError.IO, "不支持的分片加密方式")
+                }
+            }
             if (!tmpFile.renameTo(destFile)) {
                 // rename 失败（跨目录/被占用）：退化为复制
                 tmpFile.copyTo(destFile, overwrite = true)
@@ -288,15 +399,19 @@ object HlsDownloader {
             private val mediaSequenceBase: Long
         ) : Crypto() {
 
-            /** AES-128-CBC 解密单个分片；IV 缺省时按 HLS 规范取媒体序号（大端 16 字节） */
-            fun decrypt(cipherBytes: ByteArray, segIndex: Int): ByteArray {
+            /** OOM v6.6：流式解密，边读边写盘，不再把整片密文+明文同时放堆。 */
+            fun openDecryptStream(input: java.io.InputStream, segIndex: Int): java.io.InputStream {
+                return javax.crypto.CipherInputStream(input, newCipher(segIndex))
+            }
+
+            private fun newCipher(segIndex: Int): Cipher {
                 val iv = explicitIv ?: ByteArray(16).also { arr ->
                     var v = mediaSequenceBase + segIndex
                     for (i in 15 downTo 0) { arr[i] = (v and 0xFF).toByte(); v = v ushr 8 }
                 }
                 val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
                 cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-                return cipher.doFinal(cipherBytes)
+                return cipher
             }
         }
     }
@@ -311,9 +426,16 @@ object HlsDownloader {
     private suspend fun parseCrypto(
         mediaUrl: String,
         playlist: String,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        client: OkHttpClient
     ): Crypto {
         val keyInfo = M3u8Parser.parseKeyInfo(playlist) ?: return Crypto.None
+        // 密钥轮换 / 明密混排必须在任何早退之前判定：首个 KEY 行是 NONE 时旧实现直接返回明文，
+        // 后续 AES 分片被当明文合并（产物可打开但内容损坏，且仍报下载成功）。
+        if (M3u8Parser.hasInconsistentKeys(playlist)) {
+            AppLog.put("Hls 清单存在多组/混用 #EXT-X-KEY（密钥轮换或明密混排），当前仅支持单一 AES-128，拒绝下载")
+            return Crypto.Unsupported
+        }
         val method = keyInfo.method
         if (method == null || method == "NONE") return Crypto.None
         if (method != "AES-128") {
@@ -330,7 +452,7 @@ object HlsDownloader {
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
                 .get()
                 .build()
-            videoStreamClient.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException("key HTTP ${resp.code}")
                 resp.body?.bytes() ?: throw IOException("key 体为空")
             }

@@ -125,4 +125,24 @@ internal object WebServiceSettingsLogic {
         !serviceRunning -> DebugInitStatus.SERVICE_OFF
         else -> DebugInitStatus.LEG_PENDING
     }
+
+    // ---------------------------------------------------------------- 安全模式（AUTHOFF-07）
+
+    /** 安全三态：免鉴权优先于严格模式（置灰与文案判据的单源）。 */
+    enum class SecurityMode {
+        /** 免鉴权直连：全端点 ADMIN，严格模式不生效。 */
+        FREE_ACCESS,
+
+        /** 严格模式：全端点强制令牌。 */
+        STRICT,
+
+        /** 标准模式：只读免令牌、写端点强制令牌。 */
+        STANDARD,
+    }
+
+    fun securityMode(authDisabled: Boolean, strict: Boolean): SecurityMode = when {
+        authDisabled -> SecurityMode.FREE_ACCESS
+        strict -> SecurityMode.STRICT
+        else -> SecurityMode.STANDARD
+    }
 }

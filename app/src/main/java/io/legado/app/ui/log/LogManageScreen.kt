@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.constant.AppLog
+import io.legado.app.help.log.LogRedactor
 import io.legado.app.ui.widget.components.AppConfirmDialog
 import io.legado.app.ui.widget.components.AppDropdownMenu
 import io.legado.app.ui.widget.components.EmptyStatePlaceholder
@@ -102,17 +103,26 @@ class LogManageState {
     var selectedFileKeys by mutableStateOf<Set<String>>(emptySet())
     var searchKey by mutableStateOf("")
     var levelFilter by mutableStateOf<AppLog.Level?>(null)
+
+    /** W4-5.15（R-NS-04）：模块 Tag 过滤（null = 全部） */
+    var tagFilter by mutableStateOf<String?>(null)
     var showClearConfirm by mutableStateOf(false)
 
+    /** 当前日志里出现过的 Tag（去重排序；纯 UI 过滤用，不含正文） */
+    fun availableTags(): List<String> =
+        appLogs.mapNotNull { it.tag?.takeIf { tag -> tag.isNotBlank() } }.distinct().sorted()
+
     /**
-     * F190：应用日志过滤结果（关键词 + 级别，**单一口径**）。
+     * F190：应用日志过滤结果（关键词 + 级别 + Tag，**单一口径**）。
      * Screen 用 remember 缓存渲染，Activity 的详情翻阅用同一函数定位相邻条目——禁止两处各写一份条件。
      */
     fun filteredAppLogs(): List<AppLog.LogEntry> {
         val key = searchKey
         val level = levelFilter
+        val tag = tagFilter
         return appLogs.filter { entry ->
             (level == null || entry.level == level) &&
+                (tag == null || entry.tag == tag) &&
                 (key.isBlank() ||
                     entry.message.contains(key, ignoreCase = true) ||
                     entry.throwable?.stackTraceToString()
@@ -340,10 +350,11 @@ private fun AppLogsContent(
     onCopyAppLog: (AppLog.LogEntry) -> Unit
 ) {
     // F190：过滤口径单源（LogManageState.filteredAppLogs）——Screen 展示与 Activity 详情翻阅共用同一结果
-    val filtered = remember(state.appLogs, state.searchKey, state.levelFilter) {
+    val filtered = remember(state.appLogs, state.searchKey, state.levelFilter, state.tagFilter) {
         state.filteredAppLogs()
     }
-    val filterActive = state.searchKey.isNotBlank() || state.levelFilter != null
+    val tags = remember(state.appLogs) { state.availableTags() }
+    val filterActive = state.searchKey.isNotBlank() || state.levelFilter != null || state.tagFilter != null
     Column(Modifier.fillMaxSize()) {
         // 搜索框 + 级别筛选
         Row(
@@ -414,6 +425,33 @@ private fun AppLogsContent(
                 )
             }
         }
+        if (tags.isNotEmpty()) {
+            // W4-5.15：模块 Tag 过滤（最多展示 8 个，避免顶栏被撑爆；其余可通过搜索定位）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+            ) {
+                val tagOptions: List<String?> = listOf(null) + tags.take(8)
+                tagOptions.forEach { tag ->
+                    val selected = state.tagFilter == tag
+                    Text(
+                        text = tag ?: stringResource(R.string.all),
+                        color = if (selected) palette.accent else palette.secondaryText,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .background(
+                                if (selected) palette.accent.copy(alpha = 0.12f) else rowColor,
+                                RoundedCornerShape(50)
+                            )
+                            .clickable { state.tagFilter = tag }
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
         if (filterActive) {
             // F190：命中计数 + 一键清除筛选（原先只有「×」清单个关键词，级别筛选无法一并复位）
             Row(
@@ -438,6 +476,7 @@ private fun AppLogsContent(
                         .clickable {
                             state.searchKey = ""
                             state.levelFilter = null
+                            state.tagFilter = null
                         }
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
@@ -529,6 +568,16 @@ private fun AppLogRow(
                     color = levelColor,
                     fontSize = 11.sp
                 )
+                entry.tag?.takeIf { it.isNotBlank() }?.let { tag ->
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        text = tag,
+                        color = palette.secondaryText,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(Modifier.size(8.dp))
                 Text(
                     text = formatLogTime(entry.time),
@@ -538,7 +587,10 @@ private fun AppLogRow(
             }
             Text(
                 text = remember(entry.message, highlight) {
-                    buildHighlightedMessage(entry.message, highlight, palette.accent)
+                    // W4-5.15：展示默认脱敏（Cookie/Token/口令值替换为 ***，原文仍保留在内存）
+                    buildHighlightedMessage(
+                        LogRedactor.redact(entry.message), highlight, palette.accent
+                    )
                 },
                 color = palette.primaryText,
                 fontSize = 13.sp,

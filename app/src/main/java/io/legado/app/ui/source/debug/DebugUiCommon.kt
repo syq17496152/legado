@@ -107,7 +107,21 @@ data class DebugEntryUi(
     val timestamp: Long,
     val elapsedMillis: Long,
     val stage: String?,
-)
+    /** AD-19：人读摘要（无则回落 message）。 */
+    val summary: String? = null,
+    /** AD-19：全文载荷（无则回落 message）。 */
+    val payload: String? = null,
+) {
+    /** 卡片主文案：摘要优先。 */
+    val displayText: String get() = summary?.takeIf { it.isNotBlank() } ?: message
+
+    /** 点击「查看全文」内容：payload 优先。 */
+    val fullText: String get() = payload?.takeIf { it.isNotBlank() } ?: message
+
+    /** 单条复制：摘要 + 全文（去重）。 */
+    fun copyText(): String =
+        if (payload.isNullOrBlank() || summary == null) fullText else "$summary\n\n$payload"
+}
 
 fun Debug.DebugEvent.toEntryUi(id: Long): DebugEntryUi = DebugEntryUi(
     id = id,
@@ -116,19 +130,12 @@ fun Debug.DebugEvent.toEntryUi(id: Long): DebugEntryUi = DebugEntryUi(
     timestamp = timestamp,
     elapsedMillis = elapsedMillis,
     stage = stage,
+    summary = summary,
+    payload = payload,
 )
 
-/** 阶段中文名（未知/空回退「准备」）。 */
-fun stageLabel(stage: String?): String = when (stage) {
-    SourceStepTracer.STEP_SOURCE -> "准备"
-    SourceStepTracer.STEP_SEARCH -> "搜索"
-    SourceStepTracer.STEP_EXPLORE -> "发现"
-    SourceStepTracer.STEP_INFO -> "详情"
-    SourceStepTracer.STEP_TOC -> "目录"
-    SourceStepTracer.STEP_CONTENT -> "正文"
-    SourceStepTracer.STEP_RSS -> "列表"
-    else -> "准备"
-}
+/** 阶段中文名（未知/空回退「准备」；与 SourceStepTracer 同源，避免两端漂移）。 */
+fun stageLabel(stage: String?): String = SourceStepTracer.labelForStep(stage)
 
 /** 顶栏副标题状态文案（纯函数，便于单测）。 */
 fun debugStatusText(phase: DebugPhase, stage: String?): String = when (phase) {
@@ -139,7 +146,7 @@ fun debugStatusText(phase: DebugPhase, stage: String?): String = when (phase) {
     DebugPhase.CANCELLED -> "已取消"
 }
 
-/** 导出文本渲染：类型标题 + 相对耗时 + 绝对时间戳 + 消息全文（供复制/分享） */
+/** 导出文本渲染：类型标题 + 相对耗时 + 绝对时间戳 + 摘要/全文（供复制/分享） */
 fun List<DebugEntryUi>.buildExportText(kindTitle: (Int) -> String): String =
     joinToString("\n\n") { entry ->
         buildString {
@@ -148,7 +155,7 @@ fun List<DebugEntryUi>.buildExportText(kindTitle: (Int) -> String): String =
             append(" ")
             append(SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(entry.timestamp)))
             append(" ==\n")
-            append(entry.message)
+            append(entry.copyText())
         }
     }
 
@@ -251,6 +258,8 @@ fun DebugControlPanel(
     onFullChain: () -> Unit,
     tryPlayUrl: String?,
     onTryPlay: (String) -> Unit,
+    /** 开始按钮可用性覆盖（null 时按输入非空判定；登录等无需输入的目标可传 true）。 */
+    canStart: Boolean? = null,
     modifier: Modifier = Modifier,
 ) {
     val settings = rememberAppSettingPalette()
@@ -321,9 +330,10 @@ fun DebugControlPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val startEnabled = running || (canStart ?: query.isNotBlank())
                 Button(
                     onClick = { if (running) onStop() else onStart() },
-                    enabled = running || query.isNotBlank(),
+                    enabled = startEnabled,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (running) settings.danger else settings.accent,
                         contentColor = settings.onAccent,
@@ -338,7 +348,10 @@ fun DebugControlPanel(
                     Text(if (running) "停止" else "开始调试")
                 }
                 if (!running) {
-                    TextButton(onClick = onFullChain, enabled = query.isNotBlank()) {
+                    TextButton(
+                        onClick = onFullChain,
+                        enabled = canStart ?: query.isNotBlank(),
+                    ) {
                         Text("跑全链")
                     }
                 }
@@ -448,6 +461,7 @@ fun DebugSummaryBar(
     hint: String?,
     totalElapsedMillis: Long,
     onShowError: (() -> Unit)? = null,
+    onCopySummary: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val settings = rememberAppSettingPalette()
@@ -492,6 +506,11 @@ fun DebugSummaryBar(
                     style = MaterialTheme.typography.labelLarge,
                 )
                 Spacer(Modifier.weight(1f))
+                if (onCopySummary != null) {
+                    TextButton(onClick = { onCopySummary.invoke() }) {
+                        Text("复制诊断摘要", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 if (!isError) {
                     Text(
                         "总耗时 %.2fs".format(totalElapsedMillis / 1000.0),
@@ -583,7 +602,7 @@ fun DebugEntryCard(
                 )
             }
             Text(
-                entry.message,
+                entry.displayText,
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = if (isResponse) FontFamily.Monospace else FontFamily.Default,
                 ),

@@ -26,8 +26,8 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.viewModels
 import io.legado.app.R
 import io.legado.app.base.BaseViewModel
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.DictRule
+import io.legado.app.service.kernel.RuleKernel
 import io.legado.app.ui.code.CodeEditActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.AppDialogFrame
@@ -218,7 +218,7 @@ class DictRuleEditDialog() : ComposeDialogFragment() {
         fun initData(name: String?, onFinally: () -> Unit) {
             execute {
                 if (dictRule == null && name != null) {
-                    dictRule = appDb.dictRuleDao.getByName(name)
+                    dictRule = RuleKernel.dictRule(name)
                 }
             }.onFinally {
                 onFinally.invoke()
@@ -228,9 +228,9 @@ class DictRuleEditDialog() : ComposeDialogFragment() {
         fun save(newDictRule: DictRule, onFinally: () -> Unit) {
             execute {
                 dictRule?.let {
-                    appDb.dictRuleDao.delete(it)
+                    RuleKernel.deleteDictRules(listOf(it))
                 }
-                appDb.dictRuleDao.insert(newDictRule)
+                RuleKernel.insertDictRules(listOf(newDictRule))
                 dictRule = newDictRule
             }.onFinally {
                 onFinally.invoke()

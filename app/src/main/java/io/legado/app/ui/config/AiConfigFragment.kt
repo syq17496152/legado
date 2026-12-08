@@ -8,6 +8,7 @@ import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.ai.AiBudgetGate
 import io.legado.app.help.ai.AiToolRegistry
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.newCallResponse
@@ -64,6 +65,12 @@ class AiConfigFragment : ComposeSettingFragment() {
         const val KEY_MANAGE_PROVIDERS = "aiManageProviders"
         const val KEY_ADD_MCP_SERVER = "aiAddMcpServer"
         const val KEY_MANAGE_MCP_SERVERS = "aiManageMcpServers"
+
+        // W4-5.7（R-NS-06）：预算相关设置项（纯 UI key，不落 prefs；值走 AppConfig）
+        const val KEY_AI_BUDGET_DAILY = "aiBudgetDaily"
+        const val KEY_AI_BUDGET_BOOK = "aiBudgetBook"
+        const val KEY_AI_PRICE = "aiModelPrice"
+        const val KEY_AI_BUDGET_USAGE = "aiBudgetTodayUsage"
     }
 
     override val titleRes: Int = R.string.ai_setting
@@ -92,8 +99,9 @@ class AiConfigFragment : ComposeSettingFragment() {
         return SettingPageSpec(
             titleRes = titleRes,
             sections = listOf(
+                // ===== 1. 助手与工具（AD-27）=====
                 SettingSectionSpec(
-                    title = getString(R.string.ai_assistant),
+                    title = getString(R.string.uiux_a_ai_sec_assistant),
                     items = listOf(
                         SettingSwitchSpec(
                             key = PreferKey.aiAssistantEnabled,
@@ -176,7 +184,6 @@ class AiConfigFragment : ComposeSettingFragment() {
                             onClick = ::showContextCompressionDialog
                         ),
                         // NEW-43：接线「AI 系统提示词」编辑入口
-                        // （弹窗实现 showSystemPromptDialog 早已就位却全仓零调用 ⇒ 用户此前无任何 UI 路径编辑系统提示词）
                         SettingActionSpec(
                             key = KEY_SYSTEM_PROMPT,
                             title = getString(R.string.ai_system_prompt),
@@ -186,60 +193,19 @@ class AiConfigFragment : ComposeSettingFragment() {
                                 "已自定义（${AppConfig.aiSystemPrompt.length} 字符）"
                             },
                             onClick = ::showSystemPromptDialog
-                        ),
-                        SettingActionSpec(
-                            key = KEY_WORLD_BOOK_MANAGE,
-                            title = "世界书管理",
-                            summary = if (worldBooks.isEmpty()) {
-                                "未配置世界书"
-                            } else {
-                                "${worldBooks.count { it.enabled }}/${worldBooks.size} 启用 · ${worldBooks.sumOf { it.entries.size }} 条目"
-                            },
-                            onClick = {
-                                startActivity(Intent(requireContext(), AiWorldBookManageActivity::class.java))
-                            }
-                        ),
+                        )
+                    )
+                ),
+                // ===== 2. 模型与供应商（AD-27）=====
+                SettingSectionSpec(
+                    title = getString(R.string.uiux_a_ai_sec_model),
+                    items = listOf(
                         SettingActionSpec(
                             key = KEY_DEFAULT_MODEL_SETTINGS,
                             title = "默认模型",
                             summary = defaultModelSummary(),
                             onClick = ::showDefaultModelSettingsDialog
                         ),
-                        switch(
-                            key = PreferKey.aiSceneDescEnabled,
-                            title = "名场面智能描述",
-                            summary = "打标名场面时用「文章总结」模型生成一句话描述与标签；关闭或未配置 AI 时仅存原文片段",
-                            defaultValue = true
-                        ),
-                        SettingActionSpec(
-                            key = KEY_IMAGE_GALLERY,
-                            title = getString(R.string.ai_image_gallery),
-                            summary = getString(R.string.ai_image_gallery_summary),
-                            onClick = {
-                                startActivity(Intent(requireContext(), AiImageGalleryActivity::class.java))
-                            }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_IMAGE_PROVIDER_MANAGE,
-                            title = getString(R.string.ai_image_provider_manage),
-                            summary = if (imageProviders.isEmpty()) {
-                                getString(R.string.ai_image_provider_summary_empty)
-                            } else {
-                                getString(
-                                    R.string.ai_image_provider_summary,
-                                    imageProviders.count { it.enabled },
-                                    imageProviders.size
-                                )
-                            },
-                            onClick = {
-                                startActivity(Intent(requireContext(), AiImageProviderManageActivity::class.java))
-                            }
-                        )
-                    )
-                ),
-                SettingSectionSpec(
-                    title = getString(R.string.ai_provider),
-                    items = listOf(
                         SettingActionSpec(
                             key = KEY_MANAGE_PROVIDERS,
                             title = getString(R.string.ai_manage_providers),
@@ -255,36 +221,24 @@ class AiConfigFragment : ComposeSettingFragment() {
                             onClick = {
                                 startActivity(Intent(requireContext(), AiProviderManageActivity::class.java))
                             }
-                        )
-                    )
-                ),
-                SettingSectionSpec(
-                    title = getString(R.string.ai_mcp),
-                    items = listOf(
-                        SettingActionSpec(
-                            key = KEY_ADD_MCP_SERVER,
-                            title = getString(R.string.ai_add_mcp_server),
-                            summary = getString(R.string.ai_add_mcp_server_summary),
-                            onClick = { showEditMcpServerDialog() }
                         ),
                         SettingActionSpec(
-                            key = KEY_MANAGE_MCP_SERVERS,
-                            title = getString(R.string.ai_manage_mcp_servers),
-                            summary = if (mcpServers.isEmpty()) {
-                                getString(R.string.ai_no_mcp_servers)
+                            key = KEY_WORLD_BOOK_MANAGE,
+                            title = "世界书管理",
+                            summary = if (worldBooks.isEmpty()) {
+                                "未配置世界书"
                             } else {
-                                getString(
-                                    R.string.ai_manage_mcp_servers_summary,
-                                    enabledMcpCount,
-                                    mcpServers.size
-                                )
+                                "${worldBooks.count { it.enabled }}/${worldBooks.size} 启用 · ${worldBooks.sumOf { it.entries.size }} 条目"
                             },
-                            onClick = ::showManageMcpServersDialog
+                            onClick = {
+                                startActivity(Intent(requireContext(), AiWorldBookManageActivity::class.java))
+                            }
                         )
                     )
                 ),
+                // ===== 3. 联网搜索（AD-27）=====
                 SettingSectionSpec(
-                    title = getString(R.string.ai_web_tools),
+                    title = getString(R.string.uiux_a_ai_sec_search),
                     items = listOf(
                         SettingSwitchSpec(
                             key = PreferKey.aiTavilyEnabled,
@@ -332,6 +286,98 @@ class AiConfigFragment : ComposeSettingFragment() {
                             title = getString(R.string.ai_tavily_max_results),
                             summary = AppConfig.aiTavilyMaxResults.toString(),
                             onClick = ::showTavilyMaxResultsDialog
+                        )
+                    )
+                ),
+                // ===== 4. 生图（AD-27）=====
+                SettingSectionSpec(
+                    title = getString(R.string.uiux_a_ai_sec_image),
+                    items = listOf(
+                        SettingActionSpec(
+                            key = KEY_IMAGE_GALLERY,
+                            title = getString(R.string.ai_image_gallery),
+                            summary = getString(R.string.ai_image_gallery_summary),
+                            onClick = {
+                                startActivity(Intent(requireContext(), AiImageGalleryActivity::class.java))
+                            }
+                        ),
+                        SettingActionSpec(
+                            key = KEY_IMAGE_PROVIDER_MANAGE,
+                            title = getString(R.string.ai_image_provider_manage),
+                            summary = if (imageProviders.isEmpty()) {
+                                getString(R.string.ai_image_provider_summary_empty)
+                            } else {
+                                getString(
+                                    R.string.ai_image_provider_summary,
+                                    imageProviders.count { it.enabled },
+                                    imageProviders.size
+                                )
+                            },
+                            onClick = {
+                                startActivity(Intent(requireContext(), AiImageProviderManageActivity::class.java))
+                            }
+                        ),
+                        switch(
+                            key = PreferKey.aiSceneDescEnabled,
+                            title = "名场面智能描述",
+                            summary = "打标名场面时用「文章总结」模型生成一句话描述与标签；关闭或未配置 AI 时仅存原文片段",
+                            defaultValue = true
+                        )
+                    )
+                ),
+                // ===== 5. MCP（AD-27）=====
+                SettingSectionSpec(
+                    title = getString(R.string.uiux_a_ai_sec_mcp),
+                    items = listOf(
+                        SettingActionSpec(
+                            key = KEY_ADD_MCP_SERVER,
+                            title = getString(R.string.ai_add_mcp_server),
+                            summary = getString(R.string.ai_add_mcp_server_summary),
+                            onClick = { showEditMcpServerDialog() }
+                        ),
+                        SettingActionSpec(
+                            key = KEY_MANAGE_MCP_SERVERS,
+                            title = getString(R.string.ai_manage_mcp_servers),
+                            summary = if (mcpServers.isEmpty()) {
+                                getString(R.string.ai_no_mcp_servers)
+                            } else {
+                                getString(
+                                    R.string.ai_manage_mcp_servers_summary,
+                                    enabledMcpCount,
+                                    mcpServers.size
+                                )
+                            },
+                            onClick = ::showManageMcpServersDialog
+                        )
+                    )
+                ),
+                // ===== 6. 预算与用量（AD-27）=====
+                SettingSectionSpec(
+                    title = getString(R.string.uiux_a_ai_sec_budget),
+                    items = listOf(
+                        SettingActionSpec(
+                            key = KEY_AI_BUDGET_DAILY,
+                            title = "每日 AI 预算",
+                            summary = budgetDailyLabel(),
+                            onClick = ::showDailyBudgetDialog
+                        ),
+                        SettingActionSpec(
+                            key = KEY_AI_BUDGET_BOOK,
+                            title = "单本书 AI 预算",
+                            summary = budgetBookLabel(),
+                            onClick = ::showBookBudgetDialog
+                        ),
+                        SettingActionSpec(
+                            key = KEY_AI_PRICE,
+                            title = "模型单价",
+                            summary = priceLabel(),
+                            onClick = ::showPriceDialog
+                        ),
+                        SettingActionSpec(
+                            key = KEY_AI_BUDGET_USAGE,
+                            title = "今日 AI 用量",
+                            summary = AiBudgetGate.summaryText(),
+                            onClick = ::showBudgetUsageDialog
                         )
                     )
                 )
@@ -551,6 +597,120 @@ class AiConfigFragment : ComposeSettingFragment() {
                 } else {
                     append(label)
                 }
+            }
+        }
+    }
+
+    // ============ W4-5.7（R-NS-06）：AI 预算与用量 ============
+
+    private fun budgetDailyLabel(): String = budgetLabel(AppConfig.aiBudgetDailyCents)
+
+    private fun budgetBookLabel(): String = budgetLabel(AppConfig.aiBudgetBookCents)
+
+    private fun budgetLabel(cents: Int): String =
+        if (cents <= 0) "不限" else "¥%.2f".format(cents / 100.0)
+
+    private fun priceLabel(): String {
+        val input = AppConfig.aiPriceInputCentsPerMTok
+        val output = AppConfig.aiPriceOutputCentsPerMTok
+        if (input <= 0 && output <= 0) return "未设置（没有单价时预算不可用）"
+        return "输入 ¥%.2f/M · 输出 ¥%.2f/M".format(input / 100.0, output / 100.0)
+    }
+
+    private fun showDailyBudgetDialog() {
+        showBudgetPresetDialog(
+            title = "每日 AI 预算",
+            currentCents = AppConfig.aiBudgetDailyCents
+        ) { cents ->
+            AppConfig.aiBudgetDailyCents = cents
+            refreshUi()
+        }
+    }
+
+    private fun showBookBudgetDialog() {
+        showBudgetPresetDialog(
+            title = "单本书 AI 预算",
+            currentCents = AppConfig.aiBudgetBookCents
+        ) { cents ->
+            AppConfig.aiBudgetBookCents = cents
+            refreshUi()
+        }
+    }
+
+    /** 预算预设（0 = 不限）。用预设避免自由输入产生 "0.001 元" 这类无意义配置。 */
+    private fun showBudgetPresetDialog(
+        title: String,
+        currentCents: Int,
+        onSelect: (Int) -> Unit
+    ) {
+        val presets = listOf(0, 100, 300, 500, 1000, 2000, 5000, 10000)
+        val labels = presets.map { cents ->
+            val label = if (cents == 0) "不限" else "¥%.2f".format(cents / 100.0)
+            if (cents == currentCents) "$label ✓" else label
+        }
+        showComposeActionListDialog(title = title, labels = labels) { index ->
+            onSelect(presets[index])
+        }
+    }
+
+    /** 单价（元 / 百万 token，换算为分存储）。 */
+    private fun showPriceDialog() {
+        showComposeTextFormDialogWithChecks(
+            title = "模型单价（元 / 百万 token）",
+            labels = listOf("输入单价", "输出单价"),
+            initialValues = listOf(
+                if (AppConfig.aiPriceInputCentsPerMTok <= 0) "" else
+                    "%.2f".format(AppConfig.aiPriceInputCentsPerMTok / 100.0),
+                if (AppConfig.aiPriceOutputCentsPerMTok <= 0) "" else
+                    "%.2f".format(AppConfig.aiPriceOutputCentsPerMTok / 100.0)
+            ),
+            checkboxLabels = emptyList(),
+            checkedIndices = emptySet(),
+            validateInput = { values ->
+                val input = values.getOrNull(0).orEmpty().trim()
+                val output = values.getOrNull(1).orEmpty().trim()
+                val ok = (input.isEmpty() || input.toDoubleOrNull() != null) &&
+                    (output.isEmpty() || output.toDoubleOrNull() != null)
+                if (!ok) toastOnUi("请输入数字（可留空表示未知）")
+                ok
+            },
+            onPositive = { values, _ ->
+                AppConfig.aiPriceInputCentsPerMTok = parseYuanToCents(values.getOrNull(0))
+                AppConfig.aiPriceOutputCentsPerMTok = parseYuanToCents(values.getOrNull(1))
+                refreshUi()
+            }
+        )
+    }
+
+    private fun parseYuanToCents(text: String?): Int {
+        val yuan = text?.trim()?.toDoubleOrNull() ?: return 0
+        if (yuan <= 0.0) return 0
+        return (yuan * 100).toInt()
+    }
+
+    private fun showBudgetUsageDialog() {
+        showComposeActionListDialog(
+            title = "今日 AI 用量",
+            labels = listOf(
+                AiBudgetGate.summaryText(),
+                "同意今日继续（超限后本日放行）",
+                "重置今日用量"
+            )
+        ) { index ->
+            when (index) {
+                1 -> {
+                    AiBudgetGate.grantConsentToday()
+                    toastOnUi("已同意今日继续")
+                    refreshUi()
+                }
+
+                2 -> {
+                    AiBudgetGate.resetToday()
+                    toastOnUi("今日用量已重置")
+                    refreshUi()
+                }
+
+                else -> Unit
             }
         }
     }

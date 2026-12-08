@@ -13,7 +13,8 @@ import kotlinx.coroutines.withTimeout
  * 故把**阶段模型与结果信封**单源化到本类，位于 `main` ⇒ release/debug 都编入，
  * L3 工具名则只在 debug 声明（REQ-2-403）。
  *
- * **阶段粒度为「步骤级」**（source → search/toc/content/explore/rss），**非规则行级**：
+ * **阶段粒度为「步骤级」**（source → search/toc/content/explore/rss，以及 WS-H 追加的
+ * login/video_sniff/routes/episodes/playback），**非规则行级**：
  * 既有解析链（`AnalyzeUrl` / `AnalyzeRule` / `WebBook` / `Rss`）在规则解析失败时**只抛异常**，
  * 不携带"失败发生在哪一条规则/哪一行"⇒ 若要行级定位，需在解析链内插桩改造（属后续事项，
  * 见 tasks 5.5 的接线评估）。本类**如实**只给步骤级，不虚报"已精确定位"。
@@ -36,6 +37,18 @@ object SourceStepTracer {
     const val STEP_CONTENT = "content"
     const val STEP_EXPLORE = "explore"
     const val STEP_RSS = "rss"
+
+    // ── WS-H / AD-16：调试可观测性扩展阶段（登录 / 视频嗅探 / 线路 / 集数 / 播放）──
+    /** 登录态摘要（是否配置登录 URL/JS/UI、Cookie 数量）。 */
+    const val STEP_LOGIN = "login"
+    /** 视频取流形态判定与页面嗅探（直链/MPD/HTML）。 */
+    const val STEP_VIDEO_SNIFF = "video_sniff"
+    /** 多线路解析结果。 */
+    const val STEP_ROUTES = "routes"
+    /** 集数/选集清单。 */
+    const val STEP_EPISODES = "episodes"
+    /** 最终播放地址（打码）与播放器参数。 */
+    const val STEP_PLAYBACK = "playback"
 
     /** 规则失败时未定位到具体行的固定措辞（防上层误读为"已精确诊断"）。 */
     const val NOTE_NO_RULE_LINE =
@@ -136,6 +149,26 @@ object SourceStepTracer {
     )
 
     /**
+     * 阶段中文名（三端共享：App 调试页徽标 / 失败摘要 / MCP 失败信封）。
+     * 未知或空回退「准备」，与 `DebugUiCommon.stageLabel` 保持同源。
+     */
+    fun labelForStep(step: String?): String = when (step) {
+        STEP_SOURCE -> "准备"
+        STEP_SEARCH -> "搜索"
+        STEP_EXPLORE -> "发现"
+        STEP_INFO -> "详情"
+        STEP_TOC -> "目录"
+        STEP_CONTENT -> "正文"
+        STEP_RSS -> "列表"
+        STEP_LOGIN -> "登录"
+        STEP_VIDEO_SNIFF -> "嗅探"
+        STEP_ROUTES -> "线路"
+        STEP_EPISODES -> "集数"
+        STEP_PLAYBACK -> "播放"
+        else -> "准备"
+    }
+
+    /**
      * 阶段级下一步建议（纯函数，无业务数据）。
      *
      * 口径：既有解析 API 不返回失败规则行号，故只给**阶段级**建议，不冒充精确诊断；
@@ -149,6 +182,11 @@ object SourceStepTracer {
         STEP_TOC -> "检查 ruleToc.chapterList 与下一页规则"
         STEP_CONTENT -> "检查 ruleContent、登录态与视频取流规则"
         STEP_RSS -> "检查 ruleArticles / ruleContent 与分页规则"
+        STEP_LOGIN -> "检查登录 URL / 登录校验 JS / 登录 UI 配置，必要时在「去登录」完成登录"
+        STEP_VIDEO_SNIFF -> "检查正文是否返回播放页；页面型地址需允许 WebView 嗅探，或改用「内置浏览器播放」"
+        STEP_ROUTES -> "检查 ruleRoutes / 线路列表规则；单线路源可忽略"
+        STEP_EPISODES -> "检查集数（ruleEpisodes / 目录卷章）与选集规则"
+        STEP_PLAYBACK -> "检查最终地址是否需要 Referer/Cookie；可点「试播」交给线上播放器验证"
         else -> "查看完整日志定位失败阶段"
     }
 }

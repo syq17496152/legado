@@ -1,4 +1,10 @@
-# 阅读[API](/app/src/main/java/io/legado/app/api/controller)
+# 阅读 API
+
+> **口径说明（2026-11-21 实测）**：真实 HTTP 路由注册在
+> `app/src/main/java/io/legado/app/web/api/routes/`（**204 个 `ApiRoute(` 注册**，以
+> `docs/facts/facts.generated.md` 为准）；`app/src/main/java/io/legado/app/api/controller/`
+> 是 5 个业务控制器（Backup / Book / BookSource / ReplaceRule / RssSource），由路由调用。
+> 本文只列**常用端点示例**，完整清单以路由目录与 facts 为准，禁止把本文当全量接口表。
 
 ## 对于[Web](/app/src/main/java/io/legado/app/web/)的配置
 

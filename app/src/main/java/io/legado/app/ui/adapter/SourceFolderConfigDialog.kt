@@ -15,6 +15,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -47,7 +49,8 @@ data class SourceFolderConfigValues(
     val layout: Int,
     val sort: Int,
     val sortAscending: Boolean,
-    val margin: Int
+    val margin: Int,
+    val mosaicSize: Int
 )
 
 internal data class SourceFolderConfigOption(
@@ -59,7 +62,8 @@ private data class SourceFolderConfigOptions(
     val groupStyles: List<SourceFolderConfigOption>,
     val groupModes: List<SourceFolderConfigOption>,
     val layouts: List<SourceFolderConfigOption>,
-    val sorts: List<SourceFolderConfigOption>
+    val sorts: List<SourceFolderConfigOption>,
+    val mosaicSizes: List<SourceFolderConfigOption>
 )
 
 internal data class SourceFolderConfigTexts(
@@ -72,6 +76,7 @@ internal data class SourceFolderConfigTexts(
     val sortAscendingLabel: String,
     val marginTitle: String,
     val marginLabel: String,
+    val mosaicLabel: String,
     val cancelLabel: String,
     val applyLabel: String
 )
@@ -111,7 +116,8 @@ class SourceFolderConfigDialog : ComposeDialogFragment() {
         layout = 0,
         sort = 0,
         sortAscending = true,
-        margin = 12
+        margin = 12,
+        mosaicSize = AppConfig.folderMosaicSize
     )
     private var onConfigChanged: (() -> Unit)? = null
     private var onPreviewMarginChange: ((Int) -> Unit)? = null
@@ -215,6 +221,14 @@ class SourceFolderConfigDialog : ComposeDialogFragment() {
             AppConfig.sourceMargin = values.margin
             changed = true
         }
+        if (AppConfig.folderMosaicSize != values.mosaicSize) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                io.legado.app.service.kernel.AppSettingsKernel.prefsSave(
+                    mapOf(io.legado.app.constant.PreferKey.folderMosaicSize to values.mosaicSize)
+                )
+            }
+            changed = true
+        }
         if (changed) {
             onConfigChanged?.invoke()
         }
@@ -245,7 +259,9 @@ class SourceFolderConfigDialog : ComposeDialogFragment() {
                 getString(R.string.source_sort_4) to 4,
                 getString(R.string.source_sort_5) to 5,
                 getString(R.string.source_sort_6) to 6
-            ).map { (label, value) -> SourceFolderConfigOption(label, value) }
+            ).map { (label, value) -> SourceFolderConfigOption(label, value) },
+            mosaicSizes = listOf("2×2" to 2, "3×3" to 3, "4×4" to 4)
+                .map { (label, value) -> SourceFolderConfigOption(label, value) }
         )
     }
 
@@ -260,6 +276,7 @@ class SourceFolderConfigDialog : ComposeDialogFragment() {
             sortAscendingLabel = getString(R.string.source_sort_ascending),
             marginTitle = getString(R.string.margin),
             marginLabel = getString(R.string.margin),
+            mosaicLabel = getString(R.string.folder_mosaic_size),
             cancelLabel = getString(android.R.string.cancel),
             applyLabel = getString(android.R.string.ok)
         )
@@ -290,7 +307,8 @@ class SourceFolderConfigDialog : ComposeDialogFragment() {
                     layout = AppConfig.sourceLayout,
                     sort = if (isBookSource) AppConfig.bookSourceSort else AppConfig.rssSort,
                     sortAscending = AppConfig.rssSortAscending,
-                    margin = AppConfig.sourceMargin
+                    margin = AppConfig.sourceMargin,
+                    mosaicSize = AppConfig.folderMosaicSize
                 )
             }
         }
@@ -345,6 +363,15 @@ private fun SourceFolderConfigContent(
                 options = options.sorts,
                 selectedValue = values.sort,
                 onSelected = { onValuesChange(values.copy(sort = it)) }
+            )
+        )
+        add(
+            SourceFolderSelectItem(
+                key = "mosaic",
+                label = texts.mosaicLabel,
+                options = options.mosaicSizes,
+                selectedValue = values.mosaicSize,
+                onSelected = { onValuesChange(values.copy(mosaicSize = it)) }
             )
         )
     }

@@ -30,6 +30,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.ui.video.ImageEnhanceController
 import io.legado.app.lib.theme.ThemeStore
+import io.legado.app.help.video.VideoMutePolicy
 import io.legado.app.help.video.VideoTrace
 import io.legado.app.model.VideoPlay
 import io.legado.app.utils.postEvent
@@ -50,6 +51,21 @@ class VideoPlayer: StandardGSYVideoPlayer {
     constructor(context: Context?, fullFlag: Boolean?) : super(context, fullFlag) //必须的,全屏时依靠这个构建知道获取全屏布局
     constructor(context: Context?) : super(context)
     constructor(context: Context?, attrs: AttributeSet?) : super(context, attrs)
+
+    /**
+     * P3（2026-11-25 用户反馈）：是否抑制 GSY 控制条上的「选集/下一集」入口。
+     *
+     * 传统布局由页内内嵌分组面板承担选集，这里是**实例级**开关（不能用伴生对象/静态，
+     * 否则会串到 ViewPager2 里沉浸式使用的播放器实例）。
+     */
+    var episodesUiSuppressed: Boolean = false
+
+    /** 按 [episodesUiSuppressed] 重放抑制（initView / onPrepared 均需调用，GSY 会重建控制条）。 */
+    fun applyEpisodeUiSuppression() {
+        if (!episodesUiSuppressed) return
+        episodeList?.visibility = GONE
+        btnNext?.visibility = GONE
+    }
 
     init {
         // dual-layout W3-fix：音频焦点丢失改为暂停而非释放（GSY 默认 mReleaseWhenLossAudio=true）
@@ -104,7 +120,15 @@ class VideoPlayer: StandardGSYVideoPlayer {
     /** R3 阶段2：切换静音状态，更新播放器+图标 */
     fun toggleMute() {
         isMuted = !isMuted
-        getGSYVideoManager().player?.setNeedMute(isMuted)
+        val player = getGSYVideoManager().player
+        if (isMuted) {
+            player?.setNeedMute(true)
+        } else {
+            // CT-03：手动解除静音优先用「上次档位」；从未调节过则 0.5，避免骤然满音量
+            val volume = VolumeMemory.onManualUnmute()
+            player?.setVolume(volume, volume)
+        }
+        VolumeMemory.onMuteChanged(isMuted)
         updateMuteIcon()
     }
 
@@ -339,6 +363,8 @@ class VideoPlayer: StandardGSYVideoPlayer {
 
     override fun onPrepared() {
         super.onPrepared()
+        // P3：GSY 重建控制条后可能把按钮显隐复位，这里每次准备完成都重放一次抑制
+        applyEpisodeUiSuppression()
         onPrepareDanmaku(this)
         // V-01 修复：换集时跟随用户当前静音状态（isMuted），而非每次强制 muteOnStart
         // 首次播放时 isMuted 已在 initView 初始化为 VideoPlay.muteOnStart
@@ -355,6 +381,14 @@ class VideoPlayer: StandardGSYVideoPlayer {
         // 语义：仅增强开启（效果链非空）时才真正注入；增强关闭时为 no-op，
         // 绝不调用 setVideoEffects(空列表)——那会在 media3 1.10.1 激活 GL VideoGraph 管线（7001 规避）
         post { ImageEnhanceController.applyEffectsToPlayer() }
+        // video-super-resolution R12：渲染间隙校验——非 TextureView（如 SurfaceView）时禁用超分
+        post {
+            val showView = mTextureView?.getShowView()
+            if (showView != null) {
+                io.legado.app.model.VideoPlay.videoManager
+                    .updateSrRenderType(showView is android.view.TextureView)
+            }
+        }
     }
     private fun onPrepareDanmaku(gsyVideoPlayer: VideoPlayer) {
         val view = gsyVideoPlayer.mDanmakuView
@@ -419,7 +453,13 @@ class VideoPlayer: StandardGSYVideoPlayer {
         // 提前释放会让连播过程中弹幕消失；会话结束（release）统一释放。
     }
     fun releaseDanmaku(gsyVideoPlayer: VideoPlayer) {
+        // V-13：解析器与视图都必须释放并置空。
+        // 修复前只 release 视图、mParser 保留旧实例 ⇒ 切集时 Danmakus/文件源随实例一路堆积到 GC；
+        // 且 view.prepare(旧parser) 可能复用已释放的解析器。
+        gsyVideoPlayer.mParser?.release()
+        gsyVideoPlayer.mParser = null
         gsyVideoPlayer.mDanmakuView?.release()
+        gsyVideoPlayer.mDanmakuView = null
     }
 
 
@@ -539,9 +579,17 @@ class VideoPlayer: StandardGSYVideoPlayer {
         //切换选集
         episodeList = findViewById(R.id.episode_list)
         btnNext = findViewById(R.id.next)
+        // P3（2026-11-25 用户反馈）：传统布局的选集由页内内嵌分组面板承担，
+        // GSY 控制条的「选集/下一集」是重复入口 —— 由 Activity 置位后隐藏（沉浸式默认不置位）
+        applyEpisodeUiSuppression()
         //静音按钮
         ivMute = findViewById(R.id.iv_mute)
-        isMuted = VideoPlay.muteOnStart
+        // P5（2026-11-25）：起播静音以设置为基线，仅本会话内手动静音切换可覆盖（不跨会话记忆）
+        isMuted = VideoMutePolicy.resolveStartMuted(
+            muteOnStart = VideoPlay.muteOnStart,
+            sessionMuted = VideoPlay.sessionMutedOrNull,
+            isNewSession = false,
+        )
         updateMuteIcon()
         // 静音开关单源：点击回调和 `toggleMute()` 共用同一实现
         // （NEW-86 续 —— 原内联回调体与 `toggleMute()` 逐字重复，属同一判据两份实现）
@@ -582,6 +630,10 @@ class VideoPlayer: StandardGSYVideoPlayer {
     }
 
     private fun initDanmaku() {
+        // V-13：切集重建前先释放上一集的解析器/视图，避免旧实例随切集累积
+        if (mParser != null || mDanmakuView != null) {
+            releaseDanmaku(this)
+        }
         val danmakuFile = VideoPlay.danmakuFile
         val danmakuStr = VideoPlay.danmakuStr
         if (danmakuFile == null && danmakuStr.isNullOrBlank()) {

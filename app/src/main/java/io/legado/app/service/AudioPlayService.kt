@@ -228,9 +228,11 @@ class AudioPlayService : BaseService(),
         isRun = false
         abandonFocus()
         exoPlayer.release()
+        // 终态必须在下发前 MediaSession 仍有效：原顺序先 release 再 setPlaybackState，
+        // 终态实际被丢弃（锁屏/蓝牙停在旧的暂停态）。
+        upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
         mediaSessionCompat.release()
         unregisterReceiver(broadcastReceiver)
-        upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
         AudioPlay.status = Status.STOP
         postEvent(EventBus.AUDIO_STATE, Status.STOP)
         AudioPlay.unregisterService()

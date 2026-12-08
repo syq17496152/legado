@@ -45,10 +45,13 @@ object M3u8Parser {
                 val bw = Regex("""(?<![A-Z-])BANDWIDTH=(\d+)""")
                     .find(line.replace("AVERAGE-BANDWIDTH", "X-BW"))?.groupValues?.get(1)
                     ?.toLongOrNull() ?: 0L
-                // 下一行是非 # 开头的码流 URI
+                // 下一行是非 # 开头的码流 URI；空行同样要跳过：
+                // 部分 CDN 生成的清单会在 STREAM-INF 与 URI 之间夹空行，旧实现会取到空串而漏选码流。
                 var j = i + 1
                 var candidate: String? = null
-                while (j < lines.size && lines[j].trim().startsWith("#")) j++
+                while (j < lines.size &&
+                    (lines[j].trim().isEmpty() || lines[j].trim().startsWith("#"))
+                ) j++
                 if (j < lines.size) candidate = lines[j].trim()
                 uriRegex.matchEntire(candidate ?: "")?.let {
                     if (bw > bestBandwidth || bestUri == null) {
@@ -102,7 +105,10 @@ object M3u8Parser {
                 Regex("""#EXTINF:\s*([0-9.]+)""").find(line)?.groupValues?.get(1)
                     ?.toDoubleOrNull()?.let { totalMs += (it * 1000).toLong() }
                 var j = i + 1
-                while (j < lines.size && lines[j].trim().startsWith("#")) j++
+                // 缺陷（2026-12-04）：只跳过以 `#` 开头的行，若 #EXTINF 与其 URI 之间夹了**空行**
+                // （手工拼接/部分 CDN 生成的清单常见），j 会停在空行上 ⇒ 该分片被整段丢弃，
+                // 下载产物缺段（时长仍按 EXTINF 累加，完整性校验也会因此误判）。空行必须一并跳过。
+                while (j < lines.size && (lines[j].trim().isEmpty() || lines[j].trim().startsWith("#"))) j++
                 if (j < lines.size) {
                     val uri = lines[j].trim()
                     if (uri.isNotEmpty() && !uri.startsWith("#")) result.add(uri)
@@ -140,6 +146,48 @@ object M3u8Parser {
     fun parseKeyInfo(playlist: String): KeyInfo? {
         val keyLine = playlist.lineSequence().firstOrNull { it.trim().startsWith("#EXT-X-KEY:") }
             ?: return null
+        return parseKeyLine(keyLine.trim())
+    }
+
+    /**
+     * 清单是否包含**多组不一致**的 `#EXT-X-KEY`（密钥轮换 / 明密混排）。
+     *
+     * 为什么需要：`parseKeyInfo` 只取第一组 key，而 HLS 允许中途换 key。单 key 模型用于整条
+     * 清单时，换 key 之后的分片会解成乱码，却被当成下载成功（合并 ts / 保留 ts）—— 用户得到
+     * 一个能打开但内容损坏的视频。因此下载侧遇到多组 key 必须显式拒绝（当前仅支持单一 AES-128）。
+     *
+     * 重复声明同一组 key（很多站点每个分片前都重复 KEY 行）不算不一致，不影响既有可下载流。
+     */
+    fun hasInconsistentKeys(playlist: String): Boolean {
+        val keys = playlist.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("#EXT-X-KEY:") }
+            .map { parseKeyLine(it) }
+            .toList()
+        if (keys.size <= 1) return false
+        val first = keys.first()
+        return keys.any { !sameKey(it, first) }
+    }
+
+    /**
+     * 是否含 `#EXT-X-BYTERANGE`（字节区间分片）。
+     *
+     * 下载侧按整文件取流，无法表达「同一资源只取某段」：继续下载会把同一资源重复写入合并产物，
+     * 产出「任务成功但内容重复/错乱」的视频。因此下载侧必须据此显式拒绝。
+     */
+    fun hasByteRangeSegments(playlist: String): Boolean =
+        playlist.lineSequence().any { it.trim().startsWith("#EXT-X-BYTERANGE") }
+
+    /**
+     * 是否含 `#EXT-X-MAP`（fMP4/CMAF 初始化段）。
+     *
+     * 缺初始化段时直接拼接 `.m4s` 分片得不到可播文件（MediaExtractor 无 SPS/PPS 与 moov 头），
+     * 现有链路会把它当 ts 落盘并标记完成 ⇒ 下载侧必须显式拒绝，不产出损坏产物。
+     */
+    fun hasInitSegment(playlist: String): Boolean =
+        playlist.lineSequence().any { it.trim().startsWith("#EXT-X-MAP") }
+
+    private fun parseKeyLine(keyLine: String): KeyInfo {
         // METHOD 值兼容带引号形式：METHOD="AES-128" 也是合法清单写法
         val method = Regex("""METHOD\s*=\s*"?([^",\s]+)""").find(keyLine)?.groupValues?.get(1)
             ?.uppercase()?.removeSurrounding("\"")
@@ -148,6 +196,15 @@ object M3u8Parser {
             hexStr.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         }
         return KeyInfo(method, uri, iv)
+    }
+
+    private fun sameKey(a: KeyInfo, b: KeyInfo): Boolean {
+        if (a.method != b.method || a.uri != b.uri) return false
+        return when {
+            a.iv == null && b.iv == null -> true
+            a.iv == null || b.iv == null -> false
+            else -> a.iv.contentEquals(b.iv)
+        }
     }
 
     /**

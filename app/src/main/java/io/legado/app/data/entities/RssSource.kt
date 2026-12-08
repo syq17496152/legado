@@ -1,12 +1,12 @@
 package io.legado.app.data.entities
 
 import android.os.Parcelable
-import android.text.TextUtils
 import android.webkit.JavascriptInterface
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.google.gson.annotations.SerializedName
 import io.legado.app.constant.AppPattern
 import io.legado.app.utils.splitNotBlank
 import kotlinx.parcelize.Parcelize
@@ -74,6 +74,9 @@ data class RssSource(
     var ruleRoutes: String? = null,
     /**多集规则：从详情页采集集数列表（集数标题+播放页URL），仅type=2视频源使用，支持CSS/JSONPath/XPath/JS，支持{routeIndex}/{routeIndex+1}占位符**/
     var ruleEpisodes: String? = null,
+    /**单文件 JS 订阅源脚本（非空即视为 JS 订阅源，走 RssJsSourceBook 分流；契约见 design.md AD-04）**/
+    @SerializedName("mainJs")
+    var mainJs: String? = null,
     /**正文url白名单**/
     var contentWhitelist: String? = null,
     /**正文url黑名单**/
@@ -184,6 +187,7 @@ data class RssSource(
                 && preload == source.preload
                 && cacheFirst == source.cacheFirst
                 && equal(searchUrl, source.searchUrl)
+                && equal(mainJs, source.mainJs)
                 && parseConcurrency == source.parseConcurrency
                 && weight == source.weight
                 && equal(ruleRoutes, source.ruleRoutes)
@@ -205,7 +209,9 @@ data class RssSource(
     fun addGroup(groups: String): RssSource {
         sourceGroup?.splitNotBlank(AppPattern.splitGroupRegex)?.toHashSet()?.let {
             it.addAll(groups.splitNotBlank(AppPattern.splitGroupRegex))
-            sourceGroup = TextUtils.join(",", it)
+            // 2026-12-02：与 BookSource 对齐，用 Kotlin joinToString 代替 TextUtils.join
+            //（后者在纯 JVM 单测下是默认值桩，会把分组写成 null；语义等价）。
+            sourceGroup = it.joinToString(",")
         }
         if (sourceGroup.isNullOrBlank()) sourceGroup = groups
         return this
@@ -214,7 +220,7 @@ data class RssSource(
     fun removeGroup(groups: String): RssSource {
         sourceGroup?.splitNotBlank(AppPattern.splitGroupRegex)?.toHashSet()?.let {
             it.removeAll(groups.splitNotBlank(AppPattern.splitGroupRegex).toSet())
-            sourceGroup = TextUtils.join(",", it)
+            sourceGroup = it.joinToString(",")
         }
         return this
     }

@@ -163,26 +163,47 @@ fun Context.startForegroundServiceCompat(intent: Intent) {
 val Context.defaultSharedPreferences: SharedPreferences
     get() = PreferenceManager.getDefaultSharedPreferences(this)
 
+/**
+ * CT-17：偏好**单键**自愈读取。
+ *
+ * 背景：备份恢复 / 版本升级可能让同一个键的历史类型与当前读取类型不一致
+ * （例如旧版本写 String、新版本按 Int 读），`SharedPreferences.getInt` 会抛
+ * `ClassCastException` 直接把调用点打崩。这里只重置**出错的那一个键**（不是整体清空），
+ * 返回默认值并留痕，其余偏好完全不受影响。
+ */
+private inline fun <T> Context.readPrefOrReset(key: String, defValue: T, reader: SharedPreferences.() -> T): T {
+    return try {
+        defaultSharedPreferences.reader()
+    } catch (e: ClassCastException) {
+        removePref(key)
+        // 留痕失败不得反过来打断读取（日志通道本身也可能未就绪）
+        runCatching {
+            io.legado.app.constant.AppLog.put("偏好键类型损坏已重置：$key（${e.javaClass.simpleName}）")
+        }
+        defValue
+    }
+}
+
 fun Context.getPrefBoolean(key: String, defValue: Boolean = false) =
-    defaultSharedPreferences.getBoolean(key, defValue)
+    readPrefOrReset(key, defValue) { getBoolean(key, defValue) }
 
 fun Context.putPrefBoolean(key: String, value: Boolean = false) =
     defaultSharedPreferences.edit { putBoolean(key, value) }
 
 fun Context.getPrefInt(key: String, defValue: Int = 0) =
-    defaultSharedPreferences.getInt(key, defValue)
+    readPrefOrReset(key, defValue) { getInt(key, defValue) }
 
 fun Context.putPrefInt(key: String, value: Int) =
     defaultSharedPreferences.edit { putInt(key, value) }
 
 fun Context.getPrefLong(key: String, defValue: Long = 0L) =
-    defaultSharedPreferences.getLong(key, defValue)
+    readPrefOrReset(key, defValue) { getLong(key, defValue) }
 
 fun Context.putPrefLong(key: String, value: Long) =
     defaultSharedPreferences.edit { putLong(key, value) }
 
 fun Context.getPrefString(key: String, defValue: String? = null) =
-    defaultSharedPreferences.getString(key, defValue)
+    readPrefOrReset(key, defValue) { getString(key, defValue) }
 
 fun Context.putPrefString(key: String, value: String?) =
     defaultSharedPreferences.edit { putString(key, value) }
@@ -190,7 +211,7 @@ fun Context.putPrefString(key: String, value: String?) =
 fun Context.getPrefStringSet(
     key: String,
     defValue: MutableSet<String>? = null,
-): MutableSet<String>? = defaultSharedPreferences.getStringSet(key, defValue)
+): MutableSet<String>? = readPrefOrReset(key, defValue) { getStringSet(key, defValue) }
 
 fun Context.putPrefStringSet(key: String, value: MutableSet<String>) =
     defaultSharedPreferences.edit { putStringSet(key, value) }

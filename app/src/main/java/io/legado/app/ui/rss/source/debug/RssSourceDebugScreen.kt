@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -43,6 +45,8 @@ enum class RssDebugTarget(val title: String, val hint: String) {
     CLASSIFY("分类", "分类 key（名称::URL）"),
     SEARCH("搜索", "搜索关键字"),
     CONTENT("内容", "文章 URL"),
+    LOGIN("登录", "源登录态（无需输入）"),
+    VIDEO("视频", "文章 URL（视频探针）"),
 }
 
 /** 示例快捷项（分类列表来自 sortUrls） */
@@ -53,6 +57,9 @@ private fun RssDebugTarget.buildKey(query: String): String = when (this) {
     RssDebugTarget.CLASSIFY -> query
     RssDebugTarget.SEARCH -> query
     RssDebugTarget.CONTENT -> query
+    // WS-H：@@login 登录态摘要（无需输入）；@video:{url} 强制内容页 + 视频探针
+    RssDebugTarget.LOGIN -> "@@login"
+    RssDebugTarget.VIDEO -> "@video:${query.removePrefix("@video:")}"
 }
 
 private fun kindTitle(kind: Int): String = when (kind) {
@@ -70,6 +77,7 @@ fun RssSourceDebugScreen(
     onStart: (String) -> Unit,
     onCancel: () -> Unit,
     onShowFull: (String, String) -> Unit,
+    onLogin: (() -> Unit)? = null,
     onStatusChange: ((DebugPhase, String?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -150,7 +158,7 @@ fun RssSourceDebugScreen(
                 },
                 onScan = null,
                 onStart = {
-                    if (query.isNotBlank()) {
+                    if (target == RssDebugTarget.LOGIN || query.isNotBlank()) {
                         phase = DebugPhase.RUNNING
                         elapsedMillis = 0L
                         onStart(target.buildKey(query))
@@ -161,15 +169,19 @@ fun RssSourceDebugScreen(
                     onCancel()
                 },
                 onFullChain = {
-                    if (query.isNotBlank()) {
+                    if (target == RssDebugTarget.LOGIN || query.isNotBlank()) {
                         phase = DebugPhase.RUNNING
                         elapsedMillis = 0L
                         onStart(target.buildKey(query))
                     }
                 },
+                canStart = target == RssDebugTarget.LOGIN || query.isNotBlank(),
                 tryPlayUrl = null,
                 onTryPlay = {},
             )
+            if (target == RssDebugTarget.LOGIN && !running && onLogin != null) {
+                TextButton(onClick = { onLogin.invoke() }) { Text("去登录") }
+            }
             DebugLogToolbar(
                 visibleCount = visibleEntries.size,
                 totalCount = entries.size,
@@ -201,7 +213,10 @@ fun RssSourceDebugScreen(
                             hint = errorEntry?.stage?.let { SourceStepTracer.hintForStep(it) },
                             totalElapsedMillis = entries.lastOrNull()?.elapsedMillis ?: 0L,
                             onShowError = errorEntry?.let {
-                                { onShowFull("错误 · ${stageLabel(it.stage)}", it.message) }
+                                { onShowFull("错误 · ${stageLabel(it.stage)}", it.fullText) }
+                            },
+                            onCopySummary = {
+                                copyEntry(entries.joinToString("\n") { it.displayText })
                             },
                         )
                     }
@@ -210,8 +225,8 @@ fun RssSourceDebugScreen(
                     DebugEntryCard(
                         entry = entry,
                         kindTitle = kindTitle(entry.kind),
-                        onClick = { onShowFull(kindTitle(entry.kind), entry.message) },
-                        onLongClick = { copyEntry(entry.message) },
+                        onClick = { onShowFull(kindTitle(entry.kind), entry.fullText) },
+                        onLongClick = { copyEntry(entry.copyText()) },
                     )
                 }
             }

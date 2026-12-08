@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -25,7 +26,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -35,6 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
@@ -51,6 +56,8 @@ import io.legado.app.ui.book.read.config.HighlightRule
 import io.legado.app.ui.book.read.config.HighlightRuleStore
 import io.legado.app.ui.font.FontSelectDialog
 import io.legado.app.ui.highlight.HighlightRuleActivity
+import io.legado.app.ui.file.HandleFileContract
+import io.legado.app.ui.book.read.page.HighlightBgBitmapCache
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.HighlightStyleSheet
 import io.legado.app.ui.widget.compose.AppDialogFrame
@@ -162,8 +169,23 @@ class HighlightRuleEditDialog : ComposeDialogFragment(),
     private var dotAll by mutableStateOf(false)
     private var editingStyle by mutableStateOf(HighlightStyle())
 
+    // R-15：夜间独立配色（开关 + 独立样式；取色/选字体的目标由 editingNight 决定）
+    private var nightEnabled by mutableStateOf(false)
+    private var nightStyle by mutableStateOf(HighlightStyle())
+    private var editingNight by mutableStateOf(false)
+
     /** R1a：Compose 版取色面板状态（null = 未打开）；替换第三方 `ColorPickerDialog` */
     private var pickerConfig by mutableStateOf<ColorPickerConfig?>(null)
+
+    /**
+     * R-03：背景图选择器（IMAGE 模式：只允许图片扩展名；框架内已 takePersistableUriPermission）。
+     * 选中后写入**日间样式**——夜间配色面板不提供背景图编辑（纹理与日间共用）。
+     */
+    private val pickBgImage = registerForActivityResult(HandleFileContract()) { result ->
+        result.uri?.toString()?.takeIf { it.isNotBlank() }?.let { path ->
+            editingStyle = editingStyle.copy(bgImage = path)
+        }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -234,13 +256,50 @@ class HighlightRuleEditDialog : ComposeDialogFragment(),
                         style = editingStyle,
                         onStyleChange = { editingStyle = it },
                         onPickColor = { dialogId, initial, withAlpha ->
+                            editingNight = false
                             pickColor(dialogId, initial, withAlpha)
                         },
-                        onPickFont = { pickFont(it) },
+                        onPickFont = {
+                            editingNight = false
+                            pickFont(it)
+                        },
                         fontDisplayName = fontDisplayName(editingStyle.fontPath),
                         // AppDialogFrame 外层已 verticalScroll，此处禁用内部滚动（嵌套会收到无限高度约束崩溃）
-                        scrollable = false
+                        scrollable = false,
+                        // R-03：背景图选择（IMAGE 模式限定图片扩展名）
+                        onPickBgImage = { _ ->
+                            pickBgImage.launch {
+                                mode = HandleFileContract.IMAGE
+                                title = getString(R.string.highlight_bg_image)
+                            }
+                        },
+                        bgImageDisplayName = bgImageDisplayName(editingStyle.bgImage)
                     )
+                    // R-15：夜间独立配色（默认关；开启后单独编辑，关闭后立即回落日间样式）
+                    AppDialogSwitchRow(
+                        text = stringResource(R.string.highlight_rule_night_override),
+                        checked = nightEnabled,
+                        onCheckedChange = { nightEnabled = it }
+                    )
+                    if (nightEnabled) {
+                        StylePreviewBlock(target = nightStyle, dialogStyle = style)
+                        HighlightStyleSheet(
+                            style = nightStyle,
+                            onStyleChange = { nightStyle = it },
+                            onPickColor = { dialogId, initial, withAlpha ->
+                                editingNight = true
+                                pickColor(dialogId, initial, withAlpha)
+                            },
+                            onPickFont = {
+                                editingNight = true
+                                pickFont(it)
+                            },
+                            fontDisplayName = fontDisplayName(nightStyle.fontPath),
+                            scrollable = false,
+                            // 夜间面板只改颜色，背景图与日间共用（避免两套纹理互相覆盖）
+                            allowBgImage = false
+                        )
+                    }
                 }
             },
             actions = {
@@ -269,6 +328,11 @@ class HighlightRuleEditDialog : ComposeDialogFragment(),
         val fill = target.fill
         val drawShape = fill != 0 && shape != HighlightStyle.FillShape.RECTANGLE
         val shadowStyle = target.shadow?.normalized()
+        // R-03：背景图预览（拉伸铺满预览块；解码失败返回 null → 不绘制，不影响其它通道预览）
+        val context = LocalContext.current
+        val bgBitmap = remember(target.bgImage) {
+            HighlightBgBitmapCache.get(context, target.bgImage)
+        }
         val annotated = buildAnnotatedString {
             withStyle(
                 SpanStyle(
@@ -314,35 +378,47 @@ class HighlightRuleEditDialog : ComposeDialogFragment(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
-                        if (drawShape) {
+                        if (drawShape || bgBitmap != null) {
                             Modifier.drawBehind {
-                                // 与阅读页同一几何（HighlightGeometry.fillBand），以文本块高度为"行"
-                                val band = HighlightGeometry.fillBand(
-                                    baseline = size.height * 0.8f,
-                                    textSize = size.height * 0.62f,
-                                    height = size.height,
-                                    shape = shape
-                                )
-                                val h = (band.bottom - band.top).coerceAtLeast(0f)
-                                if (h > 0f) {
-                                    val topLeft = Offset(0f, band.top)
-                                    val sz = Size(size.width, h)
-                                    when (shape) {
-                                        HighlightStyle.FillShape.ROUNDED -> drawRoundRect(
-                                            color = Color(fill),
-                                            topLeft = topLeft,
-                                            size = sz,
-                                            cornerRadius = CornerRadius(3.dp.toPx())
-                                        )
+                                // R-03：背景图在下（与阅读页一致的层序：纹理 → 色调 → 文字）
+                                bgBitmap?.let { bitmap ->
+                                    drawImage(
+                                        image = bitmap.asImageBitmap(),
+                                        dstOffset = IntOffset.Zero,
+                                        dstSize = IntSize(size.width.toInt(), size.height.toInt())
+                                    )
+                                }
+                                if (drawShape) {
+                                    // 与阅读页同一几何（HighlightGeometry.fillBand），以文本块高度为"行"
+                                    val band = HighlightGeometry.fillBand(
+                                        baseline = size.height * 0.8f,
+                                        textSize = size.height * 0.62f,
+                                        height = size.height,
+                                        shape = shape
+                                    )
+                                    val h = (band.bottom - band.top).coerceAtLeast(0f)
+                                    if (h > 0f) {
+                                        val topLeft = Offset(0f, band.top)
+                                        val sz = Size(size.width, h)
+                                        when (shape) {
+                                            HighlightStyle.FillShape.ROUNDED -> drawRoundRect(
+                                                color = Color(fill),
+                                                topLeft = topLeft,
+                                                size = sz,
+                                                cornerRadius = CornerRadius(3.dp.toPx())
+                                            )
 
-                                        HighlightStyle.FillShape.PILL -> drawRoundRect(
-                                            color = Color(fill),
-                                            topLeft = topLeft,
-                                            size = sz,
-                                            cornerRadius = CornerRadius(h / 2f)
-                                        )
+                                            HighlightStyle.FillShape.PILL -> drawRoundRect(
+                                                color = Color(fill),
+                                                topLeft = topLeft,
+                                                size = sz,
+                                                cornerRadius = CornerRadius(h / 2f)
+                                            )
 
-                                        else -> drawRect(color = Color(fill), topLeft = topLeft, size = sz)
+                                            else -> drawRect(
+                                                color = Color(fill), topLeft = topLeft, size = sz
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -370,8 +446,12 @@ class HighlightRuleEditDialog : ComposeDialogFragment(),
                 withAlpha = cfg.withAlpha,
                 presets = cfg.presets,
                 onConfirm = { color ->
-                    editingStyle =
-                        HighlightStyleDialog.applyChannelColor(editingStyle, cfg.dialogId, color)
+                    // R-15：按打开面板时的目标写回（日间/夜间），避免两者串色
+                    if (editingNight) {
+                        nightStyle = HighlightStyleDialog.applyChannelColor(nightStyle, cfg.dialogId, color)
+                    } else {
+                        editingStyle = HighlightStyleDialog.applyChannelColor(editingStyle, cfg.dialogId, color)
+                    }
                     pickerConfig = null
                 },
                 onDismiss = { pickerConfig = null }
@@ -422,6 +502,10 @@ class HighlightRuleEditDialog : ComposeDialogFragment(),
         useRegex = r.isRegex
         dotAll = r.isDotAll
         editingStyle = r.toHighlightStyle()
+        nightEnabled = r.nightOverrideEnabled
+        // 夜间样式以日间为初值（用户只需改想改的通道）
+        nightStyle = r.toHighlightStyle(night = true).takeIf { r.nightOverrideEnabled } ?: editingStyle
+        editingNight = false
     }
 
     private fun getRule(): HighlightRule {
@@ -432,6 +516,15 @@ class HighlightRuleEditDialog : ComposeDialogFragment(),
         r.replacement = replacementValue.text
         r.isDotAll = dotAll
         r.styleJson = GSON.toJson(editingStyle)
+        // R-03：legacy 背景图字段与样式同步——备份/恢复按 legacy 收集图片文件；
+        // 若不同步，"清除背景图"后 mergeLegacyBgImage 会用旧值把图加回来
+        r.bgImage = editingStyle.bgImage
+        r.bgImageFit = editingStyle.resolvedBgImageFit
+        r.bgImageScale = editingStyle.resolvedBgImageScale
+        r.bgImageExtend = editingStyle.resolvedBgImageExtend
+        // R-15：关闭夜间独立配色时清空夜间 JSON（避免"关了但旧值残留"导致下次开回来颜色意外）
+        r.nightOverrideEnabled = nightEnabled
+        r.nightStyleJson = if (nightEnabled) GSON.toJson(nightStyle) else null
         return r
     }
 
@@ -487,10 +580,16 @@ class HighlightRuleEditDialog : ComposeDialogFragment(),
     }
 
     // --- FontSelectDialog.CallBack ---
-    override val curFontPath: String get() = editingStyle.fontPath
+    override val curFontPath: String
+        get() = if (editingNight) nightStyle.fontPath else editingStyle.fontPath
 
     override fun selectFont(path: String) {
-        editingStyle = editingStyle.copy(fontPath = path)
+        // R-15：按目标写回（日间/夜间）
+        if (editingNight) {
+            nightStyle = nightStyle.copy(fontPath = path)
+        } else {
+            editingStyle = editingStyle.copy(fontPath = path)
+        }
     }
 
     // R1a：取色回调已并入 `HighlightColorPickerHost`（Compose `ColorPickerSheet.onConfirm`）
@@ -499,5 +598,11 @@ class HighlightRuleEditDialog : ComposeDialogFragment(),
     private fun fontDisplayName(path: String): String {
         if (path.isEmpty()) return getString(R.string.highlight_font_default)
         return Uri.decode(path)?.substringAfterLast('/')?.ifBlank { path } ?: path
+    }
+
+    /** R-03：背景图路径转可读名（同字体口径：解码后取末段文件名）；空 = 未设置 */
+    private fun bgImageDisplayName(path: String?): String {
+        if (path.isNullOrBlank()) return ""
+        return Uri.decode(path).substringAfterLast('/').ifBlank { path }
     }
 }

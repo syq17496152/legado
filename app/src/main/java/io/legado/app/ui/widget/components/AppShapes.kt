@@ -1,6 +1,7 @@
 package io.legado.app.ui.widget.components
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.legado.app.lib.theme.UiCorner
 
@@ -29,6 +30,9 @@ object AppShapes {
 
     /** 搜索框（统一为 archive 订阅头部 searchEntry 口径）：18dp，随圆角倍率 */
     val Search: RoundedCornerShape get() = RoundedCornerShape((18 * UiCorner.scale()).dp)
+
+    /** 搜索框圆角（dp 值单源，供只接受 Dp 的容器组件如 LegadoMiuixCard 使用） */
+    val SearchRadius: Dp get() = (18 * UiCorner.scale()).dp
 
     /** 底部弹层顶角（ModalBottomSheet）：16dp，随圆角倍率 */
     val SheetTop: RoundedCornerShape

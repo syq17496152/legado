@@ -6,6 +6,8 @@ import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.SearchBook
+import io.legado.app.help.source.SourceLoginInspector
+import io.legado.app.help.video.DebugVideoProbe
 import io.legado.app.model.CheckDepth
 import io.legado.app.model.CheckSource
 import io.legado.app.model.CheckSourceRunConfig
@@ -392,6 +394,93 @@ object SourceDebugKernel {
             },
             onFailure = { fail("content", "${describeError(it)}；$NOTE_NO_RULE_LINE", cost) },
         )
+    }
+
+    // ============================================================ ⑩ 登录态摘要（WS-H / AD-29）
+
+    /**
+     * `source_login_check`：源登录态摘要（自动识别书源/订阅源）。
+     *
+     * **输出安全**：只回「是否配置登录 URL/JS/UI」与 **Cookie 数量**，**不返回任何 Cookie 内容**。
+     */
+    suspend fun loginCheck(sourceUrl: String): Map<String, Any?> {
+        val start = System.currentTimeMillis()
+        val bookSource = resolveBookSource(sourceUrl)
+        val source = bookSource ?: resolveRssSource(sourceUrl)
+        ?: return fail("source", "源不存在：${DiagKernel.maskUrl(sourceUrl)}")
+        val kind = if (bookSource != null) "bookSource" else "rssSource"
+        val info = SourceLoginInspector.inspect(source)
+        return ok(
+            elapsedSince(start),
+            mapOf(
+                "sourceKind" to kind,
+                "hasLoginUrl" to info.hasLoginUrl,
+                "hasLoginCheckJs" to info.hasLoginCheckJs,
+                "hasLoginUi" to info.hasLoginUi,
+                "cookieCount" to info.cookieCount,
+                "hint" to SourceStepTracer.hintForStep(SourceStepTracer.STEP_LOGIN),
+            ),
+        )
+    }
+
+    // ============================================================ ⑪ 视频取流探针（WS-H / AD-18/29）
+
+    /**
+     * `source_video_test`：视频取流探针（书源取 `bookUrl+chapterIndex`，订阅源取文章 `link+sort`）。
+     *
+     * 复用 [DebugVideoProbe]（与 App 调试页同源）：形态→嗅探→线路→集数→播放地址。
+     * **输出安全**：地址打码、Header 只回键名（不返回值）、不含 Cookie 内容。
+     */
+    suspend fun videoProbe(
+        sourceUrl: String,
+        targetUrl: String,
+        chapterIndex: Int = 0,
+        sort: String = "",
+    ): Map<String, Any?> {
+        val start = System.currentTimeMillis()
+        // 书源
+        val bookSource = resolveBookSource(sourceUrl)
+        if (bookSource != null) {
+            val book = SearchBook(bookUrl = targetUrl, origin = sourceUrl).toBook()
+            if (book.tocUrl.isBlank()) {
+                val info = probe { WebBook.getBookInfoAwait(bookSource, book) }
+                if (info.isFailure) {
+                    return fail("info", describeError(info.exceptionOrNull()), elapsedSince(start))
+                }
+            }
+            val chapters = probe { WebBook.getChapterListAwait(bookSource, book).getOrThrow() }
+                .getOrElse { return fail("toc", describeError(it), elapsedSince(start)) }
+            if (chapters.isEmpty()) return fail("toc", "目录为空", elapsedSince(start))
+            val idx = chapterIndex.coerceIn(0, chapters.lastIndex)
+            val chapter = chapters[idx]
+            val content = probe {
+                WebBook.getContentAwait(
+                    bookSource = bookSource,
+                    book = book,
+                    bookChapter = chapter,
+                    needSave = false,
+                )
+            }.getOrElse { err ->
+                return fail(
+                    "content",
+                    contentFailureMessage(describeError(err), bookSource.bookSourceType, bookSource.getVariable()),
+                    elapsedSince(start),
+                )
+            }
+            val report = DebugVideoProbe.probeBook(content, chapter.url, bookSource, chapters, chapter)
+            return ok(elapsedSince(start), report.toMap())
+        }
+        // 订阅源
+        val rssSource = resolveRssSource(sourceUrl)
+            ?: return fail("source", "源不存在：${DiagKernel.maskUrl(sourceUrl)}")
+        val ruleContent = rssSource.ruleContent
+        if (ruleContent.isNullOrBlank()) return fail("source", "订阅源未配置正文规则")
+        val article = RssArticle(origin = sourceUrl, link = targetUrl, sort = sort)
+        val content = probe {
+            Rss.getContentAwait(rssArticle = article, ruleContent = ruleContent, rssSource = rssSource)
+        }.getOrElse { return fail("content", describeError(it), elapsedSince(start)) }
+        val report = DebugVideoProbe.probeRss(content, targetUrl, rssSource, article)
+        return ok(elapsedSince(start), report.toMap())
     }
 
     // ============================================================ ⑧⑨ 校验（复用心质量校验件）

@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Intent
 import io.legado.app.R
 import io.legado.app.base.BaseViewModel
+import io.legado.app.constant.AppLog
+import io.legado.app.constant.AppLog.TAG_SOURCE_RECYCLE_BIN
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
@@ -15,6 +17,7 @@ import io.legado.app.help.http.newCallStrResponse
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.SourceQueryCache
+import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.storage.ImportOldData
 import io.legado.app.model.SharedJsScope
@@ -35,15 +38,26 @@ class BookSourceEditViewModel(application: Application) : BaseViewModel(applicat
     var autoComplete = false
     var bookSource: BookSource? = null
 
+    /** >0 表示当前编辑对象来自回收站；保存成功后据此删除回收项（保存即还原）。 */
+    var fromRecycleBinId: Long = 0L
+        private set
+
     fun initData(intent: Intent, onFinally: () -> Unit) {
         execute {
-            val sourceUrl = intent.getStringExtra("sourceUrl")
-            var source: BookSource? = null
-            if (sourceUrl != null) {
-                source = appDb.bookSourceDao.getBookSource(sourceUrl)
-            }
-            source?.let {
-                bookSource = it
+            val recycleBinId = intent.getLongExtra("recycleBinId", 0L)
+            if (recycleBinId > 0) {
+                // 回收站来源：直接反序列化 payload，不写库、不查主表
+                fromRecycleBinId = recycleBinId
+                bookSource = SourceRecycleBinHelp.bookSourceFromBin(recycleBinId)
+            } else {
+                val sourceUrl = intent.getStringExtra("sourceUrl")
+                var source: BookSource? = null
+                if (sourceUrl != null) {
+                    source = appDb.bookSourceDao.getBookSource(sourceUrl)
+                }
+                source?.let {
+                    bookSource = it
+                }
             }
         }.onFinally {
             onFinally()
@@ -77,6 +91,18 @@ class BookSourceEditViewModel(application: Application) : BaseViewModel(applicat
             // R18（B4）：写源入口 ①新增/编辑书源 —— 使查询缓存整体失效（epoch++）
             SourceQueryCache.invalidate()
             bookSource = source
+            // 回收站来源：保存即还原 —— 主表写入成功后删除对应回收项（失败不阻断保存）
+            if (fromRecycleBinId > 0) {
+                kotlin.runCatching { SourceRecycleBinHelp.removeById(fromRecycleBinId) }
+                    .onSuccess { if (it > 0) fromRecycleBinId = 0L }
+                    .onFailure {
+                        AppLog.putDebugWithTag(
+                            TAG_SOURCE_RECYCLE_BIN,
+                            "编辑保存后清理回收项失败: id=${fromRecycleBinId}",
+                            it
+                        )
+                    }
+            }
             concurrentRecordMap.remove(source.bookSourceUrl) //删除并发限制缓存
             source
         }.onSuccess {

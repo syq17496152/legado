@@ -1,6 +1,7 @@
 package io.legado.app.web.mcp
 
 import com.google.gson.JsonObject
+import io.legado.app.api.error.ErrorContract
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -66,15 +67,18 @@ object McpTaskRegistry {
                     result = env,
                 )
             } catch (e: Throwable) {
-                // 长任务体内的未捕获异常也必须成为**可轮询的结果**，否则调用方永远看不到原因
+                // 长任务体内的未捕获异常也必须成为**可轮询的结果**，否则调用方永远看不到原因。
+                // AE-02：同时给出统一错误码（与同步路径同一套词汇表）。
+                val error = ErrorContract.of(e, ErrorContract.SOURCE_MCP)
                 entry.copy(
                     state = State.FAILED,
                     finishedAt = System.currentTimeMillis(),
                     result = McpToolExecutor.envelope(
                         ok = false, data = null,
-                        errorMsg = e.localizedMessage ?: e.message ?: "长任务执行失败",
+                        errorMsg = error.message,
                         elapsedMs = System.currentTimeMillis() - entry.startedAt,
                         requestId = id, errorKind = McpToolExecutor.ERROR_KIND_TOOL,
+                        errorCode = error.code, retryable = error.retryable,
                     ),
                 )
             }
@@ -89,7 +93,11 @@ object McpTaskRegistry {
     private fun put(id: String, entry: Entry) {
         entries[id] = entry
         synchronized(order) {
-            if (order.lastOrNull() != id) order.addLast(id)
+            // 先移除再追加：任务从 RUNNING 写回 DONE 时会二次 put，
+            // 旧的 "lastOrNull != id 才 add" 会产生重复 id（order 约为任务数 2 倍），
+            // 64 条上限下刚完成的结果会被立即淘汰（客户端轮询永远拿不到）。
+            order.remove(id)
+            order.addLast(id)
             while (order.size > MAX_ENTRIES) {
                 val evicted = order.removeFirst()
                 entries.remove(evicted)

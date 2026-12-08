@@ -5,7 +5,6 @@ import io.legado.app.utils.readBytesLimited
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.Locale
 import java.util.zip.ZipFile
 
 data class SafeZipLimits(
@@ -43,7 +42,9 @@ object SafeZipExtractor {
                 val entry = entries.nextElement()
                 if (++entryCount > limits.maxEntries) throw IOException("ZIP contains too many entries")
                 val relativePath = validateEntryName(entry.name)
-                if (!paths.add(relativePath.lowercase(Locale.ROOT))) {
+                // 只拒绝**完全相同**的相对路径：Android 存储（ext4）区分大小写，
+                // Page1.jpg / page1.jpg 是两条合法条目；旧实现统一 lowercase 会把整包误判重复而拒绝。
+                if (!paths.add(relativePath)) {
                     throw IOException("ZIP contains duplicate paths")
                 }
                 val target = File(root, relativePath).canonicalFile

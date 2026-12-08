@@ -284,19 +284,7 @@
                 android:padding="12dp"
                 android:tint="#FFFFFF" />
 
-            <!-- video-cache-and-multiep R9 / V5：沉浸式倍速入口（全屏按钮下方）
-                 点击弹出底部上浮单排 5 档面板（ChoiceSpeedDialog，去掉 0.5x） -->
-            <ImageButton
-                android:id="@+id/btn_speed"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginBottom="16dp"
-                android:background="@drawable/bg_overlay_button"
-                android:contentDescription="@string/video_speed"
-                android:src="@drawable/ic_speed_control"
-                android:scaleType="centerInside"
-                android:padding="12dp"
-                android:tint="#FFFFFF" />
+            <!-- 沉浸式倍速按钮已移除：与视频右下角播放器自带倍速入口重叠（用户要求只保留一处） -->
 
             <!-- 收藏按钮 -->
             <ImageButton

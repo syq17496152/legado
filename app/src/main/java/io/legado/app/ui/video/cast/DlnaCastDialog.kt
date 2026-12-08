@@ -1,6 +1,7 @@
 package io.legado.app.ui.video.cast
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -16,6 +17,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import io.legado.app.constant.AppLog
 import io.legado.app.help.dlna.DlnaCastManager
 import io.legado.app.help.dlna.DlnaConstants
+import io.legado.app.help.dlna.LocalNetworkPermission
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.ui.theme.LegadoTheme
@@ -55,7 +57,7 @@ class DlnaCastDialog : BottomSheetDialogFragment() {
                         onDismiss = { dismiss() },
                         onRetry = {
                             AppLog.putDebugWithTag(DlnaConstants.TAG, "UI 重试搜索", level = AppLog.Level.INFO)
-                            DlnaCastManager.startDiscovery(appContext)
+                            ensureLocalNetworkThenDiscover()
                         },
                         onSelect = { device ->
                             AppLog.putDebugWithTag(
@@ -87,7 +89,42 @@ class DlnaCastDialog : BottomSheetDialogFragment() {
         // 已有会话在跑（投递中 CASTING 或建立中 CONNECTING）时不再重新发现，
         // 面板直接落到控制态（REQ-03 Scenario「投屏中重新打开面板」；3.4 防第二发现流程）
         if (!DlnaCastManager.isSessionBusy()) {
+            ensureLocalNetworkThenDiscover()
+        }
+    }
+
+    /**
+     * Android 17+ 首次投屏必须先申请「本地网络」权限，否则 SSDP 组播被系统拒绝（EPERM），
+     * 表现为「搜不到电视」。已授予或低版本系统直接开始发现。
+     */
+    private fun ensureLocalNetworkThenDiscover() {
+        val ctx = requireContext()
+        if (LocalNetworkPermission.isGranted(ctx)) {
+            DlnaCastManager.startDiscovery(ctx.applicationContext)
+        } else {
+            requestPermissions(
+                arrayOf(DlnaConstants.PERM_ACCESS_LOCAL_NETWORK),
+                REQ_LOCAL_NETWORK
+            )
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_LOCAL_NETWORK) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             DlnaCastManager.startDiscovery(requireContext().applicationContext)
+        } else {
+            AppLog.putDebugWithTag(
+                DlnaConstants.TAG,
+                "本地网络权限被拒绝，无法搜索投屏设备",
+                level = AppLog.Level.WARN
+            )
+            DlnaCastManager.markLocalNetworkDenied()
         }
     }
 
@@ -109,5 +146,8 @@ class DlnaCastDialog : BottomSheetDialogFragment() {
 
     companion object {
         const val TAG = "DlnaCastDialog"
+
+        /** 本地网络权限请求码（Android 17+） */
+        private const val REQ_LOCAL_NETWORK = 0x10
     }
 }

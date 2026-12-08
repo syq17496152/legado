@@ -24,6 +24,13 @@ object CheckSource {
     var checkInfo = CacheManager.get("checkInfo")?.toBoolean() ?: true
     var checkCategory = CacheManager.get("checkCategory")?.toBoolean() ?: true
     var checkContent = CacheManager.get("checkContent")?.toBoolean() ?: true
+    // NF-02：校验增强（默认开，可关）
+    /** 固定书单源判定：换成第二个关键词再搜一次，命中同一批书判异常 */
+    var checkFixedList = CacheManager.get("checkFixedList")?.toBoolean() ?: true
+    /** 后段抽样：取目录末 2 章验证正文（空/付费 ⇒ 判异常；登录墙/网络失败不判失败） */
+    var checkTailProbe = CacheManager.get("checkTailProbe")?.toBoolean() ?: true
+    /** 固定书单判定用的第二个关键词 */
+    var keyword2 = CacheManager.get("checkSourceKeyword2") ?: "小说"
     val summary get() = upSummary()
 
     /**
@@ -70,6 +77,9 @@ object CheckSource {
         CacheManager.put("checkInfo", checkInfo)
         CacheManager.put("checkCategory", checkCategory)
         CacheManager.put("checkContent", checkContent)
+        CacheManager.put("checkFixedList", checkFixedList)
+        CacheManager.put("checkTailProbe", checkTailProbe)
+        CacheManager.put("checkSourceKeyword2", keyword2)
     }
 
     private fun upSummary(): String {

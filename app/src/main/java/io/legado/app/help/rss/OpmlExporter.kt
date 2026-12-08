@@ -65,12 +65,17 @@ object OpmlExporter {
 
     private fun escape(raw: String): String = buildString(raw.length + 8) {
         raw.forEach { c ->
-            when (c) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                '"' -> append("&quot;")
-                '\'' -> append("&apos;")
+            when {
+                c == '&' -> append("&amp;")
+                c == '<' -> append("&lt;")
+                c == '>' -> append("&gt;")
+                c == '"' -> append("&quot;")
+                c == '\'' -> append("&apos;")
+                // 缺陷（2026-12-04）：XML 1.0 禁止除 \t \n \r 外的 C0 控制符与 U+FFFE/U+FFFF。
+                // 源名/分组来自外部导入的数据，可能混入控制字符；原样输出会让**整份 OPML 变成非法 XML**
+                // （本应用回读 INVALID，对方阅读器整份拒绝导入）⇒ 此类字符直接丢弃。
+                c < ' ' && c != '\t' && c != '\n' && c != '\r' -> Unit
+                c == '\uFFFE' || c == '\uFFFF' -> Unit
                 else -> append(c)
             }
         }

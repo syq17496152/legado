@@ -51,6 +51,7 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.source.JsImportConfirmRequest
 import io.legado.app.model.CheckDepth
 import io.legado.app.model.ImportCheck
 import io.legado.app.model.DimState
@@ -98,6 +99,9 @@ class ImportRssSourceDialog() : ComposeDialogFragment(),
     /** 编辑 CodeDialog 保存后递增，驱动 items 重新派生 */
     private val editTick = mutableIntStateOf(0)
 
+    /** 单文件 JS 订阅源执行前确认请求（js-rss-source AD-07） */
+    private val jsConfirmRequest = mutableStateOf<JsImportConfirmRequest?>(null)
+
     /** LiveData → Compose 状态桥接（Fragment 主线程写入，触发重组） */
     private val successCount = mutableStateOf<Int?>(null)
     private val errorLive = mutableStateOf<String?>(null)
@@ -116,6 +120,9 @@ class ImportRssSourceDialog() : ComposeDialogFragment(),
 
     override fun onDismiss(dialog: DialogInterface) {
         super.onDismiss(dialog)
+        // 弹框被关闭等同拒绝执行脚本，避免协程挂到超时
+        jsConfirmRequest.value?.let { viewModel.answerJsConfirm(it, false) }
+        jsConfirmRequest.value = null
         if (arguments?.getBoolean("finishOnDismiss") == true) {
             activity?.finish()
         }
@@ -156,6 +163,13 @@ class ImportRssSourceDialog() : ComposeDialogFragment(),
         }
         viewModel.checkProgressLiveData.observe(viewLifecycleOwner) {
             checkProgressState.value = it
+        }
+        // 单文件 JS 订阅源：执行前确认；用户拒绝则静默关闭（与书源导入同体验）
+        viewModel.jsConfirmLiveData.observe(viewLifecycleOwner) {
+            jsConfirmRequest.value = it
+        }
+        viewModel.jsCancelledLiveData.observe(viewLifecycleOwner) {
+            if (it == true) dismissAllowingStateLoss()
         }
         viewModel.importSource(source)
     }
@@ -267,6 +281,24 @@ class ImportRssSourceDialog() : ComposeDialogFragment(),
             loading = loading,
             errorMsg = errorMsg
         )
+
+        // 单文件 JS 订阅源执行前确认（来料脚本不得无提示执行）
+        jsConfirmRequest.value?.let { request ->
+            AppConfirmDialog(
+                title = stringResource(R.string.import_js_confirm_title),
+                body = stringResource(R.string.import_js_confirm_message, request.scriptLength),
+                confirmText = stringResource(R.string.ok),
+                dismissText = stringResource(R.string.cancel),
+                onConfirm = {
+                    jsConfirmRequest.value = null
+                    viewModel.answerJsConfirm(request, true)
+                },
+                onDismiss = {
+                    jsConfirmRequest.value = null
+                    viewModel.answerJsConfirm(request, false)
+                }
+            )
+        }
 
         // 过滤复核弹层（P3/P8）
         reviewOutcome?.let { outcome ->

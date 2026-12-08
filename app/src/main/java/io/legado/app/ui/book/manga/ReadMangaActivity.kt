@@ -142,7 +142,8 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         R.id.menu_hide_manga_title,
         R.id.menu_epaper_manga,
         R.id.menu_epaper_manga_setting,
-        R.id.menu_gray_manga
+        R.id.menu_gray_manga,
+        R.id.menu_manga_multi_source_fill
     )
 
     private var mRecyclerViewPreloader: RecyclerViewPreloader<Any>? = null
@@ -678,6 +679,19 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                 setDisableClickScroll(item.isChecked)
             }
 
+            R.id.menu_manga_multi_source_fill -> {
+                // M-01：全局开关（缺图/缺章时是否跨源补齐）
+                item.isChecked = !item.isChecked
+                AppConfig.mangaMultiSourceFill = item.isChecked
+            }
+
+            R.id.menu_manga_long_image_split -> {
+                // T1-36：长图分条加载（关闭=整图解码，故障回退）
+                item.isChecked = !item.isChecked
+                AppConfig.mangaLongImageSplit = item.isChecked
+                if (!item.isChecked) mAdapter.clearLongImageSplit()
+            }
+
             R.id.menu_enable_auto_page -> {
                 item.isChecked = !item.isChecked
                 val menuMangaAutoPageSpeed = mMenu?.findItem(R.id.menu_manga_auto_page_speed)
@@ -895,6 +909,10 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
             isChecked = mangaDisableHorizontalPageSnap || mangaDisablePageAnim
         }
         menu.findItem(R.id.menu_gray_manga).isChecked = AppConfig.enableMangaGray
+        // M-01：跨源补齐开关（全局配置，跟随菜单勾选态）
+        menu.findItem(R.id.menu_manga_multi_source_fill).isChecked = AppConfig.mangaMultiSourceFill
+        // T1-36：长图分条加载开关
+        menu.findItem(R.id.menu_manga_long_image_split).isChecked = AppConfig.mangaLongImageSplit
         mangaConfigMenuItems.forEach { id ->
             menu.findItem(id)?.isVisible = false
         }
@@ -923,7 +941,8 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
             getString(R.string.title),
             getString(R.string.manga_epaper),
             getString(R.string.manga_epaper_stting),
-            getString(R.string.enable_manga_gray).removePrefix("开启").removePrefix("Enable ")
+            getString(R.string.enable_manga_gray).removePrefix("开启").removePrefix("Enable "),
+            getString(R.string.manga_multi_source_fill)
         )
         showComposeChoiceListDialog(
             title = getString(R.string.manga_config),
@@ -944,6 +963,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                 11 -> triggerMangaMenuItem(R.id.menu_epaper_manga)
                 12 -> triggerMangaMenuItem(R.id.menu_epaper_manga_setting)
                 13 -> triggerMangaMenuItem(R.id.menu_gray_manga)
+                14 -> triggerMangaMenuItem(R.id.menu_manga_multi_source_fill)
             }
         }
     }

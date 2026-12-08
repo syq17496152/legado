@@ -1,9 +1,9 @@
 package io.legado.app.help.storage
 
 import android.content.Context
-import android.database.sqlite.SQLiteConstraintException
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import androidx.room.withTransaction
 import io.legado.app.BuildConfig
 import io.legado.app.R
 import io.legado.app.constant.AppConst.androidId
@@ -20,6 +20,7 @@ import io.legado.app.data.entities.CoverGalleryGroup
 import io.legado.app.data.entities.CoverGalleryImage
 import io.legado.app.data.repository.CoverGalleryRepository
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.config.writeTextAtomically
 import io.legado.app.help.source.SourceQueryCache
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
@@ -44,8 +45,10 @@ import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.upType
+import io.legado.app.help.config.FontQuotaPolicy
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.help.config.ReadBookFontResolver
 import io.legado.app.help.config.ThemeConfig
 import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
 import io.legado.app.model.BookCover
@@ -133,8 +136,11 @@ object Restore {
         BackupRestoreLock.withStorageLock {
             if (!prepare()) return@withStorageLock
             kotlin.runCatching {
-                restoreUnlocked(Backup.backupPath)
-                LocalConfig.lastBackup = System.currentTimeMillis()
+                // 只有真正落库成功才更新「最近备份时间」：包校验失败会 return false，
+                // 若仍更新时间会让自动备份 24h 内误判「已有备份」而静默跳过。
+                if (restoreUnlocked(Backup.backupPath)) {
+                    LocalConfig.lastBackup = System.currentTimeMillis()
+                }
             }.onFailure {
                 appCtx.toastOnUi("恢复备份出错\n${it.localizedMessage}")
                 AppLog.put("恢复备份出错\n${it.localizedMessage}", it)
@@ -159,16 +165,26 @@ object Restore {
      * 用户拿到「恢复成功」却是半恢复（书架等主数据没进来，且无从判断少了什么）。
      * 校验不通过直接中止（**不动库**），给用户可读回执以便换包重试。
      */
-    private suspend fun restoreUnlocked(path: String) {
+    private suspend fun restoreUnlocked(path: String): Boolean {
         val report = BackupPackageValidator.validate(File(path), knownBackupEntries)
         if (!report.ok) {
             appCtx.toastOnUi("备份包异常（${report.describe()}），已中止恢复以免数据半恢复")
             AppLog.put(
                 "备份包校验未通过，中止恢复：存在已知条目=${report.present.size} 损坏=${report.malformed}"
             )
-            return
+            return false
         }
-        restore(path)
+        // T1-44：落库前开恢复日记 —— 中途失败会保留 PENDING + 已应用条目（可诊断、可安全重试）
+        RestoreJournal.begin(appCtx.filesDir)
+        try {
+            restore(path)
+            RestoreJournal.commit(appCtx.filesDir)
+        } catch (e: Throwable) {
+            val applied = RestoreJournal.read(appCtx.filesDir)?.appliedEntries?.size ?: 0
+            AppLog.put("恢复中断：已保留恢复日记（PENDING，已应用 $applied 项）", e)
+            throw e
+        }
+        return true
     }
 
     private suspend fun restore(path: String) {
@@ -181,23 +197,24 @@ object Restore {
                 .forEach { book ->
                     book.coverUrl = LocalBook.getCoverPath(book)
                 }
-            val newBooks = arrayListOf<Book>()
             val ignoreLocalBook = BackupConfig.ignoreLocalBook
-            it.forEach { book ->
-                if (ignoreLocalBook && book.isLocal) {
-                    return@forEach
+            val backupBooks = it.filterNot { book -> ignoreLocalBook && book.isLocal }
+            // W3-4.6（D11）：按 (name,author) 归组后再落库 —— 同一作品的多个书源版本只留一条书架记录，
+            // 本地进度不旧时只补元数据（原实现逐条 update 会把本地新进度覆盖回备份旧值）。
+            val localBooks = withContext(IO) { appDb.bookDao.all }
+            val plan = BookRestorePlanner.plan(backupBooks, localBooks)
+            withContext(IO) {
+                if (plan.toUpdate.isNotEmpty()) {
+                    appDb.bookDao.update(*plan.toUpdate.toTypedArray())
                 }
-                if (withContext(IO) { appDb.bookDao.has(book.bookUrl) }) {
-                    try {
-                        withContext(IO) { appDb.bookDao.update(book) }
-                    } catch (_: SQLiteConstraintException) {
-                        withContext(IO) { appDb.bookDao.insert(book) }
-                    }
-                } else {
-                    newBooks.add(book)
+                if (plan.metadataUpdates.isNotEmpty()) {
+                    appDb.bookDao.update(*plan.metadataUpdates.toTypedArray())
+                }
+                if (plan.toInsert.isNotEmpty()) {
+                    appDb.bookDao.insert(*plan.toInsert.toTypedArray())
                 }
             }
-            withContext(IO) { appDb.bookDao.insert(*newBooks.toTypedArray()) }
+            AppLog.put("恢复书架：${plan.summary}")
         }
         fileToListT<Bookmark>(path, "bookmark.json")?.let {
             withContext(IO) { appDb.bookmarkDao.insert(*it.toTypedArray()) }
@@ -242,8 +259,14 @@ object Restore {
         } ?: run {
             val bookSourceFile = File(path, "bookSource.json")
             if (bookSourceFile.exists()) {
-                val json = bookSourceFile.readText()
-                ImportOldData.importOldSource(json)
+                // 旧格式兜底（best-effort）：旧包里的 bookSource.json 可能不是数组（单对象），
+                // ImportOldData 抛 ClassCastException / 缺字段异常 ⇒ 若不隔离，会中断**已经应用半程**的恢复。
+                // 与选角模板/正文缓存同口径：单个旧文件解析失败只留痕，不阻断整包恢复。
+                legacyBookSourceImportOutcome {
+                    ImportOldData.importOldSource(bookSourceFile.readText())
+                }?.let {
+                    AppLog.put("旧格式书源导入失败，已跳过（不中断恢复）", it)
+                }
             }
         }
         fileToListT<RssSource>(path, "rssSources.json")?.let {
@@ -291,8 +314,12 @@ object Restore {
             withContext(IO) { appDb.dictRuleDao.insert(*it.toTypedArray()) }
         }
         fileToListT<KeyboardAssist>(path, "keyboardAssists.json")?.let {
-            withContext(IO) { appDb.keyboardAssistsDao.deleteAll() } //先删除所有,保证和备份数据一样
-            withContext(IO) { appDb.keyboardAssistsDao.insert(*it.toTypedArray()) }
+            // 先删后建必须同事务：两步之间若被取消/写盘失败，用户既有配置会被永久清空。
+            // 用 room-ktx 的挂起事务（deleteAll 是 suspend，不能放进 runInTransaction）。
+            appDb.withTransaction {
+                appDb.keyboardAssistsDao.deleteAll()
+                appDb.keyboardAssistsDao.insert(*it.toTypedArray())
+            }
         }
         fileToListT<ReadRecord>(path, "readRecord.json")?.let {
             it.forEach { readRecord ->
@@ -338,8 +365,7 @@ object Restore {
         File(path, ThemeConfig.configFileName).takeIf {
             it.exists()
         }?.runCatching {
-            FileUtils.delete(ThemeConfig.configFilePath)
-            copyTo(File(ThemeConfig.configFilePath))
+            restoreConfigFileAtomically(this, File(ThemeConfig.configFilePath))
             ThemeConfig.upConfig()
             // theme-fontscale-daynight AD-03：历史内置主题资产已移除，恢复不再合并补齐；
             // 旧备份中的主题包体系数据由主题列表按本地包正常恢复
@@ -355,12 +381,13 @@ object Restore {
             AppLog.put("恢复封面规则出错\n${it.localizedMessage}", it)
         }
         if (!BackupConfig.ignoreReadConfig) {
+            // W4-5.1：字体文件必须先落盘，`initConfigs()` 才能把纯文件名解析为绝对路径
+            restoreReadFonts(path)
             //恢复阅读界面配置
             File(path, ReadBookConfig.configFileName).takeIf {
                 it.exists()
             }?.runCatching {
-                FileUtils.delete(ReadBookConfig.configFilePath)
-                copyTo(File(ReadBookConfig.configFilePath))
+                restoreConfigFileAtomically(this, File(ReadBookConfig.configFilePath))
                 ReadBookConfig.initConfigs()
             }?.onFailure {
                 AppLog.put("恢复阅读界面出错\n${it.localizedMessage}", it)
@@ -368,8 +395,7 @@ object Restore {
             File(path, ReadBookConfig.shareConfigFileName).takeIf {
                 it.exists()
             }?.runCatching {
-                FileUtils.delete(ReadBookConfig.shareConfigFilePath)
-                copyTo(File(ReadBookConfig.shareConfigFilePath))
+                restoreConfigFileAtomically(this, File(ReadBookConfig.shareConfigFilePath))
                 ReadBookConfig.initShareConfig()
             }?.onFailure {
                 AppLog.put("恢复阅读界面出错\n${it.localizedMessage}", it)
@@ -474,6 +500,35 @@ object Restore {
     }
 
     /**
+     * W4-5.1（D4 / U-P0-2）：阅读字体还原（原全链路缺「写回字体本体」⇒ 换机必丢字体）。
+     *
+     * 与 `Backup.stageFontFiles` 配对：备份根目录下平铺的字体文件（纯文件名）拷回
+     * `externalFiles/font/`；随后 `ReadBookConfig.initConfigs()` 用
+     * [ReadBookFontResolver.resolve] 把配置里的纯文件名还原为绝对路径。
+     */
+    private fun restoreReadFonts(path: String) {
+        val fontDir = appCtx.externalFiles.getFile(ReadBookConfig.FONT_DIR).createFolderIfNotExist()
+        val candidates = File(path).listFiles()
+            ?.filter { it.isFile && ReadBookFontResolver.isFontFileName(it.name) }
+            .orEmpty()
+        if (candidates.isEmpty()) return
+        // CT-20 / 9.5：恢复前受字体配额（默认 30）约束；已存在同名不计入、去重后裁剪
+        val existing = fontDir.listFiles()
+            ?.filter { it.isFile && ReadBookFontResolver.isFontFileName(it.name) }
+            ?.map { it.name }?.toSet().orEmpty()
+        val allowedNames = FontQuotaPolicy.fitWithinLimit(candidates.map { it.name }, existing).toSet()
+        val allowedFiles = candidates.filter { it.name in allowedNames }
+        val trimmed = candidates.size - allowedFiles.size
+        allowedFiles.forEach { file ->
+            copyFileAtomically(file, File(fontDir, file.name))
+        }
+        if (trimmed > 0) {
+            // 超限回告裁剪数（App 侧与 MCP backup_restore 走同一函数，同受 30 配额）
+            AppLog.put("字体恢复：已超出配额 ${FontQuotaPolicy.DEFAULT_LIMIT}，裁剪 $trimmed 个字体")
+        }
+    }
+
+    /**
      * 背景图片（`bg` 条目）：原只备份不还原。
      *
      * 反向映射对齐 `Backup.stageBackgroundImageFiles` 的写出布局：
@@ -487,14 +542,14 @@ object Restore {
         val root = File(path)
         val readBgDir = appCtx.externalFiles.getFile(Backup.READ_BG_DIR).createFolderIfNotExist()
         root.listFiles()?.filter { it.isFile && it.isImageFile() }?.forEach { file ->
-            file.copyTo(File(readBgDir, file.name), overwrite = true)
+            copyFileAtomically(file, File(readBgDir, file.name))
         }
         listOf(PreferKey.bgImage, PreferKey.bgImageN).forEach { prefKey ->
             val sourceDir = File(root, prefKey)
             if (!sourceDir.isDirectory) return@forEach
             val targetDir = appCtx.externalFiles.getFile(prefKey).createFolderIfNotExist()
             sourceDir.listFiles()?.filter { it.isFile && it.isImageFile() }?.forEach { file ->
-                file.copyTo(File(targetDir, file.name), overwrite = true)
+                copyFileAtomically(file, File(targetDir, file.name))
             }
         }
     }
@@ -549,7 +604,7 @@ object Restore {
             var order = appDb.coverGalleryDao.getMaxImageOrder(groupId)?.plus(1) ?: 0
             imageFiles.forEach { imageFile ->
                 val target = File(coversDir, imageFile.name)
-                imageFile.copyTo(target, overwrite = true)
+                copyFileAtomically(imageFile, target)
                 appDb.coverGalleryDao.insertImage(
                     CoverGalleryImage(
                         groupId = groupId,
@@ -580,7 +635,12 @@ object Restore {
         val audioRoot = File(appCtx.filesDir, Backup.READ_ALOUD_AUDIO_DIR).createFolderIfNotExist()
         if (audioSrc.isDirectory) {
             audioSrc.listFiles()?.filter { it.isDirectory }?.forEach { typeDir ->
-                typeDir.copyRecursively(File(audioRoot, typeDir.name), overwrite = true)
+                // 朗读音频是用户导入、不可再生的资产：逐文件原子复制，避免「先删后写」半途丢失
+                val destDir = File(audioRoot, typeDir.name)
+                typeDir.walkTopDown().filter { it.isFile }.forEach { file ->
+                    val relative = file.relativeTo(typeDir).path
+                    copyFileAtomically(file, File(destDir, relative))
+                }
             }
         }
         fileToListT<ReadAloudBgmGroup>(path, "readAloudBgmGroups.json")?.let { list ->
@@ -604,6 +664,17 @@ object Restore {
     private fun File.isImageFile(): Boolean =
         extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
 
+    /**
+     * 旧格式书源导入的**异常隔离**（纯函数 ⇒ JVM 可测）。
+     *
+     * 契约：**绝不抛异常**，返回 `null` 表示导入成功，非空表示失败原因（供调用方留痕）。
+     * 背景：旧备份的 `bookSource.json` 可能不是数组（单对象）或字段缺失，
+     * `ImportOldData.importOldSource` 会抛 `ClassCastException` / `NoStackTraceException`；
+     * 恢复流程此时已应用了书架/书签等前半段，抛出去会让整次恢复失败（半恢复）。
+     */
+    internal fun legacyBookSourceImportOutcome(import: () -> Int): Throwable? =
+        kotlin.runCatching { import() }.exceptionOrNull()
+
     private inline fun <reified T> fileToListT(path: String, fileName: String): List<T>? {
         try {
             val file = File(path, fileName)
@@ -612,6 +683,8 @@ object Restore {
                 FileInputStream(file).use {
                     return GSON.fromJsonArray<T>(it).getOrThrow().also { list ->
                         LogUtils.d(TAG, "阅读恢复备份 $fileName 列表大小 ${list.size}")
+                        // T1-44：单点登记（所有条目都经此解析）⇒ 崩溃后可判断恢复到哪一步
+                        RestoreJournal.append(appCtx.filesDir, fileName)
                     }
                 }
             } else {
@@ -624,4 +697,68 @@ object Restore {
         return null
     }
 
+}
+
+/**
+ * 从备份文件还原单个配置文件：整体读入后**原子替换**目标。
+ *
+ * 旧写法 `FileUtils.delete(target)` + `copyTo(target)` 在两步之间被杀/失败会让原配置整份消失
+ * （换机恢复时最易触发）；这里改为原子安装，失败时保留旧文件，由调用方 runCatching 记录错误。
+ */
+internal fun restoreConfigFileAtomically(source: File, target: File) {
+    target.writeTextAtomically(source.readText())
+}
+
+/**
+ * 二进制资产（字体 / 背景图 / 封面图）的原子复制。
+ *
+ * 旧写法 `source.copyTo(target, overwrite = true)` 内部「先删除目标再拷贝」，
+ * 恢复中途被杀/写盘失败会让**原有可用资产（同名）直接消失**并留下半截文件；
+ * 这里先写同目录 `.part`（fsync），成功后 rename 原子替换，失败时旧文件原样保留。
+ */
+internal fun copyFileAtomically(source: File, target: File) {
+    if (source.canonicalPath == target.canonicalPath) return
+    java.io.FileInputStream(source).use { copyStreamToFileAtomically(it, target) }
+}
+
+/**
+ * 流式资产的原子落盘（云端备份下载等）。
+ *
+ * 旧写法直接 `FileOutputStream(target)` 会**先截断已有可用文件**，断网/超时/被杀后只剩半截产物
+ * （例如恢复备份时把上一份可用备份毁掉）。这里先写同目录 `.part`（fsync），成功后原子替换。
+ */
+internal fun copyStreamToFileAtomically(source: java.io.InputStream, target: File) {
+    target.parentFile?.mkdirs()
+    val temp = File(target.parentFile, ".${target.name}.part")
+    try {
+        java.io.FileOutputStream(temp).use { output ->
+            source.copyTo(output)
+            output.fd.sync()
+        }
+        // 与 copyFileAtomically 同口径：REPLACE_EXISTING + ATOMIC_MOVE，不支持时退化普通 move
+        try {
+            java.nio.file.Files.move(
+                temp.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (e: java.nio.file.AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(
+                temp.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (e: java.nio.file.AccessDeniedException) {
+            // Windows 上「已存在目标 + ATOMIC_MOVE」会抛 AccessDenied 而非 AtomicMoveNotSupported
+            // （JDK 已知差异）；退化为普通替换移动，语义仍是「临时文件就位后替换」。
+            java.nio.file.Files.move(
+                temp.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
+        }
+    } finally {
+        if (temp.exists()) temp.delete()
+    }
 }

@@ -15,9 +15,12 @@ package io.legado.app.help.md
  * 5. **前置内容**：首个标题之前若有非空内容，作为独立首章（标题取首个非空行）；
  * 6. **软切**：单章超过 [softLimitChars] 时在**空行边界**就近切分（无空行则硬切），续块标题加
  *    「（续 N）」后缀；软切只改分章粒度，**不丢字符**。
+ * 7. **YAML frontmatter 豁免（W2-3.5）**：文首 `---` 起、由 `---` / `...` 收尾的元数据块
+ *    （判定见 [MdFrontmatter]）**不参与标题解析、也不进入正文**；章节区间从该块结束处开始。
+ *    未闭合或超限时按普通正文处理（避免把整篇误当元数据吞掉）。
  *
- * 不变量（单测覆盖）：①各章区间首尾相接且拼回 == 原文；②区间均落在 `[0, length]` 内；
- * ③围栏块内不产生章节边界；④软切前后**字符总量不变**。
+ * 不变量（单测覆盖）：①各章区间首尾相接且拼回 == 原文（有 frontmatter 时起点为块结束位置，拼回 == 去掉该块的原文）；
+ * ②区间均落在 `[0, length]` 内；③围栏块内不产生章节边界；④软切前后**字符总量不变**。
  */
 object MdChapterizer {
 
@@ -66,8 +69,9 @@ object MdChapterizer {
             return listOf(Section(UntitledChapter, startOffset = 0, endOffset = 0, level = 0))
         }
         val lines = splitLines(markdown)
-        val headings = collectHeadings(markdown, lines, maxLevel)
-        val sections = buildSections(markdown, lines, headings)
+        val bodyStart = MdFrontmatter.endOffset(markdown)
+        val headings = collectHeadings(markdown, lines, maxLevel, bodyStart)
+        val sections = buildSections(markdown, lines, headings, bodyStart)
         return softSplit(markdown, lines, sections, softLimitChars)
     }
 
@@ -91,11 +95,18 @@ object MdChapterizer {
 
     // === 标题收集 ===
 
-    private fun collectHeadings(text: String, lines: List<Line>, maxLevel: Int): List<Heading> {
+    private fun collectHeadings(
+        text: String,
+        lines: List<Line>,
+        maxLevel: Int,
+        bodyStart: Int
+    ): List<Heading> {
         val headings = ArrayList<Heading>()
         var fenceChar: Char? = null
         var fenceLength = 0
         lines.forEachIndexed { index, line ->
+            // frontmatter 区域整块不参与标题解析（元数据里的 `#`/`---` 不得起章）
+            if (line.start < bodyStart) return@forEachIndexed
             val raw = text.substring(line.start, line.contentEnd)
             val fence = fenceTransition(raw, fenceChar, fenceLength)
             if (fence != null) {
@@ -179,12 +190,17 @@ object MdChapterizer {
 
     // === 章节构造 ===
 
-    private fun buildSections(text: String, lines: List<Line>, headings: List<Heading>): List<Section> {
+    private fun buildSections(
+        text: String,
+        lines: List<Line>,
+        headings: List<Heading>,
+        bodyStart: Int
+    ): List<Section> {
         if (headings.isEmpty()) {
             return listOf(
                 Section(
-                    title = firstNonBlankLine(text) ?: UntitledChapter,
-                    startOffset = 0,
+                    title = firstNonBlankLine(text.substring(bodyStart)) ?: UntitledChapter,
+                    startOffset = bodyStart,
                     endOffset = text.length,
                     level = 0
                 )
@@ -192,10 +208,10 @@ object MdChapterizer {
         }
         val sections = ArrayList<Section>(headings.size + 1)
         val firstHeadingStart = lines[headings.first().lineIndex].start
-        if (firstHeadingStart > 0 && text.substring(0, firstHeadingStart).isNotBlank()) {
+        if (firstHeadingStart > bodyStart && text.substring(bodyStart, firstHeadingStart).isNotBlank()) {
             sections += Section(
-                title = firstNonBlankLine(text.substring(0, firstHeadingStart)) ?: UntitledChapter,
-                startOffset = 0,
+                title = firstNonBlankLine(text.substring(bodyStart, firstHeadingStart)) ?: UntitledChapter,
+                startOffset = bodyStart,
                 endOffset = firstHeadingStart,
                 level = 0
             )

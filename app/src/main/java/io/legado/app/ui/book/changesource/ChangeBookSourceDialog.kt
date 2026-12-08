@@ -73,6 +73,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.source.SourceSwitchConfidence
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.source.manage.BookSourceActivity
@@ -280,20 +281,70 @@ class ChangeBookSourceDialog() : ComposeDialogFragment(),
 
     override fun changeTo(searchBook: SearchBook) {
         val oldBookType = callBack?.oldBook?.type ?: 0
-        if (searchBook.sameBookTypeLocal(oldBookType)) {
-            changeSource(searchBook) {
+        val proceed = {
+            checkConfidenceThenChange(searchBook) {
                 dismissAllowingStateLoss()
             }
+        }
+        if (searchBook.sameBookTypeLocal(oldBookType)) {
+            proceed()
         } else {
             showComposeConfirmDialog(
                 title = getString(R.string.book_type_different),
                 message = getString(R.string.soure_change_source),
-                onPositive = {
-                    changeSource(searchBook) {
-                        dismissAllowingStateLoss()
-                    }
-                }
+                onPositive = { proceed() }
             )
+        }
+    }
+
+    /**
+     * W3-4.5（U-P0-5）：换源前核对候选目录与当前章节标题。
+     *
+     * 高/中置信直接换（与旧行为一致）；低置信（候选里找不到当前章节）弹二次确认，
+     * 明确展示候选章数与本应落点，避免「同名异书」换过去后才手动换回。
+     * 目录取不到时保持旧行为（交给 [changeSource] 再取一次并报错）。
+     */
+    private fun checkConfidenceThenChange(searchBook: SearchBook, onSuccess: () -> Unit) {
+        val oldBook = callBack?.oldBook
+        val oldTitle = oldBook?.durChapterTitle
+        val book = viewModel.bookMap[searchBook.primaryStr()] ?: searchBook.toBook()
+        if (oldBook == null || oldTitle.isNullOrBlank() || book.isWebFile) {
+            changeSource(searchBook) { onSuccess() }
+            return
+        }
+        waitDialog.setText("正在核对候选目录…")
+        waitDialog.show()
+        val coroutine = viewModel.getToc(book, { toc, _ ->
+            waitDialog.dismiss()
+            val confidence = SourceSwitchConfidence.evaluate(
+                oldIndex = oldBook.durChapterIndex,
+                oldTitle = oldTitle,
+                chapters = toc.map { SourceSwitchConfidence.ChapterRef(it.index, it.title) }
+            )
+            if (confidence.needsConfirm) {
+                val landing = if (confidence.landingIndex >= 0) {
+                    "将按序落到第 ${confidence.landingIndex + 1} 章" +
+                        (confidence.landingTitle?.let { "《$it》" } ?: "")
+                } else {
+                    "候选目录为空"
+                }
+                showComposeConfirmDialog(
+                    title = "换源确认",
+                    message = "候选目录共 ${confidence.chapterCount} 章，未找到当前章节《$oldTitle》。\n" +
+                        "$landing，可能不是同一处内容。",
+                    positiveText = "仍然切换",
+                    negativeText = getString(R.string.cancel),
+                    onPositive = { changeSource(searchBook) { onSuccess() } }
+                )
+            } else {
+                changeSource(searchBook) { onSuccess() }
+            }
+        }, {
+            waitDialog.dismiss()
+            changeSource(searchBook) { onSuccess() }
+        })
+        waitDialog.setOnCancelListener {
+            coroutine.cancel()
         }
     }
 

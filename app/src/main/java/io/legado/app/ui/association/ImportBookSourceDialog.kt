@@ -52,6 +52,7 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.source.JsImportConfirmRequest
 import io.legado.app.model.CheckDepth
 import io.legado.app.model.ImportCheck
 import io.legado.app.model.SourceQualityScorer
@@ -118,7 +119,13 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
     /** 全选恢复二次确认（P3） */
     private var showRestoreAllConfirm by mutableStateOf(false)
 
+    /** 单文件 JS 书源执行前确认请求（T0-08 残留补齐）；非空即显示确认框 */
+    private val jsConfirmRequest = mutableStateOf<JsImportConfirmRequest?>(null)
+
     override fun onDismiss(dialog: DialogInterface) {
+        // 兜底：弹框被关闭时仍未应答 ⇒ 按拒绝处理，避免导入协程悬挂到超时
+        jsConfirmRequest.value?.let { viewModel.answerJsConfirm(it, false) }
+        jsConfirmRequest.value = null
         super.onDismiss(dialog)
         if (arguments?.getBoolean("finishOnDismiss") == true) {
             activity?.finish()
@@ -164,6 +171,16 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
         viewModel.emptyConfigCount.observe(viewLifecycleOwner) {
             emptyIgnoredCount.intValue = it
         }
+        // T0-08：单文件 JS 书源执行前确认
+        viewModel.jsConfirmLiveData.observe(viewLifecycleOwner) {
+            jsConfirmRequest.value = it
+        }
+        // 用户拒绝执行脚本 ⇒ 静默关闭导入弹框（不展示错误）
+        viewModel.jsCancelledLiveData.observe(viewLifecycleOwner) {
+            if (it == true) {
+                dismissAllowingStateLoss()
+            }
+        }
         viewModel.importSource(source)
     }
 
@@ -190,6 +207,8 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
                 val state = when {
                     filtered -> ImportState.FILTERED
                     local == null -> ImportState.NEW
+                    // B-8：本地版本更新 ⇒ 独立标记（默认不勾选，显式勾选仍可覆盖）
+                    viewModel.localNewerStatus.getOrNull(index) == true -> ImportState.LOCAL_NEWER
                     s.lastUpdateTime > local.lastUpdateTime -> ImportState.UPDATE
                     else -> ImportState.EXIST
                 }
@@ -309,6 +328,24 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
             loading = loading,
             errorMsg = errorMsg
         )
+
+        // T0-08：单文件 JS 书源执行前确认（来料脚本不得无提示执行）
+        jsConfirmRequest.value?.let { request ->
+            AppConfirmDialog(
+                title = stringResource(R.string.import_js_confirm_title),
+                body = stringResource(R.string.import_js_confirm_message, request.scriptLength),
+                confirmText = stringResource(R.string.ok),
+                dismissText = stringResource(R.string.cancel),
+                onConfirm = {
+                    jsConfirmRequest.value = null
+                    viewModel.answerJsConfirm(request, true)
+                },
+                onDismiss = {
+                    jsConfirmRequest.value = null
+                    viewModel.answerJsConfirm(request, false)
+                }
+            )
+        }
 
         // 导入校验：过滤复核窗口（P3 防橡皮图章 + P8 导入即禁用）
         reviewOutcome?.let { outcome ->

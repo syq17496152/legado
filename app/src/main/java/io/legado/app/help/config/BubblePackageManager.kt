@@ -205,7 +205,7 @@ object BubblePackageManager {
             dirName = dirName,
             updatedAt = System.currentTimeMillis()
         )
-        File(dir, packageFileName).writeText(GSON.toJson(next))
+        File(dir, packageFileName).writeTextAtomically(GSON.toJson(next))
         invalidateCurrentEntry()
         return Entry(next, Source.LOCAL, dirName, localDir = dir)
     }
@@ -419,6 +419,7 @@ object BubblePackageManager {
 
     private fun readEntry(dir: File): Entry? {
         val file = File(dir, packageFileName)
+        file.recoverAtomicWrite()
         if (!file.exists()) return null
         val config = GSON.fromJsonObject<Config>(file.readText()).getOrNull()
             ?.let(::normalizeConfig)

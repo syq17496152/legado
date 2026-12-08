@@ -85,10 +85,25 @@ class CodeEditSessionStore(
 
     @Synchronized
     fun delete(sessionId: String) {
-        sessionFile(sessionId).delete()
-        pendingFile(sessionId).delete()
-        backupFile(sessionId).delete()
+        sessionFile(sessionId).deleteQuietlyWithRetry()
+        pendingFile(sessionId).deleteQuietlyWithRetry()
+        backupFile(sessionId).deleteQuietlyWithRetry()
         directory.delete()
+    }
+
+    /**
+     * 删除单个会话文件，瞬时失败时有限重试。
+     *
+     * Windows 上文件刚写完可能被系统扫描/索引短暂占用，`delete()` 会**返回 false 而不抛异常**；
+     * 若静默接受，[delete] 之后 `read()` 仍能读到脚本（会话载荷没有真正清除）。
+     * 仅在实际删除失败时重试，正常路径零额外开销。
+     */
+    private fun File.deleteQuietlyWithRetry() {
+        if (!exists()) return
+        repeat(5) { attempt ->
+            if (delete() || !exists()) return
+            if (attempt < 4) Thread.sleep(20L)
+        }
     }
 
     /**

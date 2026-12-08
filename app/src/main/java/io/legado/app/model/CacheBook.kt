@@ -14,6 +14,7 @@ import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.CompositeCoroutine
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.memory.FairMemoryGate
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.CacheBookService
 import io.legado.app.utils.onEachParallel
@@ -129,6 +130,13 @@ object CacheBook {
         setWorkingState(true)
         flow {
             while (currentCoroutineContext().isActive && cacheBookMap.isNotEmpty()) {
+                // W3-4.3（R-NS-02）：内存压力下不再开新章；在途单章不打断（写完自然结束）
+                val plan = FairMemoryGate.plan()
+                FairMemoryGate.logIfChanged("cache", plan)
+                if (FairMemoryGate.isPrefetchPaused(plan)) {
+                    delay(1000)
+                    continue
+                }
                 var emitted = false
 
                 cacheBookMap.forEach { (_, model) ->
@@ -188,8 +196,11 @@ object CacheBook {
             return count
         }
 
-    val successDownloadSet = linkedSetOf<String>()
-    val errorDownloadMap = hashMapOf<String, Int>()
+    // 并发安全：`onEachParallel(AppConfig.updateCacheThreadCount)` 会让**不同书模型**的
+    // onSuccess/onError 同时回调，而这两个索引是全局共享的；此前用 LinkedHashSet/HashMap
+    // （非线程安全）⇒ 并发写入会丢条目/损坏结构，表现为失败已超 3 次仍无限重试、成功统计缺失。
+    val successDownloadSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    val errorDownloadMap: MutableMap<String, Int> = ConcurrentHashMap()
 
     class CacheBookModel(var bookSource: BookSource, var book: Book) {
 
@@ -260,14 +271,20 @@ object CacheBook {
             onDownloadSet.remove(chapter.index)
             successDownloadSet.add(chapter.primaryStr())
             errorDownloadMap.remove(chapter.primaryStr())
+            // 批量缓存与阅读器预下载共用同一份下载索引：成功必须同步，
+            // 否则阅读器看不到「已缓存」，会重复预下载（浪费流量/触发重复网络请求）。
+            if (ReadBook.book?.bookUrl == book.bookUrl) {
+                ReadBook.downloadedChapters.add(chapter.index)
+                ReadBook.downloadFailChapters.remove(chapter.index)
+            }
         }
 
         @Synchronized
         private fun onPreError(chapter: BookChapter, error: Throwable) {
             waitingRetry = true
             if (error !is ConcurrentException) {
-                errorDownloadMap[chapter.primaryStr()] =
-                    (errorDownloadMap[chapter.primaryStr()] ?: 0) + 1
+                // merge 原子自增：不同书模型的失败回调会并发写同一张表，非原子读改写会丢计数
+                errorDownloadMap.merge(chapter.primaryStr(), 1) { old, new -> old + new }
             }
             onDownloadSet.remove(chapter.index)
         }
@@ -278,6 +295,10 @@ object CacheBook {
             if ((errorDownloadMap[chapter.primaryStr()] ?: 0) < 3 && !isStopped) {
                 waitDownloadSet.add(chapter.index)
             } else {
+                // 最终放弃的章节同步到阅读器失败计数：否则服务重启清空计数后会被反复重试
+                if (ReadBook.book?.bookUrl == book.bookUrl) {
+                    ReadBook.downloadFailChapters.merge(chapter.index, 1) { old, new -> old + new }
+                }
                 AppLog.put(
                     "下载${book.name}-${chapter.title}失败\n${error.localizedMessage}",
                     error
@@ -311,6 +332,8 @@ object CacheBook {
          */
         @Synchronized
         fun download(scope: CoroutineScope, context: CoroutineContext) {
+            // W3-4.3（R-NS-02）：本批已被内存压力暂停时直接返回，章号留在待下载列表（可重入）
+            if (FairMemoryGate.isPrefetchPaused()) return
             val chapterIndex = waitDownloadSet.firstOrNull()
             if (chapterIndex == null) {
                 if (!isLoading && onDownloadSet.isEmpty()) {
@@ -401,16 +424,21 @@ object CacheBook {
             try {
                 val content = WebBook.getContentAwait(bookSource, book, chapter)
                 onSuccess(chapter)
-                ReadBook.downloadedChapters.add(chapter.index)
-                ReadBook.downloadFailChapters.remove(chapter.index)
+                // 旧书的迟到回调不得写进新书的下载索引（切书竞态）
+                if (ReadBook.book?.bookUrl == book.bookUrl) {
+                    ReadBook.downloadedChapters.add(chapter.index)
+                    ReadBook.downloadFailChapters.remove(chapter.index)
+                }
                 return content
             } catch (e: Exception) {
                 if (e is CancellationException) {
                     onCancel(chapter.index)
                 }
                 onError(chapter, e)
-                ReadBook.downloadFailChapters[chapter.index] =
-                    (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
+                if (ReadBook.book?.bookUrl == book.bookUrl) {
+                    // merge 原子自增：并行失败回调不能丢计数（丢了会无限重试）
+                    ReadBook.downloadFailChapters.merge(chapter.index, 1) { old, new -> old + new }
+                }
                 if (failOnError) throw e
                 return "获取正文失败\n${e.localizedMessage}"
             } finally {
@@ -451,13 +479,16 @@ object CacheBook {
                 semaphore = semaphore
             ).onSuccess { content ->
                 onSuccess(chapter)
-                ReadBook.downloadedChapters.add(chapter.index)
-                ReadBook.downloadFailChapters.remove(chapter.index)
+                if (ReadBook.book?.bookUrl == book.bookUrl) {
+                    ReadBook.downloadedChapters.add(chapter.index)
+                    ReadBook.downloadFailChapters.remove(chapter.index)
+                }
                 downloadFinish(chapter, content, resetPageOffset)
             }.onError {
                 onError(chapter, it)
-                ReadBook.downloadFailChapters[chapter.index] =
-                    (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
+                if (ReadBook.book?.bookUrl == book.bookUrl) {
+                    ReadBook.downloadFailChapters.merge(chapter.index, 1) { old, new -> old + new }
+                }
                 downloadFinish(chapter, "获取正文失败\n${it.localizedMessage}", resetPageOffset)
             }.onCancel {
                 onCancel(chapter.index)

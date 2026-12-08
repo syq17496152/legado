@@ -42,7 +42,34 @@ data class HighlightStyle(
      * 语义说明（与 spec「相对倍率」的差异，实施期裁定）：`Paint.letterSpacing` 的默认值是 **0**，
      * 「相对倍率」乘 0 恒为 0（等于该通道永不生效）⇒ 本字段实现为**em 增量**（加法），才有可感知语义。
      */
-    val letterSpacingEm: Float? = null
+    val letterSpacingEm: Float? = null,
+    /**
+     * R-03：高亮**背景图**（本地文件路径 / `content://` URI；null 或空白 = 无背景图）。
+     *
+     * 与 [fill] 的关系：背景图是底层纹理，[fill] 非 0 时按半透明叠加在其上（形成色调统一）。
+     * 与 legacy `HighlightRule.bgImage` 的关系：规则编辑保存时以本字段为准；
+     * 旧数据仍在 legacy 字段时由 `HighlightRule.toHighlightStyle()` 合并进来。
+     */
+    val bgImage: String? = null,
+    /** R-03：背景图填充模式（取值见 [BgFit]；越界由 [sanitized] 夹回） */
+    val bgImageFit: Int = BgFit.TILE,
+    /**
+     * R-03：背景图缩放倍率（相对文字框尺寸；null = 1.0）。
+     *
+     * 可空原因：GSON 反序列化缺字段时 `Float?` 为 null，而非 0（后者会被当成"缩到不可见"）。
+     */
+    val bgImageScale: Float? = null,
+    /** R-03：外扩档位（[BgExtend]；0 小 / 1 中 / 2 大），决定背景图相对文字外框的外扩量 */
+    val bgImageExtend: Int = BgExtend.SMALL,
+    /**
+     * R-03：点九边角保护比例（0~0.45 四边同值；null = 默认 [DEFAULT_BG_INSET]）。
+     *
+     * 语义：源图左右（上下）各取该比例作为**不拉伸的角区**，中间区域单/双轴拉伸。
+     * 简化说明：不解析 `.9.png` 的 chunk inset 信息（Android 无公开读取 API），
+     * 用统一比例近似；已知上限：非正方形纹理的角区比例无法逐边独立设置；
+     * 升级路径：新增四边独立 inset 字段并在编辑器暴露为四个滑块。
+     */
+    val bgImageInset: Float? = null
 ) {
     data class Underline(
         val kind: Kind = Kind.SOLID,
@@ -68,6 +95,34 @@ data class HighlightStyle(
     }
     data class Deco(val color: Int = 0)              // color==0 跟随字色
     enum class Kind { SOLID, WAVY, DASHED, DOTTED, DOUBLE }
+
+    /** R-03：背景图填充模式常量（配 `bgImageFit` 使用） */
+    object BgFit {
+        /** 平铺：源图按原尺寸重复，适合小纹理 */
+        const val TILE = 0
+
+        /** 拉伸：九宫格切片拉伸铺满（点九默认），角区不拉伸 */
+        const val STRETCH = 1
+
+        /** 居中裁剪：保持源图比例、铺满后裁剪多余部分 */
+        const val CENTER_CROP = 2
+
+        /** 完整显示：保持源图比例、完整居中（可能留白） */
+        const val FIT_CENTER = 3
+
+        const val MIN = TILE
+        const val MAX = FIT_CENTER
+    }
+
+    /** R-03：背景图外扩档位（相对文字外框向四周外扩，营造"贴纸/胶带"感） */
+    object BgExtend {
+        const val SMALL = 0
+        const val MEDIUM = 1
+        const val LARGE = 2
+
+        const val MIN = SMALL
+        const val MAX = LARGE
+    }
 
     /** R1a：背景填充形状。RECTANGLE 为默认（与改造前逐列矩形等价） */
     enum class FillShape { RECTANGLE, ROUNDED, MARKER, HALF, BASELINE, PILL }
@@ -103,7 +158,27 @@ data class HighlightStyle(
     val isEmpty: Boolean
         get() = fill == 0 && textColor == 0 && !bold && !italic &&
                 underline == null && strike == null && box == null && emphasis == null &&
-                fontPath.isEmpty() && shadow == null && !hasFontOverrides
+                fontPath.isEmpty() && shadow == null && !hasFontOverrides && !hasBgImage
+
+    /** R-03：是否配置了背景图（空白字符串视同未配置） */
+    val hasBgImage: Boolean
+        get() = !bgImage.isNullOrBlank()
+
+    /** R-03：实际填充模式（越界回落平铺） */
+    val resolvedBgImageFit: Int
+        get() = bgImageFit.takeIf { it in BgFit.MIN..BgFit.MAX } ?: BgFit.TILE
+
+    /** R-03：实际缩放倍率（null/越界回落 1.0~域内） */
+    val resolvedBgImageScale: Float
+        get() = (bgImageScale ?: 1f).coerceIn(MIN_BG_SCALE, MAX_BG_SCALE)
+
+    /** R-03：实际点九边角保护比例（null 用默认；越界夹到合法域） */
+    val resolvedBgImageInset: Float
+        get() = (bgImageInset ?: DEFAULT_BG_INSET).coerceIn(0f, MAX_BG_INSET)
+
+    /** R-03：实际外扩档位（越界夹到 SMALL..LARGE） */
+    val resolvedBgImageExtend: Int
+        get() = bgImageExtend.coerceIn(BgExtend.MIN, BgExtend.MAX)
 
     /** R26：是否设置了字号/字距覆写（两者都属「绘制期覆写」通道） */
     val hasFontOverrides: Boolean
@@ -159,6 +234,25 @@ data class HighlightStyle(
             val clamped = em.coerceIn(MIN_LETTER_SPACING_EM, MAX_LETTER_SPACING_EM)
             if (clamped != em) s = s.copy(letterSpacingEm = clamped)
         }
+        // R-03：背景图归一（空白路径视为未配置；fit/extend/scale/inset 越界夹回，
+        // 防手改 JSON 写出缩放 0（不可见）或外扩过大（盖住邻行））
+        if (s.bgImage?.isBlank() == true) s = s.copy(bgImage = null)
+        if (s.hasBgImage) {
+            val fit = s.bgImageFit.coerceIn(BgFit.MIN, BgFit.MAX)
+            val extend = s.bgImageExtend.coerceIn(BgExtend.MIN, BgExtend.MAX)
+            val scale = s.bgImageScale?.coerceIn(MIN_BG_SCALE, MAX_BG_SCALE)
+            val inset = s.bgImageInset?.coerceIn(0f, MAX_BG_INSET)
+            if (fit != s.bgImageFit || extend != s.bgImageExtend ||
+                scale != s.bgImageScale || inset != s.bgImageInset
+            ) {
+                s = s.copy(
+                    bgImageFit = fit,
+                    bgImageExtend = extend,
+                    bgImageScale = scale,
+                    bgImageInset = inset
+                )
+            }
+        }
         return s
     }
 
@@ -175,5 +269,15 @@ data class HighlightStyle(
         /** R26 字距增量域（em）：0～+0.1em（再大则整行超宽） */
         const val MIN_LETTER_SPACING_EM = 0f
         const val MAX_LETTER_SPACING_EM = 0.1f
+
+        /** R-03 背景图缩放域（0.5~2.0 倍；再小不可见、再大锯齿明显） */
+        const val MIN_BG_SCALE = 0.5f
+        const val MAX_BG_SCALE = 2f
+
+        /** R-03 点九边角保护默认比例（四角各 25% 不拉伸） */
+        const val DEFAULT_BG_INSET = 0.25f
+
+        /** R-03 点九边角保护上限（超过 45% 中间区过窄，拉伸会糊成一团） */
+        const val MAX_BG_INSET = 0.45f
     }
 }

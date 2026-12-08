@@ -33,7 +33,16 @@ import java.io.File
 object MdRelativeImageInliner {
 
     /** 为某本书构造解析器（同一本书共用一个实例：缓存与预算跨章生效）。 */
-    fun forBook(book: Book): MdDocumentBuilder.ImageDestinationResolver = Resolver(book)
+    fun forBook(book: Book): MdDocumentBuilder.ImageDestinationResolver = Resolver {
+        book.getLocalUri()
+    }
+
+    /**
+     * 为**待转换文件 uri** 构造解析器（W2-3.5：导入转换期还没有 Book）。
+     *
+     * 语义与 [forBook] 完全相同 —— 只是把"文档位置"从 `Book.getLocalUri()` 换成直给的 uri。
+     */
+    fun forUri(uri: Uri): MdDocumentBuilder.ImageDestinationResolver = Resolver { uri }
 
     /** 文档所在目录的两种形态。 */
     private sealed interface DirRef {
@@ -49,7 +58,8 @@ object MdRelativeImageInliner {
         class TreeDir(val fileDoc: FileDoc) : DirRef
     }
 
-    private class Resolver(private val book: Book) : MdDocumentBuilder.ImageDestinationResolver {
+    private class Resolver(private val uriProvider: () -> Uri?) :
+        MdDocumentBuilder.ImageDestinationResolver {
 
         private val cache = HashMap<String, String?>()
         private var inlinedBytes = 0L
@@ -148,7 +158,7 @@ object MdRelativeImageInliner {
         }
 
         private fun resolveDirectory(): DirRef? {
-            val uri = book.getLocalUri()
+            val uri = runCatching { uriProvider() }.getOrNull() ?: return null
             if (!uri.isContentScheme()) {
                 val path = uri.path ?: return null
                 val parent = File(path).parentFile ?: return null

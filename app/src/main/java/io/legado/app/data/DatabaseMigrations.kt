@@ -27,8 +27,162 @@ object DatabaseMigrations {
             migration_101_102, migration_102_103, migration_103_104, migration_104_105,
             migration_105_106, migration_106_107, migration_107_108, migration_108_109,
             migration_109_110, migration_110_111, migration_111_112, migration_112_113,
-            migration_113_114, migration_114_115
+            migration_113_114, migration_114_115, migration_115_116, migration_116_117,
+            migration_117_118, migration_118_119, migration_119_120, migration_120_121,
+            migration_121_122, migration_122_123, migration_123_124
         )
+    }
+
+    /**
+     * 120 → 121（W4-5.8 / R-NS-07）：新建 `ai_feedback`（AI 提案反馈闭环）。
+     *
+     * 只 `CREATE TABLE` + `CREATE INDEX`（**无 DROP / 无 RENAME**，零数据风险）。
+     * 列默认值必须与实体 `@ColumnInfo(defaultValue = ...)` 逐项一致
+     * （`action` 的 `'accept'` 带引号），否则 Room 运行时 schema 校验会报
+     * `Migration didn't properly handle`。
+     */
+    private val migration_120_121 = object : Migration(120, 121) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS `ai_feedback` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `targetType` TEXT NOT NULL DEFAULT '',
+                        `targetId` TEXT NOT NULL DEFAULT '',
+                        `action` TEXT NOT NULL DEFAULT 'accept',
+                        `reason` TEXT NOT NULL DEFAULT '',
+                        `bookUrl` TEXT NOT NULL DEFAULT '',
+                        `createdAt` INTEGER NOT NULL DEFAULT 0
+                    )"""
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_feedback_bookUrl_targetType_createdAt`" +
+                        " ON `ai_feedback` (`bookUrl`, `targetType`, `createdAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_feedback_createdAt`" +
+                        " ON `ai_feedback` (`createdAt`)"
+                )
+                AppLog.put("AppDatabase Migration 120→121: 新建 ai_feedback（AI 提案反馈闭环）完成")
+            }.onFailure {
+                AppLog.put("migration_120_121 failed", it)
+            }
+        }
+    }
+
+    /**
+     * 119 → 120（W4-5.6 / R-NS-05）：新建 `chapter_proofreads`（章节校对正式层）。
+     *
+     * 只 `CREATE TABLE` + `CREATE INDEX`（**无 DROP / 无 RENAME**，零数据风险）。
+     * 列默认值必须与实体 `@ColumnInfo(defaultValue = ...)` 逐项一致
+     * （`status` 的 `'active'` 带引号），否则 Room 运行时 schema 校验会报
+     * `Migration didn't properly handle`。
+     */
+    private val migration_119_120 = object : Migration(119, 120) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS `chapter_proofreads` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `chapterHash` TEXT NOT NULL DEFAULT '',
+                        `version` INTEGER NOT NULL DEFAULT 1,
+                        `diffJson` TEXT NOT NULL DEFAULT '',
+                        `model` TEXT NOT NULL DEFAULT '',
+                        `createdAt` INTEGER NOT NULL DEFAULT 0,
+                        `status` TEXT NOT NULL DEFAULT 'active'
+                    )"""
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_chapter_proofreads_chapterHash_version`" +
+                        " ON `chapter_proofreads` (`chapterHash`, `version`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chapter_proofreads_chapterHash_status`" +
+                        " ON `chapter_proofreads` (`chapterHash`, `status`)"
+                )
+                AppLog.put("AppDatabase Migration 119→120: 新建 chapter_proofreads（章节校对正式层）完成")
+            }.onFailure {
+                AppLog.put("migration_119_120 failed", it)
+            }
+        }
+    }
+
+    /**
+     * 118 → 119（W4-5.2 / R-NS-22）：`books` 新增 `cachePinned`（整本缓存免淘汰）。
+     *
+     * 只 `ADD COLUMN`（**无 DROP / 无 RENAME**，零数据风险）；`DEFAULT 0` 必须与实体
+     * `@ColumnInfo(defaultValue = "0")` 成对，否则 Room 运行时 schema 校验会报
+     * `Migration didn't properly handle`。老数据为 0 ⇒ 与改造前一样参与预算淘汰。
+     */
+    private val migration_118_119 = object : Migration(118, 119) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `cachePinned` INTEGER NOT NULL DEFAULT 0")
+                AppLog.put("AppDatabase Migration 118→119: books 新增 cachePinned（整本缓存免淘汰）完成")
+            }.onFailure {
+                AppLog.put("migration_118_119 failed", it)
+            }
+        }
+    }
+
+    /**
+     * 117 → 118（W3-4.2 / R-NS-01）：`bookmarks` 新增 `sourcePos`；`highlights` 新增
+     * `sourcePos`/`sourcePosEnd`（章内**源坐标**，替换规则生效前、不含段首缩进）。
+     *
+     * 只 `ADD COLUMN`（**无 DROP / 无 RENAME**，零数据风险）；`DEFAULT -1` 必须与实体
+     * `@ColumnInfo(defaultValue = "-1")` 成对，否则 Room 运行时 schema 校验会报
+     * `Migration didn't properly handle`。老数据为 `-1` ⇒ 消费侧回退原有渲染坐标，行为不变。
+     */
+    private val migration_117_118 = object : Migration(117, 118) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                db.execSQL("ALTER TABLE `bookmarks` ADD COLUMN `sourcePos` INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE `highlights` ADD COLUMN `sourcePos` INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE `highlights` ADD COLUMN `sourcePosEnd` INTEGER NOT NULL DEFAULT -1")
+                AppLog.put("AppDatabase Migration 117→118: bookmarks/highlights 新增源坐标列（书签/划线跨替换规则不漂移）完成")
+            }.onFailure {
+                AppLog.put("migration_117_118 failed", it)
+            }
+        }
+    }
+
+    /**
+     * 116 → 117（W2-3.1 / R-FORK-04）：`auto_task_rules` 新增 `checkpoint` 列（任务级续跑断点）。
+     *
+     * 只 `ADD COLUMN`（nullable、**无 DROP / 无 RENAME**，零数据风险）；nullable 无默认值 ⇒
+     * 老规则读出 `null`，脚本不注入 `__taskCheckpoint`，行为与改造前一致。
+     */
+    private val migration_116_117 = object : Migration(116, 117) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                db.execSQL("ALTER TABLE `auto_task_rules` ADD COLUMN `checkpoint` TEXT")
+                AppLog.put("AppDatabase Migration 116→117: auto_task_rules 新增 checkpoint（任务级续跑断点）完成")
+            }.onFailure {
+                AppLog.put("migration_116_117 failed", it)
+            }
+        }
+    }
+
+    /**
+     * 115 → 116（R-04 划线文本锚）：`highlights` 新增 `anchorText` 列。
+     *
+     * 只 `ADD COLUMN`（**无 DROP / 无 RENAME**，零数据风险）；`DEFAULT ''` 必须与
+     * `BookHighlight.anchorText` 的 `@ColumnInfo(defaultValue = "")` 成对，否则 Room
+     * 运行时 schema 校验会报 `Migration didn't properly handle`。
+     * 老行为空 ⇒ 定位时回退用 `bookText` 作锚；新建划线由
+     * `ReadBookActivity.addHighlightFromSelection` 写入快照。
+     */
+    private val migration_115_116 = object : Migration(115, 116) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                db.execSQL(
+                    "ALTER TABLE `highlights` ADD COLUMN `anchorText` TEXT NOT NULL DEFAULT ''"
+                )
+                AppLog.put("AppDatabase Migration 115→116: highlights 新增 anchorText（划线章内文本锚）完成")
+            }.onFailure {
+                AppLog.put("migration_115_116 failed", it)
+            }
+        }
     }
 
     /**
@@ -1797,5 +1951,61 @@ object DatabaseMigrations {
         columnName = "reviewImg"
     )
     class Migration_84_85 : AutoMigrationSpec
+
+    /**
+     * 121 → 122（js-rss-source AD-01）：`rssSources` 新增 `mainJs`（单文件 JS 订阅源脚本）。
+     *
+     * 只 `ALTER TABLE ADD COLUMN`（无 DROP / 无 RENAME，零数据风险）。
+     * 该列为可空 TEXT，无需默认值；JS 判定口径见 `RssJsSourceExtensions.isJsRssSource()`。
+     */
+    private val migration_121_122 = object : Migration(121, 122) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                db.execSQL("ALTER TABLE `rssSources` ADD COLUMN `mainJs` TEXT")
+                AppLog.put("AppDatabase Migration 121→122: rssSources 新增 mainJs 字段成功")
+            }.onFailure { e ->
+                AppLog.put("AppDatabase Migration 121→122: rssSources 新增 mainJs 字段失败: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * 122 → 123（N-09 书架搜索 FTS4）：新增 `book_search_fts` 虚拟表。
+     *
+     * 仅建空表；历史书籍由 `BookSearchIndexer.ensureIndexed()` 在应用启动 IO 线程按字切分后回填
+     * （SQL 迁移无法做中文分词）。新建/更新/删除由 BookDao 在同一事务内增量维护。
+     */
+    private val migration_122_123 = object : Migration(122, 123) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                // 必须与 Room 对 @Fts4 实体生成的结构完全一致（含 TEXT NOT NULL），否则开库校验失败崩溃
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `book_search_fts` USING FTS4(" +
+                        "`bookUrl` TEXT NOT NULL, `bookName` TEXT NOT NULL, " +
+                        "`author` TEXT NOT NULL, `pinyin` TEXT NOT NULL)"
+                )
+                AppLog.put("AppDatabase Migration 122→123: 创建 book_search_fts 成功")
+            }.onFailure { e ->
+                AppLog.put("AppDatabase Migration 122→123: 创建 book_search_fts 失败: ${e.message}")
+            }
+        }
+    }
+
+    /** 123 → 124（N-09 笔记）：FTS4 不支持 ALTER ADD COLUMN，重建表以新增 `noteText` 列；启动时由 indexer 回填。 */
+    private val migration_123_124 = object : Migration(123, 124) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                db.execSQL("DROP TABLE IF EXISTS `book_search_fts`")
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `book_search_fts` USING FTS4(" +
+                        "`bookUrl` TEXT NOT NULL, `bookName` TEXT NOT NULL, " +
+                        "`author` TEXT NOT NULL, `noteText` TEXT NOT NULL, `pinyin` TEXT NOT NULL)"
+                )
+                AppLog.put("AppDatabase Migration 123→124: 重建 book_search_fts（新增 noteText）成功")
+            }.onFailure { e ->
+                AppLog.put("AppDatabase Migration 123→124: 重建 book_search_fts 失败: ${e.message}")
+            }
+        }
+    }
 
 }

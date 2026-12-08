@@ -1,5 +1,6 @@
 package io.legado.app.model.localBook
 
+import io.legado.app.model.localBook.epubcore.style.CssDeclarationScanner
 import io.legado.app.model.localBook.epubcore.style.EpubCssCompat
 import java.util.Locale
 
@@ -178,8 +179,7 @@ internal object EpubCss {
             if (end < 0) break
             val selectorText = cleanCss.substring(index, start)
             val declarations = parseDeclarations(cleanCss.substring(start + 1, end))
-            selectorText.split(',')
-                .map { it.trim() }
+            CssDeclarationScanner.splitTopLevelComma(selectorText)
                 .forEach { selector ->
                     val lower = selector.lowercase(Locale.ROOT)
                     val before = lower.endsWith("::before") || lower.endsWith(":before")
@@ -255,8 +255,7 @@ internal object EpubCss {
             }
             val style = declarations.toStyleString()
             if (style.isNotBlank()) {
-                selectorText.split(',')
-                    .map { it.trim() }
+                CssDeclarationScanner.splitTopLevelComma(selectorText)
                     .mapNotNull { it.toSupportedSelector() }
                     .forEach { selector ->
                         rules.add(Rule(selector, style, selector.cssSpecificity(), order, declarations))
@@ -294,7 +293,10 @@ internal object EpubCss {
             if (index <= 0) return@forEach
             val name = item.substring(0, index).trim().lowercase(Locale.ROOT)
             val rawValue = item.substring(index + 1)
-            val importantIndex = rawValue.indexOf("!important", ignoreCase = true)
+            // 2026-12-02：CSS 允许 `! important`（感叹号与关键字间可有空白）。原实现用
+            // indexOf("!important") 直匹配 ⇒ 该写法的重要声明被当成普通值（样式整条失效）；
+            // 同时改为引号感知扫描，避免把 `content: "!important"` 之类字面量误判。
+            val importantIndex = CssDeclarationScanner.indexOfImportantOutsideQuotes(rawValue)
             val important = importantIndex >= 0
             val value = (if (importantIndex >= 0) rawValue.substring(0, importantIndex) else rawValue)
                 .trim()

@@ -8,10 +8,15 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.book.TocLoginWallPolicy
 import io.legado.app.help.book.VideoBookChapterHelper
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.removeAllBookType
+import io.legado.app.help.cache.ExploreResultCache
+import io.legado.app.help.cache.ListResultCacheKeys
+import io.legado.app.help.cache.ListResultCachePolicy
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.log.DiagEvent
 import io.legado.app.help.source.SourceNetworkClient
 import io.legado.app.help.source.getBookType
 import io.legado.app.help.source.isVideoSource
@@ -25,6 +30,8 @@ import io.legado.app.model.analyzeRule.RuleData
 import io.legado.app.model.jsSource.JsSourceBook
 import io.legado.app.model.jsSource.isJsSource
 import io.legado.app.ui.main.explore.ExploreAdapter.Companion.exploreInfoMapList
+import io.legado.app.help.coroutine.SingleFlightResultLoader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -52,7 +59,7 @@ object WebBook {
     /**
      * 在飞目录加载任务表：按 key 去重，同 key 并发进入时跟随者复用主任务结果
      */
-    private val chapterListJobs = ConcurrentHashMap<String, Deferred<Result<ChapterListResult>>>()
+    private val chapterListLoader = SingleFlightResultLoader<String, ChapterListResult>()
 
     /**
      * 搜索
@@ -78,9 +85,15 @@ object WebBook {
         filter: ((name: String, author: String, kind: String?) -> Boolean)? = null,
         shouldBreak: ((size: Int) -> Boolean)? = null
     ): ArrayList<SearchBook> {
+        // NB-12c（S1）：单源搜索收口事件（源指纹只取 hash8，不落 URL/源名称）
+        val traceId = DiagEvent.newTraceId()
+        val startMs = System.currentTimeMillis()
+        val sourceHash = DiagEvent.hash8(bookSource.bookSourceUrl)
         // JS 单文件书源：前置分流到脚本引擎，未命中则走原声明式链路（老源零回归）
         if (bookSource.isJsSource()) {
-            return JsSourceBook.searchAwait(bookSource, key, page, filter)
+            val jsResult = JsSourceBook.searchAwait(bookSource, key, page, filter)
+            logSearchDone(traceId, startMs, page, jsResult.size, sourceHash, js = true)
+            return jsResult
         }
         val searchUrl = bookSource.searchUrl
         if (searchUrl.isNullOrBlank()) {
@@ -103,7 +116,7 @@ object WebBook {
             source = bookSource,
             checkJs = bookSource.loginCheckJs
         )
-        return BookList.analyzeBookList(
+        val books = BookList.analyzeBookList(
             bookSource = bookSource,
             ruleData = ruleData,
             analyzeUrl = analyzeUrl,
@@ -113,6 +126,26 @@ object WebBook {
             isRedirect = res.raw.priorResponse?.isRedirect == true,
             filter = filter,
             shouldBreak = shouldBreak
+        )
+        logSearchDone(traceId, startMs, page, books.size, sourceHash, js = false)
+        return books
+    }
+
+    /** NB-12c（S1）：单源搜索收口（条数为 0 / 来源 hash 可聚合出「哪个源不出结果」） */
+    private fun logSearchDone(
+        traceId: String,
+        startMs: Long,
+        page: Int?,
+        count: Int,
+        sourceHash: String,
+        js: Boolean
+    ) {
+        AppLog.putEvent(
+            scene = "search",
+            step = "search_source_end",
+            traceId = traceId,
+            elapsedMs = System.currentTimeMillis() - startMs,
+            extras = WebBookDiag.searchExtras(page, count, sourceHash, js)
         )
     }
 
@@ -127,9 +160,10 @@ object WebBook {
         context: CoroutineContext = Dispatchers.IO,
         webViewPoolScope: WebViewPool.Scope = WebViewPool.Scope.GLOBAL,
         shouldBreak: ((size: Int) -> Boolean)? = null,
+        traceId: String? = null
     ): Coroutine<List<SearchBook>> {
         return Coroutine.async(scope, context) {
-            exploreBookAwait(bookSource, url, page, webViewPoolScope, shouldBreak)
+            exploreBookAwait(bookSource, url, page, webViewPoolScope, shouldBreak, traceId)
         }
     }
 
@@ -139,10 +173,47 @@ object WebBook {
         page: Int? = 1,
         webViewPoolScope: WebViewPool.Scope = WebViewPool.Scope.GLOBAL,
         shouldBreak: ((size: Int) -> Boolean)? = null,
+        traceId: String? = null,
     ): ArrayList<SearchBook> {
+        // NF-07 O2：结果级短缓存（默认开；含登录配置且无 cookieEpoch 的源直接绕过）
+        val hasLoginConfig =
+            !bookSource.loginUrl.isNullOrBlank() || !bookSource.loginCheckJs.isNullOrBlank()
+        if (!ExploreResultCache.enabled || !ListResultCachePolicy.shouldCache(hasLoginConfig, null)) {
+            return exploreBookAwaitInternal(
+                bookSource, url, page, webViewPoolScope, shouldBreak, traceId
+            )
+        }
+        val cacheKey = ListResultCacheKeys.explore(
+            sourceUrl = bookSource.bookSourceUrl,
+            requestUrl = url,
+            page = page ?: 1,
+            webView = url.contains("webview", ignoreCase = true),
+            ruleVersion = bookSource.lastUpdateTime,
+            cookieEpoch = null
+        )
+        return ExploreResultCache.getOrLoad(cacheKey, bookSource.bookSourceUrl) {
+            exploreBookAwaitInternal(
+                bookSource, url, page, webViewPoolScope, shouldBreak, traceId
+            )
+        }
+    }
+
+    private suspend fun exploreBookAwaitInternal(
+        bookSource: BookSource,
+        url: String,
+        page: Int? = 1,
+        webViewPoolScope: WebViewPool.Scope = WebViewPool.Scope.GLOBAL,
+        shouldBreak: ((size: Int) -> Boolean)? = null,
+        traceId: String? = null,
+    ): ArrayList<SearchBook> {
+        // NB-12a（G-3）：traceId 由用户动作入口（分类点击/上滑）传入，保证同一次操作各段可归并
+        val trace = traceId ?: DiagEvent.newTraceId()
+        val startMs = System.currentTimeMillis()
         // JS 单文件书源：前置分流（发现页 URL 由脚本 explore 处理）
         if (bookSource.isJsSource()) {
-            return JsSourceBook.exploreAwait(bookSource, url, page)
+            val jsResult = JsSourceBook.exploreAwait(bookSource, url, page)
+            logExploreDone(trace, startMs, page, jsResult.size, webViewPoolScope, js = true)
+            return jsResult
         }
         val ruleData = RuleData()
         AppLog.putDebugWithTag(AppLog.TAG_WEB_BOOK, "发现页请求开始 page=$page", level = AppLog.Level.INFO)
@@ -164,7 +235,7 @@ object WebBook {
             source = bookSource,
             checkJs = bookSource.loginCheckJs
         )
-        return BookList.analyzeBookList(
+        val books = BookList.analyzeBookList(
             bookSource = bookSource,
             ruleData = ruleData,
             analyzeUrl = analyzeUrl,
@@ -172,6 +243,26 @@ object WebBook {
             body = res.body,
             isSearch = false,
             shouldBreak = shouldBreak
+        )
+        logExploreDone(trace, startMs, page, books.size, webViewPoolScope, js = false)
+        return books
+    }
+
+    /** NB-12a（S2）：发现/分类段收口事件（列表条数为 0 是最常见的「规则失效」信号） */
+    private fun logExploreDone(
+        traceId: String,
+        startMs: Long,
+        page: Int?,
+        count: Int,
+        poolScope: WebViewPool.Scope,
+        js: Boolean
+    ) {
+        AppLog.putEvent(
+            scene = "explore",
+            step = "explore_done",
+            traceId = traceId,
+            elapsedMs = System.currentTimeMillis() - startMs,
+            extras = WebBookDiag.exploreExtras(page, count, poolScope.name, js)
         )
     }
 
@@ -278,32 +369,14 @@ object WebBook {
             return JsSourceBook.getChapterListAwait(bookSource, book)
         }
         val key = chapterListLoadKey(bookSource, book, runPerJs)
-        val job = CoroutineScope(currentCoroutineContext()).async(start = CoroutineStart.LAZY) {
+        // R-AS26-02：同 key 去重 + 终态清理 + 复用已死任务重试，统一由 SingleFlightResultLoader 承担
+        // （原实现在成功路径才 remove，发起方取消后死任务永久驻留，后续同 key 必抛 Job was cancelled）
+        return chapterListLoader.load(
+            key = key,
+            onJoin = { applyChapterListBookState(book, it.book) }
+        ) {
             loadChapterListAwait(bookSource, book, runPerJs, isFromBookInfo)
-        }
-        val runningJob = chapterListJobs.putIfAbsent(key, job)
-        return if (runningJob == null) {
-            // 主任务：执行加载并在结束后移除在飞标记（两参 remove 防误删后继任务）
-            job.await()
-                .onFailure {
-                    currentCoroutineContext().ensureActive()
-                }
-                .map { it.chapters }
-                .also {
-                    chapterListJobs.remove(key, job)
-                }
-        } else {
-            // 跟随者：LAZY 未启动取消零成本，等待主任务结果并回填书籍状态
-            job.cancel()
-            runningJob.await()
-                .onSuccess {
-                    applyChapterListBookState(book, it.book)
-                }
-                .onFailure {
-                    currentCoroutineContext().ensureActive()
-                }
-                .map { it.chapters }
-        }
+        }.map { it.chapters }
     }
 
     /**
@@ -316,9 +389,14 @@ object WebBook {
         isFromBookInfo : Boolean = false
     ): Result<ChapterListResult> {
         AppLog.putDebugWithTag(AppLog.TAG_WEB_BOOK, "获取目录开始", level = AppLog.Level.INFO)
+        // NB-12a（S4）：目录段收敛事件（章节数/耗时/失败码/缓存命中来源）
+        val traceId = DiagEvent.newTraceId()
+        val startMs = System.currentTimeMillis()
+        // S4 缓存命中判据：与下方解析分支同源（tocHtml 复用）⇒ 先算好，分支与外层事件共用
+        val tocFromCache = book.bookUrl == book.tocUrl && !book.tocHtml.isNullOrEmpty()
         book.removeAllBookType()
         book.addType(bookSource.getBookType())
-        return kotlin.runCatching {
+        val result = kotlin.runCatching {
             if (runPerJs) {
                 runPreUpdateJs(bookSource, book, isFromBookInfo).getOrThrow()
             }
@@ -336,7 +414,7 @@ object WebBook {
                 }
                 // videoBookChapterListAwait 返回 null：无 tocUrl 等基础数据缺失，交回通用路径报错
             }
-            val chapters = if (book.bookUrl == book.tocUrl && !book.tocHtml.isNullOrEmpty()) {
+            val chapters = if (tocFromCache) {
                 BookChapterList.analyzeChapterList(
                     bookSource = bookSource,
                     book = book,
@@ -359,19 +437,49 @@ object WebBook {
                     source = bookSource,
                     checkJs = bookSource.loginCheckJs
                 )
-                BookChapterList.analyzeChapterList(
-                    bookSource = bookSource,
-                    book = book,
-                    baseUrl = book.tocUrl,
-                    redirectUrl = res.url,
-                    body = res.body,
-                    isFromBookInfo = isFromBookInfo
-                )
+                // NB-05a：登录墙拦截真实站点时通常返回 200/401 的登录页 ⇒ 目录解析为空而非网络异常，
+                // 交由策略守卫补判响应特征（否则会误报「目录列表为空」，用户永远看不到登录入口）
+                TocLoginWallPolicy.guardEmptyToc(res) {
+                    BookChapterList.analyzeChapterList(
+                        bookSource = bookSource,
+                        book = book,
+                        baseUrl = book.tocUrl,
+                        redirectUrl = res.url,
+                        body = res.body,
+                        isFromBookInfo = isFromBookInfo
+                    )
+                }
             }
             ChapterListResult(book.copy(), chapters)
         }.onFailure {
             currentCoroutineContext().ensureActive()
         }
+        val elapsedMs = System.currentTimeMillis() - startMs
+        result.onSuccess {
+            AppLog.putEvent(
+                scene = "toc",
+                step = "toc_done",
+                traceId = traceId,
+                elapsedMs = elapsedMs,
+                extras = WebBookDiag.tocExtras(
+                    it.chapters.size,
+                    runPerJs,
+                    isFromBookInfo,
+                    cache = if (tocFromCache) "tocHtml" else "net"
+                )
+            )
+        }.onFailure {
+            AppLog.putErrorEnvelope(
+                scene = "toc",
+                step = "toc_done",
+                code = DiagEvent.codeOf(it),
+                hint = it.message,
+                traceId = traceId,
+                elapsedMs = elapsedMs,
+                throwable = it
+            )
+        }
+        return result
     }
 
     /**
@@ -525,6 +633,45 @@ object WebBook {
     }
 
     suspend fun getContentAwait(
+        bookSource: BookSource,
+        book: Book,
+        bookChapter: BookChapter,
+        nextChapterUrl: String? = null,
+        needSave: Boolean = true
+    ): String {
+        // NB-12a（S5）：正文段起止 + 字数 + 失败原因码（只记规模与耗时，不记正文内容）
+        val traceId = DiagEvent.newTraceId()
+        val startMs = System.currentTimeMillis()
+        return try {
+            val content = getContentInternalAwait(bookSource, book, bookChapter, nextChapterUrl, needSave)
+            AppLog.putEvent(
+                scene = "content",
+                step = "content_done",
+                traceId = traceId,
+                elapsedMs = System.currentTimeMillis() - startMs,
+                extras = WebBookDiag.contentExtras(
+                    words = content.length,
+                    index = bookChapter.index,
+                    save = needSave,
+                    js = bookSource.isJsSource()
+                )
+            )
+            content
+        } catch (e: Exception) {
+            AppLog.putErrorEnvelope(
+                scene = "content",
+                step = "content_done",
+                code = DiagEvent.codeOf(e),
+                hint = "index=${bookChapter.index}",
+                traceId = traceId,
+                elapsedMs = System.currentTimeMillis() - startMs,
+                throwable = e
+            )
+            throw e
+        }
+    }
+
+    private suspend fun getContentInternalAwait(
         bookSource: BookSource,
         book: Book,
         bookChapter: BookChapter,

@@ -24,6 +24,8 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putPrefString
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 import java.time.LocalDate
@@ -218,10 +220,13 @@ object ContentKernel {
         val limit = if (maxChapters <= 0) chapters.size else maxChapters.coerceAtMost(chapters.size)
         val snippet = snippetLength.coerceIn(20, 500)
         val titleHits = chapters.filter { !it.isVolume && it.title.contains(key, ignoreCase = true) }
+        val nonVolumeCount = countNonVolumeChapters(chapters)
         val contentHits = ArrayList<Map<String, Any?>>()
         var scanned = 0
         for (chapter in chapters) {
             if (scanned >= limit) break
+            // 逐章取正文可能走网络/缓存 IO，必须每章检查取消信号，否则用户点取消后仍会跑完预算
+            currentCoroutineContext().ensureActive()
             if (chapter.isVolume) continue
             scanned++
             val content = kotlin.runCatching { BookKernel.bookContent(bookUrl, chapter.index) }
@@ -245,7 +250,9 @@ object ContentKernel {
             "key" to key,
             "scanned" to scanned,
             "totalChapters" to chapters.size,
-            "truncated" to (scanned < chapters.size),
+            // 截断判定只能与**非卷章节**比较：scanned 不统计卷行，若与含卷总数比较，
+            // 只要目录含卷行就恒为 true（客户端会据此误以为没扫完而反复重扫）。
+            "truncated" to (scanned < nonVolumeCount),
             "titleHits" to titleHits.map { mapOf("chapterIndex" to it.index, "chapterName" to it.title) },
             "contentHits" to contentHits,
         )
@@ -300,7 +307,7 @@ object ContentKernel {
         val book = withContext(IO) { appDb.bookDao.getBook(bookUrl) }
             ?: throw NoSuchElementException("书籍不存在：$bookUrl")
         val rules = withContext(IO) {
-            ContentProcessor.get(book.name, book.origin).getContentReplaceRules()
+            ContentProcessor.get(book).getContentReplaceRules()
                 .filter { it.isEnabled && it.scopeContent }
                 .sortedBy { it.order }
         }
@@ -320,7 +327,10 @@ object ContentKernel {
     suspend fun cloudProgressSave(bookUrl: String): BookProgress? {
         val book = withContext(IO) { appDb.bookDao.getBook(bookUrl) }
             ?: throw NoSuchElementException("书籍不存在：$bookUrl")
-        AppWebDav.uploadBookProgress(book)
+        // 必须用「带 Book」的重载：成功后它会把本地 syncTime 水位持久化（T0-11）。
+        // 用只传 Book 的重载时水位只改内存不落库 ⇒ 每次冷启动 downloadAllBookProgress
+        // 都会因水位陈旧而重复拉取该书进度（白耗流量）。
+        AppWebDav.uploadBookProgress(BookProgress(book), book)
         return AppWebDav.getBookProgress(book)
     }
 
@@ -425,7 +435,7 @@ object ContentKernel {
             "page" to current,
             "pageSize" to size,
             "total" to all.size,
-            "articles" to all.drop((current - 1) * size).take(size),
+            "articles" to rssArticlePage(all, current, size),
         )
     }
 
@@ -515,3 +525,31 @@ object ContentKernel {
         BackupKernel.restore(dryRun = dryRun, path = if (dryRun) null else filePath)
     }
 }
+
+/**
+ * 订阅文章分页切片（纯函数）。
+ *
+ * 缺陷背景：原实现 `all.drop((page - 1) * pageSize)` 用 Int 乘法算偏移；`page` 取
+ * `Int.MAX_VALUE` 时溢出为负数，`drop(负值)` 抛 IllegalArgumentException ⇒
+ * `/getRssArticles`（及 MCP `rss_articles_list`）直接 500。改用 Long 计算偏移，
+ * 越界页返回空列表。
+ */
+internal fun <T> rssArticlePage(items: List<T>, page: Int, pageSize: Int): List<T> {
+    val size = pageSize.coerceIn(1, 200)
+    val current = page.coerceAtLeast(1)
+    val offset = (current - 1).toLong() * size
+    if (offset >= items.size) return emptyList()
+    val start = offset.toInt()
+    val end = (start.toLong() + size).coerceAtMost(items.size.toLong()).toInt()
+    return ArrayList(items.subList(start, end))
+}
+
+/**
+ * 非卷章节数（纯函数）。
+ *
+ * 缺陷背景：`searchContent` 的 `scanned` 只统计非卷章节（卷行 `continue` 不计数），
+ * 原截断判定却与「含卷总数」比较 ⇒ 目录含至少 1 个卷行时 `truncated` 恒为 true，
+ * 客户端误判「未扫完」而反复重扫。截断口径必须与扫描口径一致。
+ */
+internal fun countNonVolumeChapters(chapters: List<BookChapter>): Int =
+    chapters.count { !it.isVolume }

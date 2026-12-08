@@ -115,8 +115,11 @@ class EpubPackageParser {
 
     private fun findOpfPath(archive: EpubArchive): String {
         if (archive.exists("META-INF/container.xml")) {
-            val doc = XmlTools.parse(archive.readBytes("META-INF/container.xml"))
-            val fullPath = doc.elements("rootfile").firstOrNull()?.attr("full-path")
+            // container.xml 畸形时不能整本失败：解析失败按「扫描首个 .opf」回退
+            val fullPath = runCatching {
+                XmlTools.parse(archive.readBytes("META-INF/container.xml"))
+                    .elements("rootfile").firstOrNull()?.attr("full-path")
+            }.getOrNull()
             if (!fullPath.isNullOrBlank() && archive.exists(fullPath)) {
                 return EpubPath.normalize(fullPath)
             }

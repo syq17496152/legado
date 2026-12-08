@@ -22,6 +22,7 @@ import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.mapAsync
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
 import org.apache.commons.text.StringEscapeUtils
 import splitties.init.appCtx
@@ -116,13 +117,17 @@ object BookContent {
                     coroutineContext = currentCoroutineContext()
                 )
                 val res = analyzeUrl.getStrResponseAwait() //控制并发访问
-                analyzeContent(
-                    book, urlStr, res.url, res.body!!, contentRule,
-                    bookChapter, bookSource, mNextChapterUrl,
-                    getNextPageUrl = false,
-                    printLog = false
-                ).first
-            }.collect {
+                // 空响应（204/已被读取等）不得用 `!!` 强解：单个分页空 body 不应把整章正文打成 NPE。
+                // 与「单下一页」分支的 `res.body?.let` 同口径，空页直接跳过（filterNotNull 过滤）。
+                res.body?.let { nextBody ->
+                    analyzeContent(
+                        book, urlStr, res.url, nextBody, contentRule,
+                        bookChapter, bookSource, mNextChapterUrl,
+                        getNextPageUrl = false,
+                        printLog = false
+                    ).first
+                }
+            }.filterNotNull().collect {
                 currentCoroutineContext().ensureActive()
                 contentList.add(it)
             }

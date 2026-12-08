@@ -1,6 +1,5 @@
 package io.legado.app.data.entities
 
-import android.text.TextUtils
 import androidx.room.DatabaseView
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.appDb
@@ -81,7 +80,9 @@ data class BookSourcePart(
     fun addGroup(groups: String) {
         bookSourceGroup?.splitNotBlank(AppPattern.splitGroupRegex)?.toHashSet()?.let {
             it.addAll(groups.splitNotBlank(AppPattern.splitGroupRegex))
-            bookSourceGroup = TextUtils.join(",", it)
+            // 2026-12-02：与 BookSource/RssSource 对齐，用 Kotlin joinToString 代替 TextUtils.join
+            //（后者在纯 JVM 单测下是默认值桩，会把分组写成 null；语义等价）。
+            bookSourceGroup = it.joinToString(",")
         }
         if (bookSourceGroup.isNullOrBlank()) bookSourceGroup = groups
     }
@@ -89,7 +90,7 @@ data class BookSourcePart(
     fun removeGroup(groups: String) {
         bookSourceGroup?.splitNotBlank(AppPattern.splitGroupRegex)?.toHashSet()?.let {
             it.removeAll(groups.splitNotBlank(AppPattern.splitGroupRegex).toSet())
-            bookSourceGroup = TextUtils.join(",", it)
+            bookSourceGroup = it.joinToString(",")
         }
     }
 

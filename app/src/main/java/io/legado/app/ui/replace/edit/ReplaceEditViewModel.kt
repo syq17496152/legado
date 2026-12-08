@@ -3,9 +3,9 @@ package io.legado.app.ui.replace.edit
 import android.app.Application
 import android.content.Intent
 import io.legado.app.base.BaseViewModel
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.service.kernel.ReplaceRuleKernel
 import io.legado.app.utils.*
 import kotlinx.coroutines.Dispatchers
 
@@ -17,7 +17,7 @@ class ReplaceEditViewModel(application: Application) : BaseViewModel(application
         execute {
             val id = intent.getLongExtra("id", -1)
             replaceRule = if (id > 0) {
-                appDb.replaceRuleDao.findById(id)
+                ReplaceRuleKernel.findRule(id)
             } else {
                 val pattern = intent.getStringExtra("pattern") ?: ""
                 val isRegex = intent.getBooleanExtra("isRegex", false)
@@ -56,9 +56,9 @@ class ReplaceEditViewModel(application: Application) : BaseViewModel(application
         execute {
             replaceRule.checkValid()
             if (replaceRule.order == Int.MIN_VALUE) {
-                replaceRule.order = appDb.replaceRuleDao.maxOrder + 1
+                replaceRule.order = ReplaceRuleKernel.maxOrder() + 1
             }
-            appDb.replaceRuleDao.insert(replaceRule)
+            ReplaceRuleKernel.saveRule(replaceRule)
         }.onSuccess {
             success()
         }.onError {

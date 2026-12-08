@@ -34,12 +34,13 @@ import androidx.lifecycle.Observer
 import io.legado.app.R
 import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.AppLog
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.service.kernel.BookSourceKernel
+import io.legado.app.service.kernel.BookshelfKernel
 import io.legado.app.ui.book.info.BookInfoNavigator
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.AppDialogFrame
@@ -102,7 +103,7 @@ class AddToBookshelfDialog() : ComposeDialogFragment() {
                     }
                     LaunchedEffect(Unit) {
                         bookUrl?.let { url ->
-                            val existing = withContext(IO) { appDb.bookDao.getBook(url) }
+                            val existing = BookshelfKernel.bookInfo(url)
                             if (existing != null) {
                                 AppLog.put("${existing.name} 已在书架", null, true)
                                 BookInfoNavigator.open(context, existing)
@@ -149,9 +150,6 @@ class AddToBookshelfDialog() : ComposeDialogFragment() {
 
         fun load(bookUrl: String, success: (book: Book) -> Unit) {
             execute {
-//                appDb.bookDao.getBook(bookUrl)?.let {
-//                    throw NoStackTraceException("${it.name} 已在书架")
-//                } //onFragmentCreated的时候已经判断
                 val baseUrl = NetworkUtils.getBaseUrl(bookUrl)
                     ?: throw NoStackTraceException("书籍地址格式不对")
                 val urlMatcher = AnalyzeUrl.paramPattern.matcher(bookUrl)
@@ -160,7 +158,7 @@ class AddToBookshelfDialog() : ComposeDialogFragment() {
                         bookUrl.substring(urlMatcher.end())
                     ).getOrNull()?.getOrigin()
                     origin?.let {
-                        val source = appDb.bookSourceDao.getBookSource(it)
+                        val source = BookSourceKernel.source(it)
                         source?.let {
                             getBookInfo(bookUrl, source)?.let { book ->
                                 return@execute book
@@ -168,12 +166,12 @@ class AddToBookshelfDialog() : ComposeDialogFragment() {
                         }
                     }
                 }
-                appDb.bookSourceDao.getBookSourceAddBook(baseUrl)?.let { source ->
+                BookSourceKernel.sourceForAddBook(baseUrl)?.let { source ->
                     getBookInfo(bookUrl, source)?.let { book ->
                         return@execute book
                     }
                 }
-                appDb.bookSourceDao.hasBookUrlPattern.forEach { source ->
+                BookSourceKernel.sourcesWithBookUrlPattern().forEach { source ->
                     try {
                         val bs = source.getBookSource()!!
                         if (bookUrl.matches(bs.bookUrlPattern!!.toRegex())) {
@@ -212,7 +210,7 @@ class AddToBookshelfDialog() : ComposeDialogFragment() {
         fun saveSearchBook(book: Book, success: () -> Unit) {
             execute {
                 val searchBook = book.toSearchBook()
-                appDb.searchBookDao.insert(searchBook)
+                BookshelfKernel.addSearchBook(searchBook)
                 searchBook
             }.onSuccess {
                 success.invoke()

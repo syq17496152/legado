@@ -6,6 +6,8 @@ import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssReadRecord
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.RssStar
+import io.legado.app.data.entities.SourceGroupCover
+import io.legado.app.help.cache.RssResultCache
 import io.legado.app.help.rss.OpmlExporter
 import io.legado.app.help.rss.OpmlImporter
 import io.legado.app.help.rss.OpmlParseResult
@@ -17,7 +19,9 @@ import io.legado.app.model.SourceQualityChecker
 import io.legado.app.model.rss.Rss
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
+import io.legado.app.utils.splitNotBlank
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -29,13 +33,42 @@ import kotlinx.coroutines.withTimeout
  */
 object RssSourceKernel {
 
+    /** 订阅源试搜单源预算（AE-03 T1：预算必须具名，禁止散落魔数）。 */
+    private const val SEARCH_TIMEOUT_MS = 30_000L
+
     suspend fun sources(): List<RssSource> = withContext(IO) { appDb.rssSourceDao.all }
 
     suspend fun source(url: String): RssSource? =
         withContext(IO) { appDb.rssSourceDao.getByKey(url) }
 
+    /** 按 url 批量取订阅源（导入页比对本地已存在项；UI 不得直连 DAO —— G-77）。 */
+    suspend fun sourcesByUrls(urls: List<String>): List<RssSource> {
+        if (urls.isEmpty()) return emptyList()
+        return withContext(IO) { appDb.rssSourceDao.getRssSources(*urls.toTypedArray()) }
+    }
+
+    /** 分组封面映射（桌面文件夹拼图展示 / 合并撤销快照共用）。 */
+    suspend fun groupCovers(): Map<String, String> = withContext(IO) {
+        appDb.sourceGroupCoverDao.getCoversByKind(SourceGroupCover.KIND_RSS)
+            .mapNotNull { cover -> cover.cover?.let { cover.groupName to it } }
+            .toMap()
+    }
+
+    /** 按原始分组串批量回滚（撤销拖拽；null/空串 = 未分组）。 */
+    suspend fun restoreSourceGroups(values: Map<String, String?>) {
+        if (values.isEmpty()) return
+        val sources = values.mapNotNull { (url, raw) ->
+            source(url)?.apply { sourceGroup = raw }
+        }
+        updateSources(sources)
+    }
+
     suspend fun saveSource(source: RssSource) {
-        withContext(IO) { appDb.rssSourceDao.insert(source) }
+        withContext(IO) {
+            appDb.rssSourceDao.insert(source)
+            // NF-07 O2：源被编辑 ⇒ 该源订阅结果缓存失效
+            RssResultCache.invalidateSource(source.sourceUrl)
+        }
     }
 
     /** 批量保存有效源，返回实际写入的源。 */
@@ -148,8 +181,10 @@ object RssSourceKernel {
     suspend fun setSort(url: String?, order: Int?, urls: List<String>): Map<String, Any?> = withContext(IO) {
         when {
             !url.isNullOrBlank() && order != null -> {
-                appDb.rssSourceDao.upOrder(url, order)
-                mapOf("updated" to 1)
+                // 不存在的源 update 影响 0 行 ⇒ 回执须与库一致，不能让调用方误判已生效
+                val exists = appDb.rssSourceDao.getByKey(url) != null
+                if (exists) appDb.rssSourceDao.upOrder(url, order)
+                mapOf("updated" to if (exists) 1 else 0)
             }
 
             urls.isNotEmpty() -> {
@@ -189,15 +224,14 @@ object RssSourceKernel {
     /** 某订阅源某分组下的文章列表。 */
     suspend fun articles(origin: String, sort: String, limit: Int, keyword: String?): List<RssArticle> =
         withContext(IO) {
-            val list = appDb.rssArticleDao.getListByOriginSort(origin, sort)
-            val filtered = if (keyword.isNullOrBlank()) {
-                list
+            // 关键词过滤下沉到 SQL：列表投影不含 description（防 CursorWindow 溢出），
+            // 内存过滤会让「摘要命中」永远失效（见 searchListByOriginSort 注释）。
+            val list = if (keyword.isNullOrBlank()) {
+                appDb.rssArticleDao.getListByOriginSort(origin, sort)
             } else {
-                list.filter {
-                    it.title.contains(keyword, true) || it.description.orEmpty().contains(keyword, true)
-                }
+                appDb.rssArticleDao.searchListByOriginSort(origin, sort, keyword)
             }
-            if (limit > 0) filtered.take(limit) else filtered
+            if (limit > 0) list.take(limit) else list
         }
 
     /**
@@ -254,7 +288,7 @@ object RssSourceKernel {
         withContext(IO) {
             if (links.isEmpty()) return@withContext mapOf("read" to read, "affected" to 0)
             if (read) {
-                val alreadyRead = appDb.rssArticleDao.getReadLinks(origin, links).toHashSet()
+                val alreadyRead = appDb.rssArticleDao.getReadLinks(links).toHashSet()
                 val now = System.currentTimeMillis()
                 var affected = 0
                 links.forEach { link ->
@@ -287,6 +321,180 @@ object RssSourceKernel {
                 mapOf("read" to false, "affected" to affected)
             }
         }
+
+    // ============================================================ 管理页 UI 换调（AE1-W2.7）
+
+    /**
+     * 订阅源列表流（管理页筛选分支共用）。
+     *
+     * 与 DAO 同名查询一一对应，UI 只做 `when(searchKey)` 的**分支选择**，不再直连 DAO（G-77）。
+     */
+    fun flowAll(): Flow<List<RssSource>> = appDb.rssSourceDao.flowAll()
+
+    fun flowEnabled(): Flow<List<RssSource>> = appDb.rssSourceDao.flowEnabled()
+
+    fun flowDisabled(): Flow<List<RssSource>> = appDb.rssSourceDao.flowDisabled()
+
+    fun flowLogin(): Flow<List<RssSource>> = appDb.rssSourceDao.flowLogin()
+
+    fun flowNoGroup(): Flow<List<RssSource>> = appDb.rssSourceDao.flowNoGroup()
+
+    fun flowGroupSearch(key: String): Flow<List<RssSource>> =
+        appDb.rssSourceDao.flowGroupSearch(key)
+
+    fun flowSearch(key: String): Flow<List<RssSource>> = appDb.rssSourceDao.flowSearch(key)
+
+    /** 分组列表流（分组弹窗 / 管理页顶栏菜单随库实时刷新）。 */
+    fun flowGroups(): Flow<List<String>> = appDb.rssSourceDao.flowGroups()
+
+    /** 批量更新（启用/停用、加/减分组、单条编辑均走此口；空列表短路）。 */
+    suspend fun updateSources(sources: List<RssSource>) {
+        if (sources.isEmpty()) return
+        withContext(IO) { appDb.rssSourceDao.update(*sources.toTypedArray()) }
+    }
+
+    /** 经典订阅文件夹：单归属移动到目标分组。 */
+    suspend fun moveSourceToGroup(sourceUrl: String, targetGroup: String): Boolean {
+        val source = source(sourceUrl) ?: return false
+        source.sourceGroup = targetGroup
+        updateSources(listOf(source))
+        return true
+    }
+
+    /** 新建文件夹并把两个源移入（单归属）。 */
+    suspend fun createGroupWithSources(
+        name: String,
+        sourceUrlA: String,
+        sourceUrlB: String,
+    ): Boolean {
+        val a = source(sourceUrlA) ?: return false
+        val b = source(sourceUrlB) ?: return false
+        a.sourceGroup = name
+        b.sourceGroup = name
+        updateSources(listOf(a, b))
+        return true
+    }
+
+    /** 合并文件夹：成员移入目标（单归属），源组封面迁移。 */
+    suspend fun mergeGroupInto(fromGroup: String, toGroup: String): Boolean {
+        if (fromGroup == toGroup) return false
+        val sources = sourcesByGroup(fromGroup)
+        if (sources.isEmpty()) return false
+        sources.forEach { it.sourceGroup = toGroup }
+        updateSources(sources)
+        migrateGroupCover(fromGroup, toGroup)
+        return true
+    }
+
+    /** 重命名分组：逐源替换 + 封面迁移。 */
+    suspend fun renameGroupWithCover(oldGroup: String, newGroup: String): Boolean {
+        if (oldGroup == newGroup) return true
+        val sources = sourcesByGroup(oldGroup)
+        sources.forEach { source ->
+            val tags = source.sourceGroup?.splitNotBlank(",")?.toHashSet() ?: hashSetOf()
+            tags.remove(oldGroup)
+            tags.add(newGroup)
+            source.sourceGroup = tags.joinToString(",")
+        }
+        updateSources(sources)
+        migrateGroupCover(oldGroup, newGroup)
+        return true
+    }
+
+    /** 删除分组：成员移出该组并删除封面。 */
+    suspend fun deleteGroup(group: String): Boolean {
+        val sources = sourcesByGroup(group)
+        sources.forEach { source ->
+            val tags = source.sourceGroup?.splitNotBlank(",")?.toHashSet() ?: hashSetOf()
+            tags.remove(group)
+            source.sourceGroup = tags.joinToString(",")
+        }
+        updateSources(sources)
+        withContext(IO) {
+            appDb.sourceGroupCoverDao.delete(SourceGroupCover.KIND_RSS, group)
+        }
+        return true
+    }
+
+    /** 设置/清除订阅分组自定义封面（UI 不得直连 DAO —— G-77）。 */
+    suspend fun setGroupCover(group: String, cover: String?) = withContext(IO) {
+        if (cover.isNullOrBlank()) {
+            appDb.sourceGroupCoverDao.delete(SourceGroupCover.KIND_RSS, group)
+        } else {
+            appDb.sourceGroupCoverDao.upsert(
+                SourceGroupCover(SourceGroupCover.KIND_RSS, group, cover)
+            )
+        }
+    }
+
+    private suspend fun migrateGroupCover(oldGroup: String, newGroup: String) {        withContext(IO) {
+            val old = appDb.sourceGroupCoverDao.getSourceGroupCover(
+                SourceGroupCover.KIND_RSS, oldGroup
+            )
+            val cover = old?.cover
+            if (!cover.isNullOrBlank()) {
+                appDb.sourceGroupCoverDao.upsert(
+                    SourceGroupCover(SourceGroupCover.KIND_RSS, newGroup, cover)
+                )
+                appDb.sourceGroupCoverDao.delete(SourceGroupCover.KIND_RSS, oldGroup)
+            }
+        }
+    }
+
+    /** 排序下界（管理页「置顶」取 `minOrder - 1` 起递减）。 */
+    suspend fun minOrder(): Int = withContext(IO) { appDb.rssSourceDao.minOrder }
+
+    /** 排序上界（管理页「置底」取 `maxOrder + 1` 起递增）。 */
+    suspend fun maxOrder(): Int = withContext(IO) { appDb.rssSourceDao.maxOrder }
+
+    /** 按列表下标整体重排（等价 DAO `upOrder(list)`，忽略对象自带 customOrder）。 */
+    suspend fun upOrderSources(sources: List<RssSource>) {
+        if (sources.isEmpty()) return
+        withContext(IO) { appDb.rssSourceDao.upOrder(sources) }
+    }
+
+    /** 恢复订阅源顺序（排序撤销；values = url→原 customOrder，逐条写回全量还原）。 */
+    suspend fun restoreSourceOrders(values: Map<String, Int>) {
+        if (values.isEmpty()) return
+        withContext(IO) {
+            values.forEach { (url, order) -> appDb.rssSourceDao.upOrder(url, order) }
+        }
+    }
+
+    /** 全量重排序号（按当前库顺序写回 1..n，对应管理页「重新排序」）。 */
+    suspend fun renumberOrders() = withContext(IO) {
+        val sources = appDb.rssSourceDao.all
+        sources.forEachIndexed { index, source -> source.customOrder = index + 1 }
+        appDb.rssSourceDao.update(*sources.toTypedArray())
+    }
+
+    /** 未分组源（管理页「添加分组」的作用域）。 */
+    suspend fun noGroupSources(): List<RssSource> = withContext(IO) { appDb.rssSourceDao.noGroup }
+
+    /** 含指定分组的源（DAO `like %group%` 同口径；管理页改/删分组用）。 */
+    suspend fun sourcesByGroup(group: String): List<RssSource> =
+        withContext(IO) { appDb.rssSourceDao.getByGroup(group) }
+
+    /**
+     * 编辑保存整链：删除旧源 → （源 URL 变更时）迁移收藏/文章 origin + 清该源变量缓存 → 写入新源。
+     *
+     * 与 `RssSourceEditViewModel.save` 原逻辑**逐步等价**；`old == null` 表示纯新增。
+     * 结果缓存失效复用 [saveSource]（NF-07 O2 同一条链）。
+     */
+    suspend fun replaceSource(old: RssSource?, new: RssSource) {
+        if (old != null) {
+            withContext(IO) {
+                appDb.rssSourceDao.delete(old)
+                // 更新收藏的源地址（源 URL 变更时收藏/文章 origin 必须跟着迁移）
+                if (old.sourceUrl != new.sourceUrl) {
+                    appDb.rssStarDao.updateOrigin(new.sourceUrl, old.sourceUrl)
+                    appDb.rssArticleDao.updateOrigin(new.sourceUrl, old.sourceUrl)
+                    appDb.cacheDao.deleteSourceVariables(old.sourceUrl)
+                }
+            }
+        }
+        saveSource(new)
+    }
 
     // ============================================================ OPML / 收藏夹 / 搜索
 
@@ -376,7 +584,7 @@ object RssSourceKernel {
         val result = ArrayList<Map<String, Any?>>()
         sources.forEach { source ->
             val items = kotlin.runCatching {
-                withTimeout(30_000L) {
+                withTimeout(SEARCH_TIMEOUT_MS) {
                     Rss.getArticlesAwait(
                         sortName = "搜索",
                         sortUrl = source.searchUrl!!,

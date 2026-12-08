@@ -46,6 +46,44 @@ private const val PROXY_CLIENT_CACHE_MAX_SIZE = 20
 
 private val proxyClientLock = Any()
 
+/**
+ * 代理地址解析（容错）：
+ * `http://[user:pass@]host:port` / `socks4|socks5://[user:pass@]host:port`
+ *
+ * 旧实现 `findAll(...).first()` 在无匹配时抛 NoSuchElementException（调用点无 try），
+ * 且 `(.*)` 贪心会把 `user:pass@` 吞进 host ⇒ 凭据不生效。这里显式分组 + 失败回落。
+ */
+private val PROXY_URL_PATTERN =
+    Regex("""^(http|socks4|socks5)://(?:([^:@/]+):([^@/]+)@)?([^:/@]+):(\d{1,5})/?$""")
+
+/** 代理串解析结果（纯函数产物，便于 JVM 单测）。 */
+internal data class ProxySpec(
+    val type: Proxy.Type,
+    val host: String,
+    val port: Int,
+    val username: String,
+    val password: String,
+)
+
+/**
+ * 解析代理地址；非法/不完整一律返回 null（调用方回落默认 client）。
+ * 纯函数：不触网络、不建 client，可直接 JVM 单测。
+ */
+internal fun parseProxySpec(raw: String?): ProxySpec? {
+    val value = raw?.trim().orEmpty()
+    if (value.isEmpty()) return null
+    val match = PROXY_URL_PATTERN.find(value) ?: return null
+    val port = match.groupValues[5].toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+    val type = if (match.groupValues[1] == "http") Proxy.Type.HTTP else Proxy.Type.SOCKS
+    return ProxySpec(
+        type = type,
+        host = match.groupValues[4],
+        port = port,
+        username = match.groupValues[2],
+        password = match.groupValues[3],
+    )
+}
+
 private val proxyClientCache: java.util.LinkedHashMap<String, OkHttpClient> = object : java.util.LinkedHashMap<String, OkHttpClient>(
     16, 0.75f, true  // accessOrder=true：最近访问的放末尾，淘汰最久未访问
 ) {
@@ -108,6 +146,9 @@ val okHttpClient: OkHttpClient by lazy {
         .cache(httpCache)
         .followRedirects(true)
         .followSslRedirects(true)
+        // R-Q26-02：自定义 TTS 跨源重定向不重放用户配置头（仅对带 TtsOrigin tag 的请求生效）
+        // 必须用 networkInterceptor：应用拦截器在重定向时不会二次执行，拦不到后续跳转的请求
+        .addNetworkInterceptor(TtsRedirectInterceptor())
         // FR-4: favicon.ico 缓存拦截器（必须放在拦截器链最前面，缓存命中直接返回）
         // 根因：137 次 favicon.ico 请求，每次 400-600ms，无缓存机制
         // 方案：内存 LruCache + 磁盘 24h + 并行请求合并
@@ -118,28 +159,25 @@ val okHttpClient: OkHttpClient by lazy {
                 val host = request.url.host
                 // 缓存命中直接返回
                 FaviconCache.getCachedResponse(request)?.let { return@addInterceptor it }
-                // 缓存未命中：放行请求，响应写入缓存（并行请求合并）
-                synchronized(FaviconCache.getLock(host)) {
-                    // 双重检查：等待锁期间可能已被其他请求缓存
-                    FaviconCache.getCachedResponse(request)?.let { return@synchronized it }
-                    val response = chain.proceed(request)
-                    if (response.isSuccessful && response.body != null) {
-                        try {
-                            val bodyBytes = response.body!!.bytes()
-                            FaviconCache.put(host, bodyBytes)
-                            // 重新构建 Response（body 已消费，需用缓存数据重建）
-                            return@synchronized response.newBuilder()
-                                .body(bodyBytes.toResponseBody(response.body?.contentType()))
-                                .build()
-                        } catch (e: Exception) {
-                            AppLog.putDebug("FaviconCache: cache write failed, host=${host.take(3)}***")
-                        }
+                // 缓存未命中：网络往返必须在任何锁之外执行。
+                // 旧实现把 chain.proceed 包在 per-host 锁内，同 host 的后继请求会被
+                // 前一个请求的完整 RTT（最长 60s）阻塞，且锁对象按 host 无上限累积。
+                val response = chain.proceed(request)
+                if (response.isSuccessful && response.body != null) {
+                    try {
+                        val bodyBytes = response.body!!.bytes()
+                        FaviconCache.put(host, bodyBytes)
+                        // 重新构建 Response（body 已消费，需用缓存数据重建）
+                        return@addInterceptor response.newBuilder()
+                            .body(bodyBytes.toResponseBody(response.body?.contentType()))
+                            .build()
+                    } catch (e: Exception) {
+                        AppLog.putDebug("FaviconCache: cache write failed, host=${host.take(3)}***")
                     }
-                    return@synchronized response
                 }
-            } else {
-                chain.proceed(request)
+                return@addInterceptor response
             }
+            chain.proceed(request)
         }
         .addInterceptor(OkHttpExceptionInterceptor)
         // B4 网络日志（敏感头脱敏，开关 recordNetworkLog）
@@ -201,6 +239,10 @@ val okHttpClient: OkHttpClient by lazy {
     // 服务端发送 RST_STREAM 帧 → OkHttp 抛 StreamResetException → 连接池连接未淘汰 → 下次复用仍失败
     // 方案：捕获 StreamResetException → 淘汰连接池连接 → 重试一次
     builder.addInterceptor(StreamResetRetryInterceptor)
+    // NB-06：429 限流统一退避（Retry-After 优先，否则 1s/2s/4s，最多 3 次；仅 429 生效）
+    builder.addInterceptor(RateLimitRetryInterceptor)
+    // NB-06 补齐：同 host 并发上限（事前压低突发；等待超时照常放行）
+    builder.addInterceptor(HostConcurrencyInterceptor)
     builder.build().apply {
         val okHttpName =
             OkHttpClient::class.java.name.removePrefix("okhttp3.").removeSuffix("Client")
@@ -258,12 +300,29 @@ val plainImportClient: OkHttpClient by lazy {
 }
 
 /**
+ * 视频链路专用：剔除「同 host 并发上限」拦截器（[HostConcurrencyInterceptor]）。
+ *
+ * 背景：该限流器（NB-06）是为**书源/搜索**的瞬时突发设计的（每 host 4 并发 + 公平等待 10s）。
+ * 视频 `videoStreamClient`/`videoOkHttpClient` 都从共享 `okHttpClient` `newBuilder()` 派生，
+ * 会连带继承它 ⇒ HLS 分片预取（清单数 × 档位并发可达 4~8 路）被压到 4 且排队，
+ * 表现为「并发分片消失、缓冲条发卡」的逆向优化。
+ *
+ * 边界：仅剔除这一个拦截器，其余拦截器（DNS/缓存/防盗链等）保持不变；不改变全局限流策略。
+ */
+internal fun OkHttpClient.Builder.excludeHostConcurrencyForVideo() = apply {
+    val kept = interceptors().filterNot { it === HostConcurrencyInterceptor }
+    interceptors().clear()
+    interceptors().addAll(kept)
+}
+
+/**
  * FR-3: 视频流专用 OkHttpClient（强制 HTTP/1.1）
  * 根因：ExoPlayerHelper L417/L740 Range 嗅探请求用 okHttpClient（含 CronetInterceptor），
  *   Cronet 引擎走 HTTP/2 可能触发 ERR_HTTP2_PROTOCOL_ERROR（日志铁证 3 次）
  *
  * 方案：新增 videoStreamClient 强制 HTTP/1.1，ExoPlayerHelper Range 嗅探改用此 client
  *   - 基于 okHttpClient.newBuilder() 继承所有拦截器（SSLHelper/DohDns/缓存等）
+ *   - 剔除视频无需的「同 host 并发上限」限流器（见 [excludeHostConcurrencyForVideo]）
  *   - protocols=listOf(Protocol.HTTP_1_1) 强制 HTTP/1.1，规避 HTTP/2 协议错误
  *   - 仍含 CronetInterceptor：但 Cronet 失败会降级到 OkHttp（HTTP/1.1），不会触发 HTTP/2 错误
  *
@@ -272,6 +331,7 @@ val plainImportClient: OkHttpClient by lazy {
  */
 val videoStreamClient: OkHttpClient by lazy {
     okHttpClient.newBuilder()
+        .excludeHostConcurrencyForVideo()
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
         .build()
 }
@@ -285,18 +345,13 @@ fun getProxyClient(proxy: String? = null): OkHttpClient {
     }
     synchronized(proxyClientLock) {
         proxyClientCache[proxy]?.let { return it }
-        val r = Regex("(http|socks4|socks5)://(.*):(\\d{2,5})(@.*@.*)?")
-        val ms = r.findAll(proxy)
-        val group = ms.first()
-        var username = ""       //代理服务器验证用户名
-        var password = ""       //代理服务器验证密码
-        val type = if (group.groupValues[1] == "http") "http" else "socks"
-        val host = group.groupValues[2]
-        val port = group.groupValues[3].toInt()
-        if (group.groupValues[4] != "") {
-            username = group.groupValues[4].split("@")[1]
-            password = group.groupValues[4].split("@")[2]
-        }
+        // 解析失败一律回落默认 client（不得抛异常中断业务请求）
+        val spec = parseProxySpec(proxy) ?: return okHttpClient
+        val type = if (spec.type == Proxy.Type.HTTP) "http" else "socks"
+        val username = spec.username      //代理服务器验证用户名
+        val password = spec.password      //代理服务器验证密码
+        val host = spec.host
+        val port = spec.port
         if (host != "") {
             val builder = okHttpClient.newBuilder()
             if (type == "http") {

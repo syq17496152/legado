@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 窗口 A 专属字符串（前缀 uiux_a_）。禁重定义既有 key；values 与 values-zh 必须成对维护。 -->
+    <string name="uiux_a_read_statistics">Reading Stats</string>
+    <string name="uiux_a_read_statistics_summary">Reading duration and trends</string>
+    <string name="uiux_a_help_index_title">Help Contents</string>
+    <string name="uiux_a_help_index_summary">Browse all help articles by topic</string>
+    <string name="uiux_a_image_load_policy">Image Load Timeout/Retry</string>
+    <string name="uiux_a_image_load_policy_summary">Single-image 10s timeout + one retry on failure; keeps slow images from blocking the page. Off by default.</string>
+    <string name="uiux_a_oled_pure_black">OLED Pure Black</string>
+    <string name="uiux_a_oled_pure_black_summary">Use a pure black background in night mode (no background image). Saves power on OLED screens.</string>
+    <string name="uiux_a_advanced_settings">Advanced Settings</string>
+    <string name="uiux_a_advanced_settings_count">Advanced Settings (%1$d items)</string>
+    <string name="uiux_a_ai_sec_assistant">Assistant &amp; Tools</string>
+    <string name="uiux_a_ai_sec_model">Models &amp; Providers</string>
+    <string name="uiux_a_ai_sec_search">Web Search</string>
+    <string name="uiux_a_ai_sec_image">Image Generation</string>
+    <string name="uiux_a_ai_sec_mcp">MCP</string>
+    <string name="uiux_a_ai_sec_budget">Budget &amp; Usage</string>
+</resources>

@@ -2,6 +2,7 @@ package io.legado.app.service
 
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.DownloadTaskEntity
+import io.legado.app.help.download.DownloadError
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +23,16 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class DownloadStatus {
     WAITING, RUNNING, PAUSED, COMPLETED, FAILED
 }
+
+/**
+ * 「暂停」是否可落在该状态上（纯函数）。
+ *
+ * 缺陷背景：暂停操作与完成回调存在真实竞态 —— 任务已写 COMPLETED 后，暂停路径仍会
+ * 无条件 `updateTask(PAUSED)`，把终态覆写成暂停 ⇒ 成品已存在却显示暂停、重启后不续传。
+ * 只有进行中/排队中允许暂停；终态与已暂停一律忽略。
+ */
+internal fun canApplyPause(status: DownloadStatus): Boolean =
+    status == DownloadStatus.RUNNING || status == DownloadStatus.WAITING
 
 enum class DownloadTaskType {
     /** 直链 mp4/mkv/flv 等 */
@@ -55,6 +66,17 @@ data class DownloadTask(
 
 object DownloadState {
 
+    /**
+     * 是否应自动重试（纯规则，供 DownloadService 循环与单测共用）。
+     *
+     * ENCRYPT/UNSUPPORTED 属永久失败；其余错误码在重试预算内均可重试。
+     * 抽为纯函数的原因：service 层是 Android 组件，重试语义必须能在 JVM 上锁定。
+     */
+    fun shouldRetry(error: DownloadError, attempt: Int, maxRetry: Int): Boolean =
+        error != DownloadError.ENCRYPT &&
+                error != DownloadError.UNSUPPORTED &&
+                attempt < maxRetry
+
     @Volatile
     private var taskMap = MutableStateFlow<Map<Long, DownloadTask>>(emptyMap())
     val tasks: StateFlow<Map<Long, DownloadTask>> = taskMap.asStateFlow()
@@ -64,6 +86,23 @@ object DownloadState {
 
     /** B1 进度节流窗口 */
     private const val PROGRESS_FLUSH_MS = 500L
+
+    /**
+     * B1 节流判定（纯函数，供 [updateTask] 与单测共用）。
+     *
+     * 状态翻转、或「持久化关键字段」变更必须**立即发布**：localPath/targetDir/fileName 是
+     * 进程被杀后的续传恢复与文件清理依据，不能被 500ms 窗口延迟（原实现会延迟首发，
+     * 与「attempt 起始即落库最终路径」的契约矛盾）。
+     */
+    internal fun needsImmediateFlush(
+        isStatusChange: Boolean,
+        localPath: String?,
+        targetDir: String?,
+        fileName: String?,
+        sinceLastFlushMs: Long
+    ): Boolean =
+        isStatusChange || localPath != null || targetDir != null || fileName != null ||
+                sinceLastFlushMs >= PROGRESS_FLUSH_MS
     private val lastFlushTime = hashMapOf<Long, Long>()
 
     /** B1 窗口内合并的待发布任务（覆盖在 taskMap 之上作为最新已知状态） */
@@ -165,6 +204,8 @@ object DownloadState {
             // B6：内存缺失，先把 DB 态补回内存再继续更新
             taskMap.value = taskMap.value + (id to rebuilt)
         } ?: return
+        // 终态保护：已完成/失败的任务不得被「暂停」覆写（暂停与完成回调存在真实竞态）
+        if (status == DownloadStatus.PAUSED && !canApplyPause(base.status)) return
         val now = System.currentTimeMillis()
         val newBytes = downloadedSize ?: base.downloadedSize
         // B7：恢复 RUNNING 时重置速度基准（lastBytes/lastTime 置当前值），避免跨暂停时段瞬时超速
@@ -202,8 +243,8 @@ object DownloadState {
         )
         val isStatusChange = status != null && status != base.status
         val last = lastFlushTime[id] ?: 0L
-        if (isStatusChange || now - last >= PROGRESS_FLUSH_MS) {
-            // 状态翻转立即发布（终态强制 flush）；进度窗口到期一次性发布
+        if (needsImmediateFlush(isStatusChange, localPath, targetDir, fileName, now - last)) {
+            // 状态翻转/关键字段变更/窗口到期立即发布
             pendingTasks.remove(id)
             publish(task)
             lastFlushTime[id] = now
@@ -224,6 +265,7 @@ object DownloadState {
     }
 
     /** 返回当前全部任务（含窗口内未发布的最新进度，供过滤/判定） */
+    @Synchronized
     fun queryAllTaskStatus(): List<DownloadTask> {
         val base = taskMap.value
         if (pendingTasks.isEmpty()) return base.values.toList()

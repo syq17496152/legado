@@ -5,6 +5,10 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
+import io.legado.app.api.error.ApiErrorCode
+import io.legado.app.api.error.ErrorContract
+import io.legado.app.web.WebAuth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 
@@ -57,6 +61,36 @@ object McpToolExecutor {
         val startedAt = System.currentTimeMillis()
         val elapsed = { System.currentTimeMillis() - startedAt }
 
+        // 端侧确认闸门（tasks 7.3 / 7.4 / 7.7 / REQ-2-501）：`dangerous` 工具必须先经**手机物理确认**。
+        // `confirmWhen` 是按入参分级的历史契约（如 file_delete 批量 > 3 才确认）：任一成立即确认。
+        // **为什么不看 `confirm:true` 入参**：调用者可能是被提示注入的 AI，它自己能填 confirm ⇒ 不算人机确认。
+        // 并发口径（tasks 7.5）：闸门只让**本次**调用等待，其它工具调用各自独立执行、不受阻。
+        // 免鉴权直连档（AUTHOFF-04）：用户已显式关闭全部鉴权并要求最高权限，确认闸门随之跳过（默认关闭）。
+        // ⚠️ 必须排在 async 分支**之前**：async 是 AI 可自填的入参，若先进入后台提交，
+        // dangerous 工具就绕过了人工确认（端侧闸门失效）。
+        val needConfirm = tool.dangerous || tool.confirmWhen?.invoke(args) == true
+        if (needConfirm && !WebAuth.authDisabled) {
+            val approved = McpConfirmGate.requestConfirm(
+                title = tool.title.ifBlank { tool.name },
+                message = "AI 请求执行危险操作\n工具：${tool.name}",
+                // 确认结果绑定本次调用，避免超时后的迟到点击批准后续请求
+                requestId = requestId,
+            )
+            if (!approved) {
+                return envelope(
+                    ok = false,
+                    data = null,
+                    errorMsg = "端侧未确认（用户拒绝 / 60s 超时 / 已有待确认请求）：${tool.name}",
+                    elapsedMs = elapsed(),
+                    requestId = requestId,
+                    errorKind = ERROR_KIND_REJECTED,
+                    // AE-02：拒绝属调用方侧不可重试（400 语义最接近；关键是 retryable=false）
+                    errorCode = ApiErrorCode.BAD_REQUEST.name,
+                    retryable = false,
+                )
+            }
+        }
+
         // 异步长任务模式（AD-11）：仅在工具显式声明 asyncEligible 且调用方显式要求时才走 ——
         // 默认仍是同步语义，避免改变既有调用方的行为预期。
         if (tool.asyncEligible && args.bool(ASYNC_PARAM)) {
@@ -74,26 +108,6 @@ object McpToolExecutor {
                 elapsedMs = elapsed(),
                 requestId = requestId,
             )
-        }
-
-        // 端侧确认闸门（tasks 7.3 / 7.4 / 7.7 / REQ-2-501）：`dangerous` 工具必须先经**手机物理确认**。
-        // **为什么不看 `confirm:true` 入参**：调用者可能是被提示注入的 AI，它自己能填 confirm ⇒ 不算人机确认。
-        // 并发口径（tasks 7.5）：闸门只让**本次**调用等待，其它工具调用各自独立执行、不受阻。
-        if (tool.dangerous) {
-            val approved = McpConfirmGate.requestConfirm(
-                title = tool.title.ifBlank { tool.name },
-                message = "AI 请求执行危险操作\n工具：${tool.name}",
-            )
-            if (!approved) {
-                return envelope(
-                    ok = false,
-                    data = null,
-                    errorMsg = "端侧未确认（用户拒绝 / 60s 超时 / 已有待确认请求）：${tool.name}",
-                    elapsedMs = elapsed(),
-                    requestId = requestId,
-                    errorKind = ERROR_KIND_REJECTED,
-                )
-            }
         }
 
         return runTool(tool, args, timeoutMs, requestId, startedAt)
@@ -120,17 +134,26 @@ object McpToolExecutor {
                 elapsedMs = elapsed(),
                 requestId = requestId,
                 errorKind = ERROR_KIND_TIMEOUT,
+                // AE-02：超时可重试（与「业务失败不可重试」区分，前端据此给「重试」按钮）
+                errorCode = ApiErrorCode.TIMEOUT.name,
+                retryable = ApiErrorCode.TIMEOUT.retryable,
             )
         } catch (e: McpParamException) {
             throw e
+        } catch (e: CancellationException) {
+            // AE3-01：调用方取消 ≠ 工具失败 —— 原样上抛（不产出失败信封、不计失败）。
+            throw e
         } catch (e: Throwable) {
+            val error = ErrorContract.of(e, ErrorContract.SOURCE_MCP)
             envelope(
                 ok = false,
                 data = null,
-                errorMsg = e.localizedMessage ?: e.message ?: "工具执行失败",
+                errorMsg = error.message,
                 elapsedMs = elapsed(),
                 requestId = requestId,
                 errorKind = ERROR_KIND_TOOL,
+                errorCode = error.code,
+                retryable = error.retryable,
             )
         }
     }
@@ -154,6 +177,10 @@ object McpToolExecutor {
         elapsedMs: Long,
         requestId: String,
         errorKind: String? = null,
+        /** AE-02：统一错误码（[ApiErrorCode.name]）；`null` = 成功或未归类。 */
+        errorCode: String? = null,
+        /** AE-02：是否值得重试（前端据此决定是否给「重试」按钮）。 */
+        retryable: Boolean? = null,
     ): JsonObject {
         val dataText = data?.let { McpJson.gson.toJson(it) } ?: ""
         var truncated = false
@@ -163,8 +190,11 @@ object McpToolExecutor {
             add("data", embed)
             add("error", errorMsg?.let { JsonPrimitive(it) } ?: JsonNull.INSTANCE)
             // 失败语义显式化（AD-11）：调用方可据此区分「工具超时」与「工具内部业务失败」，
-            // 不必靠解析 error 文案。
+            // 不必靠解析 error 文案。`errorKind` 保留旧字面值一版（外部客户端可能按其分支），
+            // `errorCode` 是 AE-02 的统一错误码（跨 Web/MCP 同一套词汇表）。
             if (!ok && errorKind != null) addProperty("errorKind", errorKind)
+            if (!ok && errorCode != null) addProperty("errorCode", errorCode)
+            if (!ok && retryable != null) addProperty("retryable", retryable)
             addProperty("elapsedMs", elapsedMs)
             addProperty("requestId", requestId)
             if (truncated) addProperty("truncated", true)

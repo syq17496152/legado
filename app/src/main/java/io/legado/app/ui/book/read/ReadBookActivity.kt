@@ -70,6 +70,7 @@ import io.legado.app.data.entities.SceneBookmark
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppCloudStorage
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.review.ChapterReviewService
 import io.legado.app.help.IntentData
 import io.legado.app.help.TTS
 import io.legado.app.help.ai.AiImageGalleryManager
@@ -117,10 +118,13 @@ import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
 import io.legado.app.help.readaloud.ReadAloudProgressState
+import io.legado.app.help.reader.ScreenCornerApplier
+import io.legado.app.help.reader.ParagraphDocument
 import io.legado.app.help.source.getSourceType
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.alert
+import io.legado.app.ui.association.ImportBookSourceDialog
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
@@ -180,6 +184,7 @@ import io.legado.app.ui.scene.SceneBookmarkActivity
 import io.legado.app.ui.book.read.config.AiPurifyDialog
 import io.legado.app.ui.book.read.config.AutoReadDialog
 import io.legado.app.ui.book.read.config.TtsPrebuildDialog
+import io.legado.app.ui.book.read.review.ChapterReviewDialog
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.BG_COLOR
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.TEXT_ACCENT_COLOR
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.TEXT_COLOR
@@ -198,7 +203,9 @@ import io.legado.app.ui.book.read.page.LottieImageBitmapCache
 import io.legado.app.ui.book.read.page.delegate.ScrollPageDelegate
 import io.legado.app.ui.book.read.page.entities.PageDirection
 import io.legado.app.ui.book.read.page.entities.ReadSelectionPosition
+import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextPage
+import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.read.page.provider.LayoutProgressListener
 import io.legado.app.ui.book.read.epub.EpubReadView
@@ -317,10 +324,12 @@ class ReadBookActivity : BaseReadBookActivity(),
                         binding.readAloudPlayerPanel.isExpanded()
                 val chapterIndex = it[0] as Int
                 val chapterPos = it[1] as Int
+                // W3-4.2：书签源坐标（有则排版后再换算，章节跳转仍为 -1）
+                val sourcePos = it.getOrNull(5) as? Int ?: -1
                 if (isEpubCoreMode()) {
                     skipToChapter(chapterIndex)
                 } else {
-                    viewModel.openChapter(chapterIndex, chapterPos)
+                    viewModel.openChapter(chapterIndex, chapterPos, sourcePos)
                 }
                 if (keepReadAloudPanel) {
                     binding.readAloudPlayerPanel.post {
@@ -386,6 +395,9 @@ class ReadBookActivity : BaseReadBookActivity(),
     private var tts: TTS? = null
     private var commentWebViewSession: CommentWebViewSession? = null
     private var shareNotePreviewOverlay: ShareNotePreviewOverlay? = null
+
+    /** T0-15：本页会话所属书的 bookUrl（内容加载完成时锁定，onDestroy 用它判定是否可清理） */
+    private var sessionBookUrl: String? = null
     @Volatile
     private var commentBrowserOpening = false
     @Volatile
@@ -477,6 +489,12 @@ class ReadBookActivity : BaseReadBookActivity(),
     private val renderGovernor = BookRenderGovernor()
 
     private var epubCoreActive = false
+    /**
+     * R-01：段落阅读模式是否激活。
+     *
+     * 与 EPUB / 富渲染面互斥；进度语义与分页模式一致（章节内字符偏移），可随时互切不丢进度。
+     */
+    private var paragraphActive = false
     private var epubCorePageCount = 0
     private var epubCoreLoading = false
     private var epubCoreLoadingChapterIndex: Int? = null
@@ -703,6 +721,16 @@ class ReadBookActivity : BaseReadBookActivity(),
         armTextLoadingRound()
         binding.root.post {
             AppLog.put("read-init: schedule, source=postCreate")
+            // NF-06：窗口四角跟随屏幕圆角（直角屏 / 平板 / 分屏下策略自动不裁切，保持现状）
+            ScreenCornerApplier.applyIfPossible(this, AppConfig.readScreenCorner)
+            // R-01：段落面点击/滚动回调（滚动停止即写回字符偏移，与分页模式同语义）
+            binding.paragraphReadView.onTap = ::onParagraphTap
+            binding.paragraphReadView.onOffsetChanged = { offset ->
+                if (paragraphActive) {
+                    ReadBook.durChapterPos = offset
+                    ReadBook.saveRead()
+                }
+            }
             viewModel.initData(intent)
         }
         justInitData = true
@@ -846,6 +874,8 @@ class ReadBookActivity : BaseReadBookActivity(),
             ImageProvider.trimMemory()
         }
         ReadBook.saveRead()
+        // CT-05：离页必须立刻落盘（saveRead 已改为 800ms 合并，不 flush 会丢最后一页进度）
+        ReadBook.flushReadProgress()
         ReadBook.cancelPreDownloadTask()
         unregisterReceiver(timeBatteryReceiver)
         upSystemUiVisibility()
@@ -901,37 +931,66 @@ class ReadBookActivity : BaseReadBookActivity(),
         val menu = menu ?: return
         val book = ReadBook.book ?: return
         val onLine = !book.isLocal
-        for (i in 0 until menu.size) {
-            val item = menu[i]
-            when (item.groupId) {
-                R.id.menu_group_on_line -> item.isVisible = onLine
-                R.id.menu_group_local -> item.isVisible = !onLine
-                R.id.menu_group_text -> item.isVisible = book.isLocalTxt
+        // AD-26：「正文处理」改为子菜单后需递归遍历，否则子项可见性/勾选态不会刷新
+        fun applyItemState(menuItem: MenuItem) {
+            when (menuItem.groupId) {
+                R.id.menu_group_on_line -> menuItem.isVisible = onLine
+                R.id.menu_group_local -> menuItem.isVisible = !onLine
+                R.id.menu_group_text -> menuItem.isVisible = book.isLocalTxt
                 R.id.menu_group_epub -> {
-                    item.isVisible = book.isEpub
-                    when (item.itemId) {
-                        R.id.menu_del_ruby_tag -> item.isChecked = book.getDelTag(Book.rubyTag)
-                        R.id.menu_del_h_tag -> item.isChecked = book.getDelTag(Book.hTag)
+                    menuItem.isVisible = book.isEpub
+                    when (menuItem.itemId) {
                         R.id.menu_epub_schedule_mode -> {
-                            item.isVisible = isEpubCoreMode()
-                            item.title =
+                            menuItem.isVisible = isEpubCoreMode()
+                            menuItem.title =
                                 "${getString(R.string.epub_core_schedule_mode)} (${getString(currentEpubCoreSchedule().titleRes)})"
                         }
                     }
                 }
-                else -> when (item.itemId) {
-                    R.id.menu_enable_replace -> item.isChecked = book.getUseReplaceRule()
-                    R.id.menu_re_segment -> item.isChecked = book.getReSegment()
-//                    R.id.menu_enable_review -> {
-//                        item.isVisible = BuildConfig.BUILD_DEBUG
-//                        item.isChecked = AppConfig.enableReview
-//                    }
+                else -> when (menuItem.itemId) {
+                    R.id.menu_enable_replace -> menuItem.isChecked = book.getUseReplaceRule()
+                    R.id.menu_same_title_removed ->
+                        menuItem.isChecked = ReadBook.curTextChapter?.sameTitleRemoved == true
+                    R.id.menu_re_segment -> menuItem.isChecked = book.getReSegment()
+                    // 原 menu_group_epub 组内两项已移入「正文处理」子菜单（组 ID 不再生效，按 itemId 判定）
+                    R.id.menu_del_ruby_tag -> {
+                        menuItem.isVisible = book.isEpub
+                        menuItem.isChecked = book.getDelTag(Book.rubyTag)
+                    }
+                    R.id.menu_del_h_tag -> {
+                        menuItem.isVisible = book.isEpub
+                        menuItem.isChecked = book.getDelTag(Book.hTag)
+                    }
+                    // R-01：段落模式（EPUB 走独立阅读面，不提供该开关）
+                    R.id.menu_paragraph_mode -> {
+                        menuItem.isVisible = !book.isEpub
+                        menuItem.isChecked = paragraphActive
+                    }
+                    // T1-35：段评开关改为正式偏好（原被 BUILD_DEBUG 锁死 ⇒ 正式包永远看不到）
+                    R.id.menu_enable_review -> {
+                        menuItem.isVisible = true
+                        menuItem.isChecked = AppConfig.enableReview
+                    }
 
-                    R.id.menu_reverse_content -> item.isVisible = onLine
-                    R.id.menu_paragraph_rule_manage -> item.isVisible = !book.isEpub
+                    // CT-11：段评入口只在「开关开 + 书源有段评规则」时出现
+                    R.id.menu_chapter_review -> {
+                        menuItem.isVisible = AppConfig.enableReview &&
+                            ChapterReviewService.hasReviewRule(ReadBook.bookSource)
+                    }
+
+                    R.id.menu_reverse_content -> menuItem.isVisible = onLine
+                    R.id.menu_paragraph_rule_manage -> menuItem.isVisible = !book.isEpub
                 }
             }
         }
+        fun walk(menu: Menu) {
+            for (i in 0 until menu.size()) {
+                val item = menu.getItem(i) ?: continue
+                applyItemState(item)
+                item.subMenu?.let { walk(it) }
+            }
+        }
+        walk(menu)
         lifecycleScope.launch {
             val show = ReadBook.inBookshelf && withContext(IO) {
                 AppWebDav.isOk
@@ -963,6 +1022,16 @@ class ReadBookActivity : BaseReadBookActivity(),
                 showDialogFragment(
                     ChangeChapterSourceDialog(book.name, book.author, chapter.index, chapter.title)
                 )
+            }
+
+            // S-16：以当前书的 origin 重导入该书源。
+            // 复用既有导入弹框（comparisonSource 对同 origin 已存在源走"更新态"，
+            // SourceHelp.insertBookSource 为 REPLACE ⇒ 不会产生重复源）。
+            R.id.menu_reimport_source -> {
+                binding.readMenu.runMenuOut()
+                ReadBook.book?.origin?.takeIf { it.isNotBlank() }?.let { origin ->
+                    showDialogFragment(ImportBookSourceDialog(origin))
+                }
             }
 
             R.id.menu_refresh,
@@ -1013,6 +1082,9 @@ class ReadBookActivity : BaseReadBookActivity(),
                 if (it.isEpub) {
                     BookHelp.clearCache(it)
                     EpubFile.clear()
+                    // 同名替换/重导入后核心引擎的内存 holder + 磁盘布局缓存必须一起失效，
+                    // 否则目录已刷新但分页仍取旧章节（索引错位/越界）
+                    EpubCoreProvider.clearBookCache(it)
                 }
                 if (it.isMobi) {
                     MobiFile.clear()
@@ -1028,11 +1100,22 @@ class ReadBookActivity : BaseReadBookActivity(),
                 ReadBook.reloadCurrentContent("re-segment")
             }
 
-//            R.id.menu_enable_review -> {
-//                AppConfig.enableReview = !AppConfig.enableReview
-//                item.isChecked = AppConfig.enableReview
-//                ReadBook.loadContent(false)
-//            }
+            // R-01：段落阅读模式开关（与分页模式互切，进度同源）
+            R.id.menu_paragraph_mode -> {
+                item.isChecked = !item.isChecked
+                switchParagraphMode(item.isChecked)
+                item.isChecked = paragraphActive
+            }
+
+            // T1-35：切换后重排当前章节（标题段评图参与标题行排版）
+            R.id.menu_enable_review -> {
+                AppConfig.enableReview = !AppConfig.enableReview
+                item.isChecked = AppConfig.enableReview
+                ReadBook.loadContent(false)
+            }
+
+            // CT-11：打开本章段评
+            R.id.menu_chapter_review -> showDialogFragment(ChapterReviewDialog())
 
             R.id.menu_del_ruby_tag -> {
                 item.isChecked = !item.isChecked
@@ -1583,6 +1666,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (nowUs == lastHighlightSubmitUs) return
         lastHighlightSubmitUs = nowUs
         val style = HighlightStyle(fill = 0x66FFEB3B.toInt())
+        // W3-4.2：同存源坐标（该章上下文缺失时保持 -1，绘制侧回退渲染坐标）
+        val sourceStart = ReadBook.toSourcePositionOrNull(pos.chapterIndex, pos.chapterPosition)
+        val sourceEnd = sourceStart?.let {
+            ReadBook.toSourcePositionOrNull(pos.chapterIndex, pos.chapterPosition + text.length)
+        }
         val highlight = BookHighlight(
             time = nowUs,
             bookName = book.name,
@@ -1592,7 +1680,11 @@ class ReadBookActivity : BaseReadBookActivity(),
             chapterPosEnd = pos.chapterPosition + text.length,
             chapterName = ReadBook.curTextChapter?.chapter?.title.orEmpty(),
             bookText = text,
-            style = GSON.toJson(style)
+            // R-04：文本锚快照（不随 bookText 后续编辑变化），供换源/重排后章内重定位
+            anchorText = text,
+            style = GSON.toJson(style),
+            sourcePos = sourceStart ?: -1,
+            sourcePosEnd = sourceEnd ?: -1
         )
         ReadBook.addHighlight(highlight)
         editingHighlight = highlight
@@ -2271,6 +2363,11 @@ class ReadBookActivity : BaseReadBookActivity(),
             // ⇒ 若只挂 `upContent`/`contentLoadFinish`，该切章路径的加载期覆盖层不会出现（实测缺口）。
             // 而 `upData` 必经 `callBack.upMenuView()` ⇒ 在此补一个同步点即闭合（无需改模型层、无重复加载风险）。
             syncTextLoadingOverlay()
+            // R-01：按偏好恢复段落模式（EPUB 走独立阅读面，不启用；内容由 upContent 触发刷新）
+            if (AppConfig.paragraphMode && ReadBook.book?.isEpub != true) {
+                paragraphActive = true
+                updateRenderSurface()
+            }
             upMenu()
             binding.readMenu.upBookView()
             binding.readAloudPlayerPanel.onChapterContentChanged()
@@ -2293,6 +2390,10 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 内容加载完成
      */
     override fun contentLoadFinish() {
+        // T0-15：记录「本页会话所属书」，供 onDestroy 判断是否还能清理临时书记录
+        if (sessionBookUrl == null) {
+            sessionBookUrl = ReadBook.book?.bookUrl
+        }
         // 3.13：加载收尾必同步 —— 内容就绪时 `curTextChapter != null` ⇒ 首屏模板层必隐藏（保证"加载完成即隐藏"）
         syncTextLoadingOverlay()
         if (intent.getBooleanExtra("readAloud", false)) {
@@ -2400,6 +2501,8 @@ class ReadBookActivity : BaseReadBookActivity(),
                 if (textRichActive) switchTextRich(false)
                 switchEpubCore(false)
                 binding.readView.upContent(relativePosition, resetPageOffset)
+                // R-01：段落面与 canvas 同步刷新（进度同源 durChapterPos）
+                if (paragraphActive) showParagraphChapter()
             }
             if (relativePosition == 0) {
                 upSeekBarProgress()
@@ -2451,6 +2554,8 @@ class ReadBookActivity : BaseReadBookActivity(),
             if (textRichActive) switchTextRich(false)
             switchEpubCore(false)
             binding.readView.upContent(relativePosition, resetPageOffset)
+            // R-01：段落面与 canvas 同步刷新
+            if (paragraphActive) showParagraphChapter()
         }
         if (relativePosition == 0) {
             upSeekBarProgress()
@@ -2472,6 +2577,8 @@ class ReadBookActivity : BaseReadBookActivity(),
         lifecycleScope.launch {
             binding.readView.upPageAnim(upRecorder)
         }
+        // R-01：样式/主题变更同步刷新段落面（字号/字色/行距/背景均在绑定期读取）
+        if (paragraphActive) showParagraphChapter()
     }
 
     private fun isEpubCoreMode(): Boolean {
@@ -2621,11 +2728,89 @@ class ReadBookActivity : BaseReadBookActivity(),
     /** 非 `<usehtml>` 的文本类内容是否允许归一化后进富渲染/模板面（md 自带 `<usehtml>`，无需放开）。 */
     private fun richTextAllowsPlainText(): Boolean = ReadBook.book?.isMarkdown == false
 
-    /** 三个渲染面（canvas / EPUB WebView / 文本富渲染 WebView）互斥可见。 */
+    /** 四个渲染面（canvas / EPUB WebView / 文本富渲染 WebView / 段落流）互斥可见。 */
     private fun updateRenderSurface() = binding.run {
         epubReadView.isVisible = epubCoreActive
         textRichReadView.isVisible = textRichActive || templateActive
-        readView.isVisible = !epubCoreActive && !textRichActive && !templateActive
+        paragraphReadView.isVisible = paragraphActive
+        readView.isVisible =
+            !epubCoreActive && !textRichActive && !templateActive && !paragraphActive
+    }
+
+    /**
+     * R-01：切换段落阅读模式。
+     *
+     * 打开：构建段落块并定位到当前字符偏移（`ReadBook.durChapterPos`）；
+     * 关闭：回到分页面，`ReadBook.upContent` 会按同一偏移重新定位。
+     */
+    internal fun switchParagraphMode(active: Boolean) {
+        if (paragraphActive == active) return
+        paragraphActive = active
+        AppConfig.paragraphMode = active
+        if (active) {
+            // 段落面与其它渲染面互斥：先退役 WebView / EPUB 面
+            if (templateActive) switchTemplate(false)
+            if (textRichActive) switchTextRich(false)
+            switchEpubCore(false)
+            showParagraphChapter()
+        } else {
+            // 回到分页面：按当前字符偏移重新定位（durChapterPos 未变，二者同语义）
+            binding.readView.upContent(0, false)
+        }
+        updateRenderSurface()
+    }
+
+    /** AD-26：阅读菜单「正文处理 · 段落阅读模式」切换入口（供 Compose / XML 两条入口共用） */
+    internal fun toggleParagraphMode() {
+        switchParagraphMode(!paragraphActive)
+    }
+
+    /** 构建并展示当前章的段落流（进度取 `ReadBook.durChapterPos`）。 */
+    private fun showParagraphChapter() {
+        val chapter = ReadBook.curTextChapter ?: return
+        val blocks = ParagraphDocument.split(paragraphPlainText(chapter))
+        if (blocks.isEmpty()) return
+        val width = binding.paragraphReadView.width.takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels
+        val height = binding.paragraphReadView.height.takeIf { it > 0 }
+            ?: resources.displayMetrics.heightPixels
+        binding.paragraphReadView.applyTheme(
+            ReadBookConfig.durConfig.curBgDrawable(width, height),
+            ReadBookConfig.paddingLeft.dpToPx(),
+            ReadBookConfig.paddingTop.dpToPx()
+        )
+        binding.paragraphReadView.show(blocks, ReadBook.durChapterPos)
+    }
+
+    /**
+     * 把已排版的章节按行拼回纯文本。
+     *
+     * 为什么不用原始 `content`：分页模式的字符偏移（`durChapterPos` / `getReadLength`）建立在
+     * **排版后的列文本**上（已应用替换规则、净化、图片列剔除）⇒ 段落面必须用同一文本源，
+     * 否则两种模式互切时进度会漂移。
+     */
+    private fun paragraphPlainText(chapter: TextChapter): String {
+        val sb = StringBuilder(chapter.lastReadLength.coerceAtLeast(0))
+        for (page in chapter.pages) {
+            for (line in page.lines) {
+                for (col in line.columns) {
+                    if (col is TextColumn) sb.append(col.charData)
+                }
+                if (line.isParagraphEnd) sb.append('\n')
+            }
+        }
+        return sb.toString()
+    }
+
+    /** 段落面点击分区：左 1/3 上一屏、右 1/3 下一屏、中间切换菜单（与 canvas 九宫格同构）。 */
+    private fun onParagraphTap(x: Float, y: Float, width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        when {
+            x < width * 0.33f -> binding.paragraphReadView.scrollByScreen(false)
+            x > width * 0.66f -> binding.paragraphReadView.scrollByScreen(true)
+            binding.readMenu.isVisible -> binding.readMenu.runMenuOut()
+            else -> showActionMenu()
+        }
     }
 
     /**
@@ -3249,14 +3434,14 @@ class ReadBookActivity : BaseReadBookActivity(),
                             // 阅读器三态（日/夜/水墨屏）与整章匹配预算均与 canvas 路径同源
                             tone = HighlightPalette.currentTone(),
                             budgetMs = AppConfig.highlightMatchBudgetMs.toLong(),
-                            manual = ReadBook.highlightsOfChapter(index)
-                                .filter { it.bookText.isNotBlank() }
-                                .map { h ->
+                            manual = ReadBook.renderedHighlightRanges(index)
+                                .filter { it.highlight.bookText.isNotBlank() }
+                                .map { range ->
                                     HighlightHtmlDecorator.ManualHighlight(
-                                        text = h.bookText,
-                                        start = h.chapterPos,
-                                        end = h.chapterPosEnd,
-                                        style = h.styleObj()
+                                        text = range.highlight.bookText,
+                                        start = range.start,
+                                        end = range.end,
+                                        style = range.highlight.styleObj()
                                     )
                                 }
                         )
@@ -5057,7 +5242,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             ReadBook.upMsg("读取云端章节")
             val result = withContext(IO) {
                 runCatching {
-                    val content = session.downloadChapter(item)
+                    val content = session.downloadChapter(item, localChapter)
                         ?: throw NoStackTraceException("云端章节内容不存在")
                     BookHelp.saveText(book, localChapter, content)
                     localChapter
@@ -5448,7 +5633,9 @@ class ReadBookActivity : BaseReadBookActivity(),
                             onDismiss = {
                                 commentBrowserShowing = false
                                 commentBrowserOpening = false
-                            }
+                            },
+                            // W4-5.14（R-MD3-04）：段评气泡只保留文本与站内锚点
+                            sanitizeBubbleHtml = true
                         )
                     )
                 }
@@ -5719,7 +5906,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         val chapter = ReadBook.curTextChapter?.chapter ?: return false
         val rawContent = BookHelp.getContent(book, chapter).orEmpty()
         if (rawContent.isBlank()) return false
-        val contentProcessor = ContentProcessor.get(book.name, book.origin)
+        val contentProcessor = ContentProcessor.get(book)
         val lines = contentProcessor.getContent(book, chapter, rawContent, includeTitle = false)
             .textList
             .toMutableList()
@@ -5984,9 +6171,16 @@ class ReadBookActivity : BaseReadBookActivity(),
             val bookmark = book.createBookMark().apply {
                 chapterIndex = ReadBook.durChapterIndex
                 chapterPos = ReadBook.durChapterPos
+                // W3-4.2：同时记录源坐标；排版上下文缺失时保持 -1（消费侧回退 chapterPos）
+                sourcePos = ReadBook.toSourcePositionOrNull(ReadBook.durChapterIndex, ReadBook.durChapterPos)
+                    ?: -1
                 chapterName = page.title
                 bookText = page.text.trim()
             }
+            AppLog.putDebug(
+                "bookmark-save: chapterIndex=${bookmark.chapterIndex} " +
+                    "rendered=${bookmark.chapterPos} source=${bookmark.sourcePos}"
+            )
             showDialogFragment(BookmarkDialog(bookmark))
         }
     }
@@ -6116,6 +6310,8 @@ class ReadBookActivity : BaseReadBookActivity(),
             if (it.isEpub) {
                 BookHelp.clearCache(it)
                 EpubFile.clear()
+                // 与菜单入口同口径：核心引擎缓存必须一起失效，避免旧章节/旧 zip 句柄残留
+                EpubCoreProvider.clearBookCache(it)
             }
             if (it.isMobi) {
                 MobiFile.clear()
@@ -6343,8 +6539,17 @@ class ReadBookActivity : BaseReadBookActivity(),
         commentBrowserOpening = false
         commentBrowserShowing = false
         handler.removeCallbacksAndMessages(null) // 清理Handler消息
-        if (!ReadBook.inBookshelf && !isChangingConfigurations) {
-            viewModel.removeFromBookshelf(null)
+        // T0-15：只有「本次会话属于自己 + 非配置变更 + 未入架 + 全局书仍是本页书」才清理，
+        // 避免快速切书时旧页销毁按新书删临时记录（双保险：布尔 + bookUrl 相等）
+        if (TempBookCleanupPolicy.shouldRemove(
+                releasedReadSession = releasedReadSession,
+                isChangingConfigurations = isChangingConfigurations,
+                inBookshelf = ReadBook.inBookshelf,
+                sessionBookUrl = sessionBookUrl,
+                currentBookUrl = ReadBook.book?.bookUrl
+            )
+        ) {
+            viewModel.removeFromBookshelfByUrl(sessionBookUrl, null)
         }
     }
 

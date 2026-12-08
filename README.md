@@ -1,122 +1,98 @@
-# Legado（阅读M）
-
-[English](English.md) | 中文
-
 <div align="center">
 
-<img width="100" height="100" src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="legado"/>
+<img width="120" height="120" src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Legado"/>
 
-**Android 开源电子书阅读器**
+# Legado / 阅读M
 
-自定义书源规则引擎 | CSS / JSONPath / XPath / 正则 / JS 五种解析
+一个免费开源的 Android 阅读软件，支持自定义书源、订阅源与本地书籍。
 
-**全内容阅读器**：文字、漫画、图片订阅与视频在一个应用里读完 —— 零账号、无广告，数据只存在你的设备上。
+[English](English.md) | 简体中文
+
+[![Android](https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white)](https://github.com/syq17496152/legado/releases)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
 </div>
 
 ---
 
-## 主要功能
+> **新用户？** 软件不提供内容，需要自行导入书源、订阅源或本地文件。可以先看看 [帮助文档](app/src/main/assets/web/help/md/appHelp.md)。
 
-- **自定义书源** — 自己设置规则抓取网页数据，规则简单易懂，软件内置规则说明
-- **书架管理** — 列表书架、网格书架自由切换
-- **搜索与发现** — 书源规则支持搜索及发现，找书看书功能全部自定义
-- **订阅源** — 订阅想看的任何内容，RSS/网页均可，支持内置视频播放器
-- **替换净化** — 去除广告、替换内容，一键净化
-- **高亮规则** — 正则/字面量匹配自动高亮，9种样式，支持手动划线标注
-- **本地阅读** — 支持 TXT、EPUB，手动浏览 + 智能扫描
-- **深度自定义** — 字体、颜色、背景、行距、段距、加粗、简繁转换等
-- **多种翻页** — 覆盖、仿真、滑动、滚动等翻页模式
-- **在线朗读** — TTS 语音朗读，支持自定义朗读引擎
-- **Web 管理** — 内置 Web 服务，浏览器管理书架和书源
-- **自动任务** — cron 定时执行 JS 脚本，自动刷新目录、通知更新
-- **多主题** — 内置 13+ 主题（含护眼/暗夜系列），支持自定义
-- **开源无广告** — 持续优化，完全无广告
+## 功能
 
----
+1. 自定义书源，用 CSS、JSONPath、XPath、正则或 JavaScript 描述网页，抓取书名、目录和正文，规则在软件内有说明。
+2. 书源规则同时支持搜索和发现，找书方式全部自定义。
+3. 订阅源支持 RSS 和普通网页，列表并行解析，规则、图片和 HTTP 响应都有缓存。
+4. 本地阅读支持 TXT、EPUB、MOBI、PDF、UMD、Markdown。
+5. 书架有列表、网格和文件夹三种形态，支持标签与分组。
+6. 阅读界面可调字体、字号、颜色、背景、行距、段距，支持简繁转换，内置多套主题。
+7. 翻页支持覆盖、仿真、滑动、滚动等模式。
+8. 替换净化可以去掉广告和无关内容；高亮规则按正则或字面量自动高亮，也能手动划线。
+9. 支持系统 TTS 和自定义朗读引擎。
+10. 内置竖屏视频播放器，支持多线路、多集和 WebView 降级播放，也支持漫画和图片阅读。
+11. 自动任务用 cron 定时执行 JS 脚本，刷新目录、检查更新。
+12. 开启 Web 服务后可以在浏览器里管理书架和书源，另外提供 MCP 工具接口。
 
-## 版本亮点
-
-扩展了以下核心功能：
-
-- **内置视频播放器** — 沉浸式竖屏布局，上下滑动切换文章，多线路多集选择，WebView降级播放，自动抓取视频链接
-- **高亮规则系统** — 正则/字面量匹配自动高亮，9种样式（背景色/文字色/加粗/斜体/下划线等），支持手动划线标注，内置12条预设规则
-- **自动任务系统** — cron定时执行JS脚本，自动刷新书籍目录、通知新书更新
-- **订阅源性能优化** — 列表并行解析+全局规则缓存+图片解密缓存+HTTP响应缓存+DNS容错
-- **书源/订阅源管理** — 标签/分组双展示模式，按类型/分组筛选，排序功能，紧凑列表/网格布局
-
-> 完整更新记录见 [更新日志](app/src/main/assets/updateLog.md)
-
----
-
-## 与上游参考版本的功能对比
-
-> 下表中行为本项目在发展过程中**额外实现或增强**的功能项；项目血缘与参考项目见文末「致谢」。
-
-
----
+软件开源、无广告，所有数据保存在本机。
 
 ## 下载
 
-| 版本 | 说明 |
-|------|------|
-| **测试包** | 开发调试，更新频繁，可覆盖安装 |
-| **正式包** | 稳定发布，代码混淆压缩 |
+- [GitHub Releases](https://github.com/syq17496152/legado/releases)
+- 测试包 `io.legado.miss.app.debug`：更新频繁，可与正式包共存
+- 正式包 `io.legado.miss.app.release`：代码混淆压缩，同时提供 arm64-v8a 和 armeabi-v7a
 
-> 详见 [更新日志](app/src/main/assets/updateLog.md)
+需要 Android 6.0（API 23）及以上。
 
----
+也可以从链接一键导入：
+
+```
+legado://import/{path}?src={url}
+```
+
+`path` 支持 `bookSource`、`rssSource`、`replaceRule`、`httpTTS`、`theme`、`readConfig`、`dictRule`、`addToBookshelf`。
 
 ## 构建
 
-### 环境要求
-
-- JDK 17
-- Android SDK（compileSdk 36）
-- Gradle 8.12（项目自带 Wrapper）
-
-### 构建命令
+需要 JDK 17 和 Android SDK 36，Gradle 用项目自带的 Wrapper。
 
 ```bash
-# 测试包（默认）
-build-legado.bat
-
-# 正式包
-build-legado.bat release
+git clone https://github.com/syq17496152/legado.git
+cd legado
+build-legado.bat          # 测试包
+build-legado.bat release  # 正式包
 ```
 
----
+也可以直接用 Android Studio 打开运行。脚本里写死了本机的 JDK、SDK 和 Gradle 缓存路径，换机器时先改脚本头部。
+
+单元测试：
+
+```bash
+ai_tests\venv\Scripts\python.exe ai_tests/scripts/run_unit_tests.py
+```
+
+`modules/web` 是 Web 管理前端，独立的 Vue 3 工程，用 `pnpm dev` 开发、`pnpm build` 构建。
 
 ## API
 
-- 提供 **Web 方式** 和 **Content Provider 方式** 两种 API，详见 [api.md](api.md)
-- URL 唤起一键导入：`legado://import/{path}?src={url}`
-  - path 类型：`bookSource` / `rssSource` / `replaceRule` / `httpTTS` / `theme` / `readConfig` / `dictRule` / `addToBookshelf`
+提供 Web 和 Content Provider 两种方式，常用接口见 [api.md](api.md)。完整路由在 `app/src/main/java/io/legado/app/web/api/routes/`。
 
----
+## 文档
 
-## 相关资源
-
-- [书源规则教程](https://mgz0227.github.io/The-tutorial-of-Legado/)
 - [更新日志](app/src/main/assets/updateLog.md)
 - [帮助文档](app/src/main/assets/web/help/md/appHelp.md)
-- [免责声明](https://gedoor.github.io/Disclaimer)
+- [书源规则教程](https://mgz0227.github.io/The-tutorial-of-Legado/)
+- 开发规范与设计文档见 [docs/00-START.md](docs/00-START.md)
 
----
+## 感谢
 
-## 致谢
+- [gedoor/legado](https://github.com/gedoor/legado)：本项目的源头。
+- [Luoyacheng/legado-E](https://github.com/Luoyacheng/legado-E)：当前 fork 基线。
+- [Rimchars/legado](https://github.com/Rimchars/legado)：Compose 化和 WebView 修复的参考。
+- 以及 jsoup、Rhino、OkHttp、Room、Glide、Cronet 等开源项目。
 
-特别感谢以下两个参考项目（本项目的功能基座与 UI 参照）：
+## 免责声明
 
-- **lyc（阅读Sigma）** — [Luoyacheng/legado-E](https://github.com/Luoyacheng/legado-E)：本项目的 fork 源与功能基座。
-- **Archive（阅读Archive）** — [Rimchars/legado](https://github.com/Rimchars/legado)：UI Compose 化与 WebView 修复范式的深度参照。
-
-同时感谢 [gedoor](https://github.com/gedoor) 及所有开源贡献者。
-
-本项目基于 [Legado（阅读）](https://github.com/gedoor/legado) 开源项目，遵循原项目开源协议。
-
----
+本项目只是一个阅读工具，不提供、不存储、不分发任何内容。内容均来自用户自行配置的来源，请自行判断合法性并遵守当地法律法规。
 
 ## License
 
-本项目遵循原 [Legado](https://github.com/gedoor/legado) 项目的开源协议。详见 [LICENSE](LICENSE)。
+GNU General Public License v3.0，详见 [LICENSE](LICENSE)。

@@ -22,7 +22,9 @@ import androidx.compose.ui.unit.dp
 data class MetricItem(
     val label: String,
     val value: String,
-    val icon: ImageVector
+    val icon: ImageVector,
+    /** 点击跳转（默认 null ⇒ 指标卡不可点，阅读记录/存储管理等既有调用方行为不变） */
+    val onClick: (() -> Unit)? = null
 )
 
 /**

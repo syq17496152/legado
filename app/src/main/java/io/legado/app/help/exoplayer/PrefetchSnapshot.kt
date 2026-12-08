@@ -41,3 +41,55 @@ internal data class PrefetchSnapshot(
     /** 是否允许整集全量（低电/过热/近 30s 卡顿时为 false） */
     val allowFullEpisode: Boolean = true,
 )
+
+/**
+ * 临时诊断（缓冲卡顿取证用）：一行汇总预取侧关键状态。
+ *
+ * 重点判定 R4：`budget`（预取可用带宽）是否低于 `required`（码率 × 倍速）。
+ * 从 [VideoSegmentPrefetcher] 下沉到此（守 G-38），验证完成后删除本函数及调用点。
+ */
+internal fun PrefetchSnapshot.diagLine(
+    tier: SegmentPrefetchPolicy.NetworkTier?,
+    written: Long,
+): String {
+    val input = SegmentPrefetchPolicy.Input(
+        segments = emptyList(),
+        currentPositionMs = positionMs,
+        bufferedPositionMs = bufferedPositionMs,
+        durationMs = durationMs,
+        speed = speed,
+        isLive = isLive,
+        hasEndList = true,
+        hasByteRange = false,
+        hasDrm = hasDrm,
+        isMetered = isMetered,
+        videoCacheEnabled = videoCacheEnabled,
+        prefetchEnabled = prefetchEnabled,
+        buffering = buffering,
+        paused = paused,
+        foreground = foreground,
+        cacheSizeBytes = cacheSizeBytes,
+        bitrateBps = bitrateBps,
+        bandwidthEstimateBps = bandwidthEstimateBps,
+        bucketDepthMs = bucketDepthMs,
+        episodeWrittenBytes = written,
+        hasMeasuredSample = hasMeasuredSample,
+        previousTier = previousTier,
+        msSinceTierSwitch = msSinceTierSwitch,
+        allowFullEpisode = allowFullEpisode,
+    )
+    val effectiveTier = tier ?: SegmentPrefetchPolicy.tierOf(bandwidthEstimateBps)
+    val budget = SegmentPrefetchPolicy.budget(input, effectiveTier)
+    val bufferMs = (bufferedPositionMs - positionMs).coerceAtLeast(0L)
+    val effSpeed = if (speed > 0f) speed else 1f
+    val requiredBps = (bitrateBps * effSpeed).toLong()
+    // 注意：沿用既有口径——budget() 以 bps 带宽 × 比例得出（字段名为 bytesPerSec，但数值即 bps），
+    // 因此这里与 requiredBps（bps）直接比较，不能再 ×8，否则会把 R4 误判为“预算充足”。
+    val budgetBps = budget.bytesPerSec
+    // 1.2 倍余量：预算低于「码率×倍速×1.2」即认为预取追不上播放
+    val r4Violation = requiredBps > 0L && budgetBps < requiredBps * 6 / 5
+    return "ptier=${effectiveTier.name} conc=${effectiveTier.concurrency} " +
+        "budget=${budget.state}:${budgetBps}bps bitrate=$bitrateBps speed=$effSpeed " +
+        "required=${requiredBps}bps bufferMs=$bufferMs buffering=$buffering " +
+        "written=$written r4Violation=$r4Violation"
+}

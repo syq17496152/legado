@@ -1,6 +1,8 @@
 package io.legado.app.help.dlna
 
 import io.legado.app.constant.AppLog
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -122,7 +124,12 @@ object AvTransportClient {
      * 调用方（降级链）只按 `success` / `fault.code` 分支，不必写 try/catch。
      */
     private fun call(device: DlnaDevice, action: String, body: String): SoapResult {
-        val url = device.controlUrlAvTransport
+        // 设备描述来自局域网设备（不可信）：controlURL 可能是非 http(s) 协议或畸形地址。
+        // `Request.Builder().url(String)` 在**构造阶段**就会抛 IllegalArgumentException，
+        // 而 DlnaSoapExecutor 的 runCatching 只包住 execute ⇒ 异常会冒泡到投屏 UI 崩溃。
+        // 这里先做协议/格式解析，失败时按「SOAP 调用失败」归一返回（与本类不抛异常的契约一致）。
+        val url = parseControlUrl(device.controlUrlAvTransport)
+            ?: return SoapResult(success = false, httpCode = -1)
         val envelope = SoapEnvelope.build(DlnaConstants.SERVICE_AV_TRANSPORT, action, body)
         val request = Request.Builder()
             .url(url)
@@ -167,6 +174,14 @@ data class TransportSnapshot(
  *
  * 抽出来是为了让两个客户端对"什么叫失败"的判定完全一致。
  */
+/**
+ * 解析设备控制地址；非 http(s)/相对/畸形地址返回 null（纯函数，供 JVM 单测覆盖）。
+ *
+ * 用 OkHttp 自己的解析器而不是 `startsWith("http")`：只有 OkHttp 认可、能用于
+ * `Request.Builder().url(...)` 的地址才不会在构造阶段抛异常。
+ */
+internal fun parseControlUrl(raw: String?): HttpUrl? = raw?.toHttpUrlOrNull()
+
 object DlnaSoapExecutor {
 
     fun execute(request: Request, deviceName: String, action: String): SoapResult {

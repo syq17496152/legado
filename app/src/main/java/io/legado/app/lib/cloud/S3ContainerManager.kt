@@ -86,9 +86,28 @@ object S3ContainerManager {
     }
 
     fun updateUsage(id: String, usedBytes: Long, isFull: Boolean? = null): S3Container? = synchronized(lock) {
+        updateUsageLocked(id, usedBytes, isFull)
+    }
+
+    /**
+     * 占用账本的「读-改-写」必须整体在同一把锁内完成。
+     *
+     * 缺陷（2026-12-04 实测：8 线程 × 200 次 +1KB 累加，最终只记到 60%）：原实现
+     * 「`get()` 读 → 加法 → `updateUsage()` 写」跨越两个独立同步块，并发上传/删除/刷新会互相
+     * 覆盖 ⇒ `usedBytes` 少记，容量门禁放行已超配额的写入（服务端拒绝甚至计费）。
+     * 多 scope（备份/主题/书库）各自持有 backend，且删除与 `refreshUsage` 不走上传互斥锁，
+     * 因此不能依赖调用方串行化。
+     */
+    fun adjustContainerUsage(containerId: String, deltaBytes: Long) = synchronized(lock) {
+        val current = containers().firstOrNull { it.id == containerId } ?: return@synchronized
+        val usedBytes = (current.usedBytes + deltaBytes).coerceAtLeast(0L)
+        updateUsageLocked(containerId, usedBytes, null)
+    }
+
+    private fun updateUsageLocked(id: String, usedBytes: Long, isFull: Boolean?): S3Container? {
         val items = containers().toMutableList()
         val index = items.indexOfFirst { it.id == id }
-        if (index < 0) return@synchronized null
+        if (index < 0) return null
         val current = items[index]
         val full = isFull ?: current.capacityBytes()?.let { usedBytes >= it } ?: false
         val updated = current.copy(
@@ -98,7 +117,7 @@ object S3ContainerManager {
         )
         items[index] = updated
         saveContainersLocked(items)
-        updated
+        return updated
     }
 
     fun markFull(id: String): S3Container? = synchronized(lock) {
@@ -148,17 +167,24 @@ object S3ContainerManager {
         updateUsage(containerId, usedBytes)
     }
 
-    fun adjustContainerUsage(containerId: String, deltaBytes: Long) {
-        val current = get(containerId) ?: return
-        updateUsage(containerId, (current.usedBytes + deltaBytes).coerceAtLeast(0L))
-    }
-
-    fun markFull(containerId: String, full: Boolean = true) {
-        val current = get(containerId) ?: return
-        updateUsage(containerId, current.usedBytes, full)
+    fun markFull(containerId: String, full: Boolean = true) = synchronized(lock) {
+        val current = containers().firstOrNull { it.id == containerId } ?: return@synchronized
+        updateUsageLocked(containerId, current.usedBytes, full)
     }
 
     fun displayLabel(container: S3Container?): String = label(container)
+
+    /**
+     * 备份包脱敏：多容器 JSON 内的 `secretKey` / `sessionToken` **不得明文进入备份**（AD-16 凭据口径）。
+     *
+     * 为什么不能整键排除（如 [CREDENTIAL_IGNORE_PREF_KEYS] 的旧单容器键）：`s3Containers` 同时承载
+     * 名称/端点/桶/前缀/容量等非机密配置，整键丢弃会让恢复后要全量重填。这里只清空密钥，
+     * 保留容器壳（恢复后仅需补填 secret）。解析失败（偏好损坏）按空列表处理，**绝不回退明文**。
+     */
+    fun sanitizeForBackup(raw: String): String {
+        val items = GSON.fromJsonObject<List<S3Container>>(raw).getOrNull() ?: return "[]"
+        return GSON.toJson(items.map { it.copy(secretKey = "", sessionToken = null) })
+    }
 
     fun toEncryptedBackupJson(aes: AES): String? {
         val items = containers()

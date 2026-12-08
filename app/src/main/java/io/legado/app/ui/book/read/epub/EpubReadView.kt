@@ -26,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import io.legado.app.constant.PageAnim
 import io.legado.app.constant.AppLog
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.eink.EinkRefreshController
 import io.legado.app.help.config.EpubLoadingTemplate
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.epubcore.layout.EpubCoreLayoutConfig
@@ -1407,6 +1408,8 @@ class EpubReadView @JvmOverloads constructor(
         clearSelection()
         bindIdleSlots()
         notifyPageChanged()
+        // AD-24 / 9.2：墨水屏模式下翻页后触发一次全刷（EPUB 所有翻页统一入口；控制器自身不判模式）
+        if (AppConfig.isEInkMode) EinkRefreshController.requestFullRefresh(this)
     }
 
     private fun bindIdleSlots() {

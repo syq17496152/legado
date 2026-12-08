@@ -68,6 +68,7 @@ fun DictRuleScreen(
     onToggleEnable: (Int, Boolean) -> Unit,
     onEdit: (Int) -> Unit,
     onDelete: (Int) -> Unit,
+    onMoveToRecycleBin: (Int) -> Unit,
     onMove: (from: Int, to: Int) -> Unit,
     onOrderCommitted: (List<String>) -> Unit,
     modifier: Modifier = Modifier
@@ -203,6 +204,11 @@ fun DictRuleScreen(
                                 // 长按排序起始极易误触（docs/UI/book/dict-rule/interaction.md 评估 5 /
                                 // OPTIMIZATION.md「行尾控件分层」P1）；经 MenuAction.danger 透传警示色。
                                 moreActions = listOf(
+                                    MenuAction(
+                                        icon = Icons.Default.Delete,
+                                        title = stringResource(R.string.move_to_recycle_bin),
+                                        onClick = { onMoveToRecycleBin(index) }
+                                    ),
                                     MenuAction(
                                         icon = Icons.Default.Delete,
                                         title = stringResource(R.string.delete),

@@ -77,6 +77,16 @@ import splitties.systemservices.wifiManager
 /**
  * 朗读服务
  */
+/**
+ * 朗读装配下标收敛（纯函数）：越界/负数一律夹到 `0..count-1`，空集合返回 0。
+ *
+ * 缺陷背景：恢复进度停在章末时 `getParagraphNum` 返回 -1（再 -1 成 -2），
+ * 旧实现直接拿它下标访问段落表 ⇒ IndexOutOfBounds，整次朗读静默失败；
+ * 页号来自旧锚点/章重排后也可能越界（`getPage(..)!!` NPE）。
+ */
+internal fun clampIndexOrZero(requested: Int, count: Int): Int =
+    if (count <= 0) 0 else requested.coerceIn(0, count - 1)
+
 abstract class BaseReadAloudService : BaseService(),
     AudioManager.OnAudioFocusChangeListener {
 
@@ -148,6 +158,12 @@ abstract class BaseReadAloudService : BaseService(),
     var pageChanged = false
     private var toLast = false
     var paragraphStartPos = 0
+
+    /**
+     * 朗读装配代次：快速连续触发（双击播放/连点选章/选句）时会有多个装配协程交错，
+     * 后完成者不得覆盖先完成的新位置；每次装配自增，旧代次在写状态前/起播前自行退出。
+     */
+    private val readAloudGeneration = java.util.concurrent.atomic.AtomicLong(0)
 
     /** P1/B1-③：段中触发时是否对齐到句首（装配时读取一次，全程生效） */
     @Volatile
@@ -440,7 +456,10 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun newReadAloud(play: Boolean, pageIndex: Int, startPos: Int) {
+        val generation = readAloudGeneration.incrementAndGet()
         execute(executeContext = IO) {
+            // 旧装配（更早的点击/选章）不得继续写状态，否则后完成者会把新位置回退
+            if (generation != readAloudGeneration.get()) return@execute
             this@BaseReadAloudService.pageIndex = pageIndex
             textChapter = ReadBook.curTextChapter
             val textChapter = textChapter ?: return@execute
@@ -466,7 +485,9 @@ abstract class BaseReadAloudService : BaseService(),
                 .split("\n")
                 .filter { it.isNotEmpty() }
             var pos = mStartPos
-            val page = textChapter.getPage(mPageIndex)!!
+            // 锚点/恢复页号可能越界（旧草稿、章重排后页数变少）⇒ 下标收敛，禁止 NPE 让整次起播静默失败
+            val page = textChapter.getPage(clampIndexOrZero(mPageIndex, textChapter.pageSize))
+                ?: return@execute
             if (pos > 0) {
                 for (paragraph in page.paragraphs) {
                     val tmp = pos - paragraph.length - 1
@@ -474,24 +495,33 @@ abstract class BaseReadAloudService : BaseService(),
                     pos = tmp
                 }
             }
-            nowSpeak = textChapter.getParagraphNum(readAloudNumber + 1, readAloudByPage) - 1
+            // 进度停在章末时 getParagraphNum 返回 -1 ⇒ 原实现 nowSpeak=-2，下面按下标取值直接崩；
+            // 统一收敛到合法段落下标（0..contentList.lastIndex）
+            nowSpeak = clampIndexOrZero(
+                textChapter.getParagraphNum(readAloudNumber + 1, readAloudByPage) - 1,
+                contentList.size
+            )
             if (!readAloudByPage && startPos == 0 && !toLast) {
-                pos = page.chapterPosition -
-                        textChapter.paragraphs[nowSpeak].chapterPosition
+                textChapter.paragraphs.getOrNull(nowSpeak)?.let { paragraph ->
+                    pos = page.chapterPosition - paragraph.chapterPosition
+                }
             }
             if (toLast) {
                 toLast = false
                 readAloudNumber = textChapter.getLastParagraphPosition()
-                nowSpeak = contentList.lastIndex
+                nowSpeak = contentList.lastIndex.coerceAtLeast(0)
                 if (page.paragraphs.size == 1) {
-                    pos = page.chapterPosition -
-                            textChapter.paragraphs[nowSpeak].chapterPosition
+                    textChapter.paragraphs.getOrNull(nowSpeak)?.let { paragraph ->
+                        pos = page.chapterPosition - paragraph.chapterPosition
+                    }
                 }
             }
             paragraphStartPos = pos
             // E1/P0-5：AI 分镜预生成缓存预热（fire-and-forget，不阻塞起播；AI 关闭/缓存命中时内部短路）
             preheatAiRoleCache(ReadBook.book, textChapter, contentList)
             launch(Main) {
+                // 起播前再校验一次：装配期间若已有更新的触发，本代次必须让路
+                if (generation != readAloudGeneration.get()) return@launch
                 if (play) play() else pageChanged = true
             }
         }.onError {
@@ -634,7 +664,8 @@ abstract class BaseReadAloudService : BaseService(),
                 nowSpeak--
                 readAloudNumber -= contentList[nowSpeak].length + 1 + paragraphStartPos
                 paragraphStartPos = 0
-            } while (contentList[nowSpeak].matches(AppPattern.notReadAloudRegex))
+                // 连续「无需朗读」段可能一直退到第 0 段：必须带下界，否则 nowSpeak=-1 越界崩溃
+            } while (nowSpeak > 0 && contentList[nowSpeak].matches(AppPattern.notReadAloudRegex))
             textChapter?.let {
                 if (readAloudByPage) {
                     val paragraphs = it.getParagraphs(true)

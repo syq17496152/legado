@@ -58,6 +58,7 @@ fun HighlightRuleScreen(
     onItemClick: (HighlightRule) -> Unit,
     onEnableToggle: (HighlightRule, Boolean) -> Unit,
     onDelete: (HighlightRule) -> Unit,
+    onMoveToRecycleBin: (HighlightRule) -> Unit,
     onToTop: (HighlightRule) -> Unit,
     onToBottom: (HighlightRule) -> Unit,
     modifier: Modifier = Modifier
@@ -182,6 +183,11 @@ fun HighlightRuleScreen(
                     Icons.Default.KeyboardArrowDown,
                     stringResource(R.string.to_bottom),
                     onClick = { menuRule = null; onToBottom(rule) }
+                ),
+                MenuAction(
+                    Icons.Default.Delete,
+                    stringResource(R.string.move_to_recycle_bin),
+                    onClick = { menuRule = null; onMoveToRecycleBin(rule) }
                 ),
                 MenuAction(
                     Icons.Default.Delete,

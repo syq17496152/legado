@@ -13,8 +13,13 @@ import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.lifecycleScope
+import androidx.annotation.StringRes
 import io.legado.app.R
 import io.legado.app.base.BaseFragment
 import io.legado.app.constant.AppConst
@@ -23,9 +28,14 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.FragmentMyConfigBinding
 import io.legado.app.service.WebService
+import io.legado.app.ui.about.ReadRecordActivity
+import io.legado.app.ui.book.source.manage.BookSourceActivity
+import io.legado.app.ui.main.MainActivity
 import io.legado.app.ui.main.MainFragmentInterface
+import io.legado.app.ui.rss.source.manage.RssSourceActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.data.appDb
+import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.ui.widget.MainTopBarView
 import io.legado.app.utils.applyStatusBarPadding
 import io.legado.app.ui.widget.components.MetricItem
@@ -38,7 +48,7 @@ import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.observeEventSticky
 import io.legado.app.utils.putPrefBoolean
-import io.legado.app.utils.showHelp
+import io.legado.app.utils.startActivity
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import io.legado.app.utils.LogUtils
 
@@ -55,13 +65,11 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     override val position: Int? get() = arguments?.getInt("position")
 
     private val binding by viewBinding(FragmentMyConfigBinding::bind)
-    private val themeModeState = mutableStateOf("0")
     private val webServiceState = mutableStateOf(
         MyWebServiceUiState(checked = false, summary = "")
     )
     private val metricItemsState = mutableStateOf(emptyList<MetricItem>())
     private val sections by lazy(LazyThreadSafetyMode.NONE) { buildSettingsSections(requireContext()) }
-    private val themeOptions by lazy(LazyThreadSafetyMode.NONE) { buildSettingsThemeOptions(requireContext()) }
     private val subSearchItems by lazy(LazyThreadSafetyMode.NONE) { buildSettingsSubSearchItems(requireContext()) }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
@@ -83,7 +91,8 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             SettingsSearchActivity.start(requireContext())
         }
         // topbar-icon-semantics-fix 3.4：帮助为一级问号图标（走 actionsBar 插槽统一染色与风格）
-        binding.topBar.addActionButton(R.drawable.ic_help, R.string.help) { showHelp("appHelp") }
+        // AD-15：改为打开「帮助索引」（22 篇目录），不再只开 appHelp 单篇
+        binding.topBar.addActionButton(R.drawable.ic_help, R.string.help) { HelpIndexDialog.show(this) }
         binding.topBar.moreButton.isVisible = false
     }
 
@@ -118,9 +127,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
                 updateWebServiceState()
             }
 
-            PreferKey.themeMode -> {
-                themeModeState.value = requireContext().getPrefString(PreferKey.themeMode, "0") ?: "0"
-            }
+            PreferKey.themeMode -> Unit
 
             "recordLog" -> LogUtils.upLevel()
         }
@@ -132,28 +139,19 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         binding.composeHost.setContent {
             // 宿主主题作用域前置（G-37 / 铁律 S1）：内容根必须包 `LegadoTheme`
             LegadoTheme {
+                // 回收站条目数：Room Flow 订阅（查询在 IO 线程，不在主线程查库），增删回收项自动刷新
+                val recycleBinCount by remember { SourceRecycleBinHelp.countFlow() }
+                    .collectAsState(initial = 0)
                 MySettingsScreen(
                     sections = sections,
                     subSearchItems = subSearchItems,
                     searchQuery = "",
                     metrics = metricItemsState.value,
+                    recycleBinCount = recycleBinCount,
                     // F26：身份行用真实品牌名 + 版本号（本地账户无登录态，不写「已登录设备」类不实文案）
                     profileName = getString(R.string.app_name),
                     profileSubtitle = "${getString(R.string.version)} ${AppConst.appInfo.versionName}",
-                    themeModeLabel = currentThemeModeLabel(
-                        requireContext(),
-                        themeOptions,
-                        themeModeState.value
-                    ),
                     webServiceState = webServiceState.value,
-                    onThemeModeClick = {
-                        (activity as? AppCompatActivity)?.showThemeModeActions(
-                            themeOptions,
-                            themeModeState.value
-                        ) { value ->
-                            (activity as? AppCompatActivity)?.applyThemeMode(value) { themeModeState.value = it }
-                        }
-                    },
                     onWebServiceCheckedChange = {
                         (activity as? AppCompatActivity)?.setWebServiceEnabled(it) { webServiceState.value = it }
                     },
@@ -169,7 +167,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     }
 
     private fun updateSettingsState() {
-        themeModeState.value = requireContext().getPrefString(PreferKey.themeMode, "0") ?: "0"
         updateWebServiceState()
     }
 
@@ -198,7 +195,8 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
                     AppLog.Level.ERROR
                 )
             }
-            metricItemsState.value = result.getOrDefault(emptyList())
+            // AD-02（1.6）：失败时显示 "--" 占位，不再整块静默消失（占位仍保留跳转 onClick）
+            metricItemsState.value = result.getOrNull() ?: buildPlaceholderItems(context)
         }
     }
 
@@ -218,23 +216,81 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             MetricItem(
                 label = context.getString(R.string.my_metric_shelf),
                 value = shelfCount.toString(),
-                icon = Icons.Filled.MenuBook
+                icon = Icons.Filled.MenuBook,
+                onClick = { openMetric(context, MetricNavKey.SHELF) }
             ),
             MetricItem(
                 label = context.getString(R.string.my_metric_book_source),
                 value = sourceCount.toString(),
-                icon = Icons.Filled.Collections
+                icon = Icons.Filled.Collections,
+                onClick = { openMetric(context, MetricNavKey.BOOK_SOURCE) }
             ),
             MetricItem(
                 label = context.getString(R.string.my_metric_rss_source),
                 value = rssCount.toString(),
-                icon = Icons.Filled.Subscriptions
+                icon = Icons.Filled.Subscriptions,
+                onClick = { openMetric(context, MetricNavKey.RSS_SOURCE) }
             ),
             MetricItem(
                 label = context.getString(R.string.my_metric_read_time),
                 value = "$readHours${context.getString(R.string.unit_hour)}",
-                icon = Icons.Filled.Schedule
+                icon = Icons.Filled.Schedule,
+                onClick = { openMetric(context, MetricNavKey.READ_RECORD) }
             )
         )
     }
+
+    /** 指标点击分发：与 [metricTargetClassName] 共享同一组 [MetricNavKey] 常量，防止 key 漂移。 */
+    private fun openMetric(context: Context, key: String) {
+        when (key) {
+            MetricNavKey.SHELF -> MainActivity.openBookshelf(context)
+            MetricNavKey.BOOK_SOURCE -> context.startActivity<BookSourceActivity>()
+            MetricNavKey.RSS_SOURCE -> context.startActivity<RssSourceActivity>()
+            MetricNavKey.READ_RECORD -> context.startActivity<ReadRecordActivity>()
+        }
+    }
+
+    /** 指标加载失败占位：保留四枚指标壳（"--"）与跳转，避免「资产概览」整块消失。 */
+    private fun buildPlaceholderItems(context: Context): List<MetricItem> {
+        return listOf(
+            placeholderItem(context, R.string.my_metric_shelf, Icons.Filled.MenuBook, MetricNavKey.SHELF),
+            placeholderItem(context, R.string.my_metric_book_source, Icons.Filled.Collections, MetricNavKey.BOOK_SOURCE),
+            placeholderItem(context, R.string.my_metric_rss_source, Icons.Filled.Subscriptions, MetricNavKey.RSS_SOURCE),
+            placeholderItem(context, R.string.my_metric_read_time, Icons.Filled.Schedule, MetricNavKey.READ_RECORD)
+        )
+    }
+
+    private fun placeholderItem(
+        context: Context,
+        @StringRes labelRes: Int,
+        icon: ImageVector,
+        key: String
+    ): MetricItem {
+        return MetricItem(
+            label = context.getString(labelRes),
+            value = "--",
+            icon = icon,
+            onClick = { openMetric(context, key) }
+        )
+    }
+}
+
+/** 我的页四指标 key（与 buildMetricItems 注入顺序一致）。 */
+internal object MetricNavKey {
+    const val SHELF = "shelf"
+    const val BOOK_SOURCE = "book_source"
+    const val RSS_SOURCE = "rss_source"
+    const val READ_RECORD = "read_record"
+}
+
+/**
+ * 指标 key → 跳转目标类名的纯映射（供 MetricNavigationTest 锁定四个目标；非法 key 返回 null）。
+ * 目标与 AD-02 一致：书架 / 书源管理 / 订阅源管理 / 阅读记录列表。
+ */
+internal fun metricTargetClassName(key: String): String? = when (key) {
+    MetricNavKey.SHELF -> MainActivity::class.java.name
+    MetricNavKey.BOOK_SOURCE -> BookSourceActivity::class.java.name
+    MetricNavKey.RSS_SOURCE -> RssSourceActivity::class.java.name
+    MetricNavKey.READ_RECORD -> ReadRecordActivity::class.java.name
+    else -> null
 }

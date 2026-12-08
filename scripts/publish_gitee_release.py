@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import mimetypes
 import re
@@ -125,6 +126,42 @@ def build_body(notes: str, plan: list[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _load_publish_release():
+    """加载 publish_release.py（同目录），复用其「按区间清洗 updateLog」能力。
+
+    为何复用：公仓发版已有成熟的区间截取/去日期/分节合并/去重逻辑，
+    gitee 私仓发版不再各自维护一份，避免口径漂移。
+    """
+    path = ROOT / "scripts" / "publish_release.py"
+    spec = importlib.util.spec_from_file_location("publish_release_shared", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def extract_notes_since(content: str, version: str, from_version: str) -> str:
+    """按「上次发版 → 当前版本」区间清洗 updateLog，返回无日期分节的发版正文。"""
+    pr = _load_publish_release()
+    body, _stats = pr.clean_release_notes(content, version, from_version)
+    return body
+
+
+def auto_notes_from_log(version: str, since_version: str | None) -> tuple[str, str]:
+    """自动生成发版说明。
+
+    区间起点优先用显式 --since-version；否则按本地 git tag 推断「小于当前版本的最大者」。
+    无可用 tag 时 fail-fast，提示显式传 --since-version。
+    """
+    pr = _load_publish_release()
+    prev = since_version or pr.infer_prev_version(version)
+    if not prev:
+        raise SystemExit("[FAIL] 无法推断上次发版版本（本地无可用 git tag），请传 --since-version <版本>")
+    log_path = ROOT / "app" / "src" / "main" / "assets" / "updateLog.md"
+    content = log_path.read_text(encoding="utf-8")
+    return extract_notes_since(content, version, prev), prev
+
+
 def self_test() -> None:
     """上传命名规则断言：必须与 AppReleaseInfo 的解析/变体判定一致。"""
     test_name = upload_name("test", "3.26.111121")
@@ -154,6 +191,10 @@ def main() -> int:
     ap.add_argument("--notes-file", default=str(ROOT / "output" / "release-notes"))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-upload", action="store_true")
+    ap.add_argument("--since-version", default=None,
+                    help="上次发版版本（默认按本地 git tag 推断「小于当前版本的最大者」）")
+    ap.add_argument("--force-log-notes", action="store_true",
+                    help="忽略已有 output/release-notes/<版本>.md，强制从 updateLog 生成")
     ap.add_argument("--self-test", action="store_true", help="只跑上传命名规则断言")
     args = ap.parse_args()
 
@@ -174,7 +215,14 @@ def main() -> int:
         raise SystemExit(f"[FAIL] 未找到版本 {args.version} 的 APK（先跑 build-legado.bat）")
 
     notes_path = Path(args.notes_file) / f"{args.version}.md"
-    raw_notes = notes_path.read_text(encoding="utf-8") if notes_path.exists() else f"版本 {args.version}"
+    if notes_path.exists() and not args.force_log_notes:
+        raw_notes = notes_path.read_text(encoding="utf-8")
+        print(f"[INFO] 使用已有发版说明 {notes_path.name}")
+    else:
+        raw_notes, prev = auto_notes_from_log(args.version, args.since_version)
+        notes_path.parent.mkdir(parents=True, exist_ok=True)
+        notes_path.write_text(raw_notes, encoding="utf-8")
+        print(f"[INFO] 已从 updateLog 生成发版说明（{prev} → {args.version}）-> {notes_path}")
     plan = [(pkg_type, upload_name(pkg_type, args.version)) for pkg_type, _ in apks]
     body = build_body(raw_notes, plan)
     tag = f"v{args.version}"

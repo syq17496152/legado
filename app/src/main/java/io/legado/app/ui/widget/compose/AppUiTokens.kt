@@ -27,6 +27,24 @@ object AppListSpacing {
 }
 
 /**
+ * 页面级留白（R-10 §9 预留位，CT-F-01 落地）。
+ *
+ * 与 [AppListSpacing] 的分工：列表**行间**距仍归 AppListSpacing（6/8/12）；
+ * 本对象只管**页面级**留白（页面左右边距、分区之间、表单行内上下留白），
+ * 避免再出现第三套间距常量。不设 lerp（M 侧无主题切换动画需求）。
+ */
+object AppPageSpacing {
+    /** 页面左右安全留白 */
+    val Page = 16.dp
+
+    /** 页面内分区之间 */
+    val Section = 16.dp
+
+    /** 表单/卡片内单行上下留白 */
+    val Entry = 8.dp
+}
+
+/**
  * 语义色单源（AD-14：danger 语义色单一化）。
  *
  * `Danger` 真值 = `#D44848`：123 页蓝图原型全按 `--danger: #D44848` 绘制，代码若沿用 Material

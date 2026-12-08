@@ -7,6 +7,7 @@ import com.google.gson.JsonObject
 import com.script.CompiledScript
 import com.script.ScriptBindings
 import com.script.buildScriptBindings
+import com.script.rhino.RhinoClassShutter
 import com.script.rhino.RhinoContext
 import com.script.rhino.RhinoScriptEngine
 import io.legado.app.data.entities.BaseSource
@@ -21,8 +22,8 @@ import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.text
 import io.legado.app.help.source.getShareScope
+import io.legado.app.help.source.SourceSandboxExtensions
 import io.legado.app.help.source.scriptCacheObject
-import io.legado.app.help.source.withBookSourceClassPolicy
 import io.legado.app.model.SharedJsScope
 import io.legado.app.model.JsLibraryBundle
 import io.legado.app.model.Debug
@@ -62,13 +63,37 @@ import kotlin.coroutines.EmptyCoroutineContext
  * 声明式书源继续走原有 AnalyzeRule 链，两种书源只在 WebBook 入口分流。
  */
 class JsSourceEngine(
-    private val source: BookSource,
+    private val source: BaseSource,
+    private val script: String,
     coroutineContext: CoroutineContext? = null,
 ) : JsExtensions {
+
+    /**
+     * 书源便捷构造：脚本取 [BookSource.mainJs]，既有调用点零改动。
+     * 订阅源显式传 `rssSource.mainJs.orEmpty()`（见 `RssJsSourceBook`）。
+     */
+    constructor(source: BookSource, coroutineContext: CoroutineContext? = null) : this(
+        source,
+        source.mainJs.orEmpty(),
+        coroutineContext,
+    )
 
     // Synchronous JS bridges must not dispatch back into the pool they are blocking.
     // Keep the caller's Job and source interaction policy for cancellation and isolation.
     private val coroutineContext = coroutineContext?.withoutScriptDispatcher()
+
+    /**
+     * JS 执行统一启用 Rhino 类访问策略（书源与订阅源同受保护）。
+     *
+     * 刻意不走 `BaseSource.withBookSourceClassPolicy`：该扩展以 `enabled = this is BookSource`
+     * 判定，若改判据会让存量订阅源声明式 `@js` 规则突然受策略约束（不可接受回归）。见 design AD-03。
+     */
+    private fun <T> withJsClassPolicy(block: () -> T): T =
+        RhinoClassShutter.withBookSourceClassPolicy(
+            enabled = true,
+            sourceLabel = SourceSandboxExtensions.nsShortLabel(source).takeIf { it != "-" },
+            block = block,
+        )
 
     private val quickJsSandboxBridge by lazy { QuickJsSandboxBridge(appCtx) }
     private val quickJsExecution = ThreadLocal<Lazy<QuickJsSandboxExecution>>()
@@ -165,16 +190,16 @@ class JsSourceEngine(
 
     /**
      * 仅单文件 JS 运行时可达；解开 Base64 中的 gzip/zlib 数据。未压缩输入按 UTF-8 原样返回。
+     *
+     * 压缩识别必须按**完整头校验**（见 [isGzipHeader] / [isZlibHeader]）：原实现仅看首字节
+     * `0x78` ⇒ 任意以 ASCII `x` 开头的明文都会被误判成 zlib，读取时抛 `ZipException`
+     * 而不是原样返回。
      */
     fun decompressBase64ToUtf8(value: String): String {
         val input = Base64.decode(value)
         val stream = when {
-            input.size >= 2 && input[0] == 0x1f.toByte() && input[1] == 0x8b.toByte() ->
-                GZIPInputStream(ByteArrayInputStream(input))
-
-            input.size >= 2 && input[0] == 0x78.toByte() ->
-                InflaterInputStream(ByteArrayInputStream(input))
-
+            isGzipHeader(input) -> GZIPInputStream(ByteArrayInputStream(input))
+            isZlibHeader(input) -> InflaterInputStream(ByteArrayInputStream(input))
             else -> ByteArrayInputStream(input)
         }
         return stream.use { it.readBytes().toString(Charsets.UTF_8) }
@@ -182,7 +207,7 @@ class JsSourceEngine(
 
     fun callFunction(name: String, args: List<Pair<String, Any?>>): String? {
         return withQuickJsExecution {
-            source.withBookSourceClassPolicy {
+            withJsClassPolicy {
                 try {
                     val scope = buildScope(args)
                     if (ScriptableObject.getProperty(scope, name) !is Function) {
@@ -206,11 +231,11 @@ class JsSourceEngine(
         args: List<Pair<String, Any?>>,
     ): OptionalCallResult {
         return withQuickJsExecution {
-            source.withBookSourceClassPolicy {
+            withJsClassPolicy {
                 try {
                     val scope = buildScope(args)
                     if (ScriptableObject.getProperty(scope, name) !is Function) {
-                        return@withBookSourceClassPolicy OptionalCallResult(false, null)
+                        return@withJsClassPolicy OptionalCallResult(false, null)
                     }
                     val expression = "$name(${args.joinToString(", ") { it.first }})"
                     OptionalCallResult(
@@ -234,7 +259,7 @@ class JsSourceEngine(
     private fun scriptFailure(functionName: String, error: Throwable): Throwable {
         if (error is CancellationException || error is NoStackTraceException) return error
         return NoStackTraceException(
-            describeScriptFailure(functionName, source.mainJs?.length ?: 0, error)
+            describeScriptFailure(functionName, script.length, error)
         )
     }
 
@@ -246,8 +271,8 @@ class JsSourceEngine(
     private fun buildScope(args: List<Pair<String, Any?>>): Scriptable {
         val profiling = Debug.isDebugging(source.getKey())
         val started = if (profiling) SystemClock.elapsedRealtime() else 0L
-        val script = source.mainJs?.takeIf { it.isNotBlank() }
-            ?: throw NoStackTraceException("mainJs 为空，不是 JS 书源")
+        val scriptText = script.takeIf { it.isNotBlank() }
+            ?: throw NoStackTraceException("脚本为空，不是 JS 源")
         val bindings = buildScriptBindings { values ->
             values["java"] = this
             values["source"] = source
@@ -266,7 +291,7 @@ class JsSourceEngine(
             // 本地 Rhino 版本无 NG 的 chainTo：以共享库作用域为原型链，等价复用 jsLib/CryptoJS
             bindings.apply { prototype = sharedScope }
         }
-        compile(script).eval(scope, coroutineContext)
+        compile(scriptText).eval(scope, coroutineContext)
         if (profiling) {
             Debug.log(source.getKey(), "JS初始化：共享库 ${sharedReady - started}ms，主脚本 ${SystemClock.elapsedRealtime() - sharedReady}ms")
         }
@@ -277,6 +302,25 @@ class JsSourceEngine(
 
         private const val MAX_BINARY_REQUEST_BYTES = 512 * 1024
         private val scriptCache = LruCache<String, CompiledScript>(64)
+
+        /** gzip 魔数（RFC 1952：`1f 8b`）。 */
+        internal fun isGzipHeader(bytes: ByteArray): Boolean =
+            bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
+
+        /**
+         * zlib 头判定（RFC 1950）：`CM`（低 4 位）必须为 8（DEFLATE），`CINFO`（高 4 位）≤ 7，
+         * 且 `(CMF * 256 + FLG) % 31 == 0`（头校验）。
+         *
+         * 只看首字节 `0x78` 会把以 ASCII `x` 开头的明文误判成 zlib（默认窗口下 CMF 恰为 0x78）。
+         */
+        internal fun isZlibHeader(bytes: ByteArray): Boolean {
+            if (bytes.size < 2) return false
+            val cmf = bytes[0].toInt() and 0xFF
+            val flg = bytes[1].toInt() and 0xFF
+            if (cmf and 0x0F != 8) return false
+            if ((cmf shr 4) > 7) return false
+            return (cmf * 256 + flg) % 31 == 0
+        }
 
         private fun compile(script: String): CompiledScript {
             scriptCache[script]?.let { return it }

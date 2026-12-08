@@ -2,6 +2,7 @@ package io.legado.app.ui.book.read
 
 import android.annotation.SuppressLint
 import android.app.DatePickerDialog
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
@@ -9,6 +10,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
@@ -26,7 +28,9 @@ import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.ThemeStore
+import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
+import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.model.CacheBook
@@ -65,10 +69,21 @@ abstract class BaseReadBookActivity :
     var bottomDialog = 0
         set(value) {
             if (field != value) {
+                val prev = field
                 field = value
-                onBottomDialogChange()
+                onBottomDialogChange(prev, value)
             }
         }
+
+    /** NB-05a：登录墙下是否已弹过登录引导（避免每次重试都弹） */
+    private var tocLoginDialogShown = false
+
+    /** NB-05a：书源登录返回后自动重试目录（成功即收起提示） */
+    private val sourceLoginLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        ReadBook.book?.let { viewModel.loadChapterList(it) }
+    }
     private val selectBookFolderResult = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
             ReadBook.book?.let { book ->
@@ -103,6 +118,31 @@ abstract class BaseReadBookActivity :
                 title = "选择书籍所在文件夹"
             }
         }
+        // NB-05a：目录需要登录 ⇒ 展示「需要登录」并提供书源登录入口；登录返回自动重试、成功即收起
+        viewModel.tocLoginWallLiveData.observe(this) { needLogin ->
+            if (needLogin != true) {
+                tocLoginDialogShown = false
+                return@observe
+            }
+            if (tocLoginDialogShown) return@observe
+            val source = ReadBook.bookSource ?: return@observe
+            if (source.loginUrl.isNullOrBlank()) return@observe
+            tocLoginDialogShown = true
+            showComposeConfirmDialog(
+                title = getString(R.string.toc_need_login),
+                message = getString(R.string.toc_need_login_message),
+                positiveText = getString(R.string.login),
+                onPositive = {
+                    sourceLoginLauncher.launch(Intent(this, SourceLoginActivity::class.java).apply {
+                        putExtra("type", "bookSource")
+                        putExtra("key", source.bookSourceUrl)
+                        putExtra("bookUrl", ReadBook.book?.bookUrl)
+                    })
+                },
+                onNegative = { tocLoginDialogShown = false },
+                onDismissAction = { tocLoginDialogShown = false }
+            )
+        }
         if (!LocalConfig.readHelpVersionIsLast) {
             if (isTv) {
                 showCustomPageKeyConfig()
@@ -112,10 +152,11 @@ abstract class BaseReadBookActivity :
         }
     }
 
-    private fun onBottomDialogChange() {
-        when (bottomDialog) {
-            0 -> onMenuHide()
-            1 -> onMenuShow()
+    private fun onBottomDialogChange(prev: Int, current: Int) {
+        // T1-04：子弹窗关闭（归零）不得被当成主菜单关闭 —— 只有菜单布局确实不可见才 onMenuHide
+        when {
+            BottomDialogVisibilityPolicy.shouldShowMenu(prev, current) -> onMenuShow()
+            BottomDialogVisibilityPolicy.shouldHideMenu(prev, current, menuLayoutIsVisible) -> onMenuHide()
         }
     }
 

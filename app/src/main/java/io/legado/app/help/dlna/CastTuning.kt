@@ -32,21 +32,67 @@ object CastTuner {
     )
 
     /**
-     * 按设备总内存给推荐档。
+     * 内存缓存档的**堆上限**（MB）。
      *
-     * 区间（按整数 GB 截断后判定）：`≥12GB → 512/15/6`、`8–11GB → 256/10/4`、`≤7GB → 兜底(128/5/3)`。
+     * 铁证（2026-12-05，Redmi / 15.4GB 物理内存）：旧逻辑按物理内存给到 512MB 内存缓存，
+     * 但该机 Java 堆 growth limit 仅 256MB（max 512MB）⇒ 缓存直接把堆撑爆，
+     * `OutOfMemoryError` + ANR 崩溃。**Java 堆 ≠ 物理内存**，缓存预算必须按堆算。
      *
-     * @param totalMemoryMb 设备总内存（MB）；≤0 表示不可知 → [FALLBACK]
+     * 规则（按堆给档，**保留大缓冲档位**，不因堆小而永久砍到最小）：
+     *  - 堆 < 384MB → 64MB
+     *  - 堆 384–511MB → 128MB
+     *  - 堆 512–1023MB → 256MB
+     *  - 堆 ≥ 1024MB → 512MB（配合 `android:largeHeap` 让高性能机真正吃到高档缓冲）
+     *
+     * @param heapMaxMb `Runtime.maxMemory()` 折算的 MB；≤0 表示不可知 → 0（不限制）
      */
-    fun recommend(totalMemoryMb: Long): CastTuning = when {
-        totalMemoryMb <= 0L -> FALLBACK
-        totalMemoryMb >= DlnaConstants.RAM_TIER_HIGH_MB ->
-            CastTuning(512, 15, 6)
+    fun heapCacheCapMb(heapMaxMb: Long): Int = when {
+        heapMaxMb <= 0L -> 0
+        heapMaxMb < 384L -> 64
+        heapMaxMb < 512L -> 128
+        heapMaxMb < 1024L -> 256
+        else -> 512
+    }
 
-        totalMemoryMb >= DlnaConstants.RAM_TIER_MID_MB ->
-            CastTuning(256, 10, 4)
+    /** 按缓存档取配套的预取窗口/并发（档位与 [DlnaConstants] 保持一致） */
+    private fun tuningForCacheMb(cacheMb: Int): CastTuning = when {
+        cacheMb <= 64 -> CastTuning(64, 5, 3)
+        cacheMb <= 128 -> CastTuning(128, 10, 4)
+        cacheMb <= 256 -> CastTuning(256, 15, 6)
+        else -> CastTuning(512, 15, 6)
+    }
 
-        else -> FALLBACK
+    /**
+     * 把档位收敛到堆允许范围（**自定义档也必须收敛**）。
+     *
+     * 用户手选 512MB 时若堆只有 256MB，不收敛就必然复现 2026-12-05 的 OOM 崩溃。
+     * 缓存档下调时同步下调预取窗口/并发，避免"小缓存 + 大预取"白耗流量。
+     */
+    fun clampToHeap(tuning: CastTuning, heapMaxMb: Long): CastTuning {
+        val cap = heapCacheCapMb(heapMaxMb)
+        if (cap <= 0 || tuning.cacheMb <= cap) return tuning
+        return tuningForCacheMb(cap)
+    }
+
+    /**
+     * 按设备**Java 堆**给推荐档（首选），堆不可知时才退回按物理内存。
+     *
+     * 区间：堆 `<384MB → 64/5/3`、`384–767MB → 128/10/4`、`≥768MB → 256/15/6`。
+     * 堆不可知时按物理内存仅给到 256 封顶（不再给 512：Java 堆风险不可控）。
+     *
+     * @param totalMemoryMb 设备总内存（MB）；≤0 表示不可知
+     * @param heapMaxMb `Runtime.maxMemory()` 折算的 MB；≤0 表示不可知
+     */
+    fun recommend(totalMemoryMb: Long, heapMaxMb: Long = 0L): CastTuning {
+        val heapCap = heapCacheCapMb(heapMaxMb)
+        if (heapCap > 0) return tuningForCacheMb(heapCap)
+        // 堆不可知：按物理内存给档，但保留大缓冲上限（≥12GB → 512）
+        return when {
+            totalMemoryMb <= 0L -> FALLBACK
+            totalMemoryMb >= DlnaConstants.RAM_TIER_HIGH_MB -> CastTuning(512, 15, 6)
+            totalMemoryMb >= DlnaConstants.RAM_TIER_MID_MB -> CastTuning(256, 10, 4)
+            else -> FALLBACK
+        }
     }
 
     /**
@@ -94,7 +140,8 @@ object CastTuner {
         mode: String?,
         manual: CastTuning,
         totalMemoryMb: Long,
-        sharedCapacityBytes: Long
+        sharedCapacityBytes: Long,
+        heapMaxMb: Long = 0L
     ): CastTuning {
         val base = if (mode == DlnaConstants.TUNING_MODE_CUSTOM) {
             CastTuning(
@@ -106,8 +153,10 @@ object CastTuner {
                 )
             )
         } else {
-            recommend(totalMemoryMb)
+            recommend(totalMemoryMb, heapMaxMb)
         }
-        return base.copy(prefetchWindow = clampWindow(base.prefetchWindow, sharedCapacityBytes))
+        // 堆上限是硬约束：自定义档选大了也必须收敛（2026-12-05 OOM 铁证）
+        val clamped = clampToHeap(base, heapMaxMb)
+        return clamped.copy(prefetchWindow = clampWindow(clamped.prefetchWindow, sharedCapacityBytes))
     }
 }

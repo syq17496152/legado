@@ -145,7 +145,7 @@ object NetworkUtils {
         if (baseURL.isNullOrEmpty()) return relativePath.trim()
         var absoluteUrl: URL? = null
         try {
-            absoluteUrl = URL(baseURL.substringBefore(","))
+            absoluteUrl = URL(baseURL.trim().substringBefore(","))
         } catch (e: Exception) {
             e.printOnDebug()
         }
@@ -163,7 +163,9 @@ object NetworkUtils {
         if (relativePathTrim.startsWith("javascript")) return ""
         var relativeUrl = relativePathTrim
         try {
-            val parseUrl = URL(baseURL, relativePath)
+            // 必须用去空白后的相对地址参与解析：前面的 isAbsUrl/isDataUrl 判定都基于 trim 值，
+            // 传原串会让 "  /a.png" 这类带首尾空白（常见于抓取的 HTML 属性）拼出损坏地址
+            val parseUrl = URL(baseURL, relativePathTrim)
             relativeUrl = parseUrl.toString()
             return relativeUrl
         } catch (e: Exception) {

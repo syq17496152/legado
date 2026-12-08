@@ -19,10 +19,12 @@ package io.legado.app.help.exoplayer
  * 5. 回看额度 35% → 15%，磁盘优先给未来分片。
  *
  * 不变式：
- * - WEAK/STANDARD 的窗口/字节比/预算与基线一致（防弱网回归）；
+ * - WEAK 的窗口/字节比/预算与基线一致（防弱网回归）；
  * - 窗口起点永远在缓冲头之后 [SKIP_SEGMENTS] 片（避免与播放 Loader 抢同一分片）；
  * - 字节上限优先于时间窗口；
- * - 缓冲水位 < [PAUSE_BUFFER_MS] 完全暂停，< [LOW_BUFFER_MS] 降速。
+ * - 缓冲水位低时**降速但不停**（见 [budget]）：
+ *   2026-12-06 回归修复——原「< [PAUSE_BUFFER_MS] 完全暂停」会让尾部永远补不上，
+ *   用户观感就是「短视频/长视频尾声必卡」。
  */
 object SegmentPrefetchPolicy {
 
@@ -82,12 +84,6 @@ object SegmentPrefetchPolicy {
     /** 码率未知时的保守估算（bps） */
     const val ESTIMATE_BITRATE_BPS = 512_000L
 
-    /** 完成阈值下限（媒体毫秒） */
-    const val COMPLETE_THRESHOLD_MS = 15_000L
-
-    /** 完成阈值：至少 2 个分片时长 */
-    const val COMPLETE_SEGMENTS = 2
-
     /** 单次爬坡倍率 */
     const val RAMP_FACTOR = 1.25
 
@@ -130,17 +126,21 @@ object SegmentPrefetchPolicy {
         /** <2Mbps：小窗口、省流量、并发 1 */
         WEAK(30_000L, 0.15, 0.20, 1_000_000L, 1),
 
-        /** 2~20Mbps：基线与原行为一致 */
-        STANDARD(60_000L, 0.25, 0.30, 3_000_000L, 2),
+        /**
+         * 2~20Mbps：基线；回归修复后预算略上调（0.30→0.35），上限 3M→4M。
+         * 并发 2→3：真机实测单连接仅 ~1.6Mbps，而链路实测可达 4Mbps，
+         * 单连接被 CDN 限速时靠并发聚合（用户要求「尽可能多地预缓冲」）。
+         */
+        STANDARD(60_000L, 0.25, 0.35, 4_000_000L, 3),
 
-        /** 20~50Mbps：窗口 180s */
-        FAST(180_000L, 0.30, 0.45, 8_000_000L, 2),
+        /** 20~50Mbps：窗口 180s；并发 3→4、预算 0.45→0.55、上限 8M→12M */
+        FAST(180_000L, 0.30, 0.55, 12_000_000L, 4),
 
-        /** 50~100Mbps：窗口 300s */
-        ULTRA(300_000L, 0.40, 0.55, 16_000_000L, 3),
+        /** 50~100Mbps：窗口 300s；并发 4→6、预算 0.55→0.65、上限 16M→24M */
+        ULTRA(300_000L, 0.40, 0.65, 24_000_000L, 6),
 
-        /** ≥100Mbps：窗口 600s（整集模式下不受此限） */
-        EXTREME(600_000L, 0.50, 0.65, 24_000_000L, 3);
+        /** ≥100Mbps：窗口 600s（整集模式下不受此限）；并发 4→6、预算 0.65→0.75、上限 24M→32M */
+        EXTREME(600_000L, 0.50, 0.75, 32_000_000L, 6);
 
         val isFullEpisodeCapable: Boolean get() = this >= FAST
     }
@@ -305,12 +305,6 @@ object SegmentPrefetchPolicy {
         return (total - prefetchStartMs(input)).coerceAtLeast(0L)
     }
 
-    /** 完成阈值：2 个分片或 15s 取大 */
-    fun completeThresholdMs(input: Input): Long {
-        val segDur = averageSegmentDurationMs(input.segments)
-        return maxOf(COMPLETE_SEGMENTS * segDur, COMPLETE_THRESHOLD_MS)
-    }
-
     /**
      * 整集估算字节：`时长 × 码率 / 8 × 1.3`；码率未知用保守估算。
      */
@@ -368,15 +362,19 @@ object SegmentPrefetchPolicy {
     /**
      * 预取状态判定。
      *
-     * - remaining ≤ 完成阈值 ⇒ COMPLETE；
+     * - 预取游标已到片尾（remaining ≤ 0）⇒ COMPLETE；
      * - FAST+ 且整集可装下 ⇒ FULL_EPISODE；
      * - FAST+ 且装不下 ⇒ FILL_TO_CAPACITY；
      * - remaining < 目标窗口 ⇒ TAIL；
      * - 否则 RUNNING。
+     *
+     * 回归修复（2026-12-06）：原「remaining ≤ 15s / 2 片」提前判 COMPLETE，
+     * 导致短视频尾部（≤15s）整段不预取，播放器只能单连接逐片拉取 ⇒ 尾声必卡。
+     * 现仅以「游标已推进到片尾」为准：只要还有未就绪分片就继续预取。
      */
     fun stateOf(input: Input, tier: NetworkTier = resolveTier(input)): PrefetchState {
         val remaining = remainingMs(input)
-        if (remaining <= 0L || remaining <= completeThresholdMs(input)) {
+        if (remaining <= 0L) {
             return PrefetchState.COMPLETE
         }
         val isShort = input.durationMs in 1..SHORT_VIDEO_THRESHOLD_MS
@@ -521,34 +519,52 @@ object SegmentPrefetchPolicy {
     /**
      * 预算双闸：带宽比例 + 缓冲水位。
      *
-     * - 水位 < [PAUSE_BUFFER_MS] ⇒ PAUSED（0 B/s）
+     * - 水位 < [PAUSE_BUFFER_MS] ⇒ THROTTLED（带宽×0.25，**不再完全暂停**）
      * - 水位 < [LOW_BUFFER_MS] 或 BUFFERING 或带宽 < [WEAK_BANDWIDTH_BPS] ⇒ THROTTLED（带宽×0.2）
      * - 否则 RUNNING（档位预算比与倍速预算比取较小者；倍速越高预取让位越多）
+     *
+     * 回归修复（2026-12-06）：原水位 < [PAUSE_BUFFER_MS] 直接 PAUSED（0 B/s），
+     * 低缓冲时预取停摆 → 后续分片只能等播放器单连接拉取 → 越卡越停、越停越卡。
+     * 现改为「降速不停」：保留低预算并发，配合窗口跳过缓冲头 [SKIP_SEGMENTS] 片，
+     * 既不抢当前播放分片，又能把后续资源持续落盘。
      */
     fun budget(input: Input, tier: NetworkTier = resolveTier(input)): Budget {
-        val bandwidth = if (input.bandwidthEstimateBps > 0L) {
-            input.bandwidthEstimateBps
-        } else {
-            FALLBACK_BANDWIDTH_BPS
+        val perStream = input.bandwidthEstimateBps
+        // 带宽未知：走保守值，不施加需求下限（否则会凭空放大预算）
+        if (perStream <= 0L) {
+            return Budget(MIN_BUDGET_BPS, BudgetState.RUNNING)
         }
         val bufferLevel = (input.bufferedPositionMs - input.currentPositionMs).coerceAtLeast(0L)
-        if (bufferLevel < PAUSE_BUFFER_MS) {
-            return Budget(0L, BudgetState.PAUSED)
-        }
-        val weak = bandwidth < WEAK_BANDWIDTH_BPS
+        val weak = perStream < WEAK_BANDWIDTH_BPS
+        val floor = requiredFloorBps(input)
+        // 并发聚合上限：单连接吞吐 × 档位并发（单连接被 CDN 限速时靠并发聚合）
+        val linkCap = perStream * tier.concurrency.coerceAtLeast(1)
+        // 预算上限：档位上限与需求下限取大，再受链路聚合上限封顶
+        val cap = maxOf(tier.maxBudgetBps, floor)
+            .coerceAtMost(linkCap)
+            .coerceAtLeast(MIN_BUDGET_BPS)
+        fun resolve(rawBps: Long): Long =
+            rawBps.coerceAtLeast(floor).coerceAtMost(cap).coerceAtLeast(MIN_BUDGET_BPS)
         if (bufferLevel < LOW_BUFFER_MS || input.buffering || weak) {
-            return Budget(
-                (bandwidth * 0.20).toLong().coerceIn(MIN_BUDGET_BPS, tier.maxBudgetBps),
-                BudgetState.THROTTLED,
-            )
+            val ratio = if (bufferLevel < PAUSE_BUFFER_MS) 0.25 else 0.20
+            return Budget(resolve((perStream * ratio).toLong()), BudgetState.THROTTLED)
         }
         // IF-14（D）：高倍速时即时播放需求带宽按「码率 × speed」放大，预取必须让位。
         // 取档位比例与倍速比例的较小者（原「≥1.5x 预算 +0.05」方向相反，已废弃）。
         val ratio = SpeedBufferPolicy.effectiveBudgetRatio(tier.budgetRatio, input.speed)
-        return Budget(
-            (bandwidth * ratio).toLong().coerceIn(MIN_BUDGET_BPS, tier.maxBudgetBps),
-            BudgetState.RUNNING,
-        )
+        return Budget(resolve((perStream * ratio).toLong()), BudgetState.RUNNING)
+    }
+
+    /**
+     * R4 需求下限（bps）：码率 × 倍速 × 1.2；码率未知（≤0）返回 0（不施加下限）。
+     *
+     * 为什么需要：预算原为「实测带宽 × 比例」，源站单连接慢时实测低 ⇒ 预算低于视频码率
+     * ⇒ 预取永远追不上播放。下限保证预取速度不低于即时播放需求（仍受链路×并发封顶）。
+     */
+    fun requiredFloorBps(input: Input): Long {
+        if (input.bitrateBps <= 0L) return 0L
+        val speed = SpeedBufferPolicy.sanitizeSpeed(input.speed)
+        return (input.bitrateBps * speed * 1.2).toLong()
     }
 
     /** 分片平均时长（忽略非正数）；空列表返回 0 */

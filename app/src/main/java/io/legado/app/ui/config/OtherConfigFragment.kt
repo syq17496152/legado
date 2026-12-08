@@ -12,7 +12,6 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.AppFreezeMonitor
-import io.legado.app.help.DebugFloatBallManager
 import io.legado.app.help.DispatchersMonitor
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.EpubLoadingTemplateManager
@@ -195,15 +194,6 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 setProcessTextEnable(booleanSetting(PreferKey.processText, true))
             }
 
-            PreferKey.debugLogFloatingBall -> {
-                val enabled = booleanSetting(PreferKey.debugLogFloatingBall, false)
-                if (enabled) {
-                    DebugFloatBallManager.onActivityResumed(requireActivity())
-                } else {
-                    DebugFloatBallManager.updateState(false)
-                }
-            }
-
             PreferKey.showDiscovery, PreferKey.showRss -> postEvent(EventBus.NOTIFY_MAIN, true)
 
             KEY_LANGUAGE -> view?.postDelayed(1000) {
@@ -211,22 +201,14 @@ class OtherConfigFragment : ComposeSettingFragment() {
             }
 
             PreferKey.highBrush -> {
-                // AppConfig 全局监听已同步 useHighRefreshRate
+                // AppConfig 全局监听已同步 useHighRefreshRate；窗口显示模式需重建 Activity 才生效（R-32）
+                activity?.recreate()
             }
         }
     }
 
     private fun otherSettingItems(): List<SettingItemSpec> {
         return listOf(
-            SettingActionSpec(
-                key = PreferKey.contentSelectMenuConfig,
-                title = getString(R.string.content_select_menu_config),
-                summary = getString(R.string.content_select_menu_config_summary),
-                onClick = {
-                    ContentSelectMenuConfigDialog()
-                        .show(parentFragmentManager, "contentSelectMenuConfig")
-                }
-            ),
             intChoice(
                 key = PreferKey.fastScrollerTouchTargetDp,
                 title = getString(R.string.fast_scroller_touch_target),
@@ -242,22 +224,7 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 valuesRes = R.array.epub_read_engine_values,
                 defaultValue = AppConfig.EPUB_READ_ENGINE_CORE
             ),
-            // R3（reader-theme-family-rework）：**「首屏加载模板」第二入口**。
-            // 为什么要在「阅读设置」再给一个入口：旧任务的入口只在「主题设置 → 界面元素」分区，
-            // 与用户"开书首屏"的心智不一致（用户实测**找不到对应设置入口**）；而旧 L2 判据用
-            // `am start` 直拉 Activity **绕过入口** ⇒ 入口可达性从未被验证。
-            // 与 `ThemeConfigFragment` 的既有入口**并存**，指向同一 Activity、同一数据源
-            // （摘要取 `EpubLoadingTemplateManager.selected()`）⇒ 两处状态必然同源。
-            SettingActionSpec(
-                key = KEY_EPUB_LOADING_TEMPLATE_MANAGE,
-                title = getString(R.string.epub_loading_template_manage),
-                summary = getString(
-                    R.string.epub_loading_template_manage_summary,
-                    EpubLoadingTemplateManager.selected(requireContext()).name
-                ),
-                searchKeys = listOf("首屏加载", "加载模板", "开书首屏", "首屏模板", "开书动画"),
-                onClick = { startActivity<EpubLoadingTemplateManageActivity>() }
-            ),
+            // R3 首屏加载模板第二入口已按 WS-F/6.6 删除（只保留主题设置处）
             SettingActionSpec(
                 key = KEY_LOCAL_PASSWORD,
                 title = getString(R.string.set_local_password),
@@ -310,12 +277,7 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 value = AppConfig.sourceEditMaxLine,
                 onSelected = { AppConfig.sourceEditMaxLine = it }
             ),
-            SettingActionSpec(
-                key = PreferKey.checkSource,
-                title = getString(R.string.check_source_config),
-                summary = CheckSource.summary,
-                onClick = { showDialogFragment<CheckSourceConfig>() }
-            ),
+            // 源校验配置已按 WS-F/6.6 从「其它设置」删除（主入口：书源管理页菜单，BookSourceActivity L890）
             // NEW-33：订阅源校验设置入口（此前 CheckRssSource 的配置面全仓零入口 ⇒ 只能跑默认档）
             SettingActionSpec(
                 key = PreferKey.checkRssSource,
@@ -355,6 +317,8 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 summary = getString(R.string.high_brush_summary),
                 defaultValue = true
             ),
+            switch(PreferKey.autoShelf, getString(R.string.auto_shelf_title), getString(R.string.auto_shelf_summary), false),
+            numberAction(PreferKey.autoShelfMinutes, getString(R.string.auto_shelf_minutes), AppConfig.autoShelfMinutes.toString(), io.legado.app.help.book.AutoShelfPolicy.MIN_MINUTES, io.legado.app.help.book.AutoShelfPolicy.MAX_MINUTES, AppConfig.autoShelfMinutes) { AppConfig.autoShelfMinutes = it },
             numberAction(
                 key = PreferKey.bitmapCacheSize,
                 title = getString(R.string.bitmap_cache_size),
@@ -447,6 +411,20 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 summary = getString(R.string.manga_volume_key_page_summary),
                 defaultValue = true
             ),
+            // M-01：漫画缺图/缺章跨源补齐（XML 处同步登记供设置搜索收录）
+            switch(
+                key = PreferKey.mangaMultiSourceFill,
+                title = getString(R.string.manga_multi_source_fill),
+                summary = getString(R.string.manga_multi_source_fill_summary),
+                defaultValue = true
+            ),
+            // T0-04：登录头严格作用域（XML 处同步登记供设置搜索收录）
+            switch(
+                key = PreferKey.loginHeaderScopeStrict,
+                title = getString(R.string.login_header_scope_strict),
+                summary = getString(R.string.login_header_scope_strict_summary),
+                defaultValue = false
+            ),
             // W7 8.2 / REQ-30：文章级离线预取（打开文章即把该文章全部图片预下到磁盘缓存；默认关；
             // XML 处同步登记供设置搜索收录——与 W5 音量键开关同族同形）
             switch(
@@ -455,30 +433,14 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 summary = getString(R.string.image_article_prefetch_summary),
                 defaultValue = false
             ),
-            SettingActionSpec(
-                key = PreferKey.videoSetting,
-                title = getString(R.string.video_setting),
-                summary = getString(R.string.video_setting_summary),
-                // video-player-dual-layout R11：入口归一——改跳转全局设置页（原 SettingsDialog 弹框收编为播放页宿主）
-                onClick = {
-                    startActivity<ConfigActivity> {
-                        putExtra("configTag", ConfigTag.VIDEO_PLAYER)
-                    }
-                }
-            ),
+            // 视频播放器全局设置已按 WS-F/6.6 从「其它设置」删除（主入口：「我的」→ 视频设置）
             switch(
                 key = PreferKey.autoRefreshMediaToc,
                 title = getString(R.string.auto_refresh_media_toc),
                 summary = getString(R.string.auto_refresh_media_toc_summary),
                 defaultValue = true
             ),
-            // 一期 §6.6：端口/WakeLock 控件已迁入「Web 服务与 AI 接入」页（本页只留跳转，避免两处配置漂移）
-            SettingActionSpec(
-                key = KEY_WEB_SERVICE_SETTINGS,
-                title = getString(R.string.web_service_settings_title),
-                summary = getString(R.string.web_service_settings_entry_summary),
-                onClick = { startActivity<WebServiceSettingsActivity>() }
-            ),
+            // Web 服务设置已按 WS-F/6.6 从「其它设置」删除（主入口：「我的」→ Web 服务）
             SettingActionSpec(
                 key = PreferKey.shrinkDatabase,
                 title = getString(R.string.shrink_database),
@@ -553,27 +515,7 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 summary = getString(R.string.record_debug_log),
                 defaultValue = false
             ),
-            // 主项目增强：调试日志悬浮球
-            switch(
-                key = PreferKey.debugLogFloatingBall,
-                title = getString(R.string.debug_log_floating_ball),
-                summary = getString(R.string.debug_log_floating_ball_s),
-                defaultValue = false
-            ),
-            // 主项目增强：B7 规则回收站开关
-            switch(
-                key = PreferKey.sourceRecycleBinEnabled,
-                title = getString(R.string.source_recycle_bin_enabled),
-                summary = getString(R.string.source_recycle_bin_enabled_s),
-                defaultValue = false
-            ),
-            // 主项目增强：F-P9-3 调试工具迁移入口
-            SettingActionSpec(
-                key = KEY_DEBUG_TOOLS,
-                title = getString(R.string.debug_tools),
-                summary = getString(R.string.debug_tools_desc),
-                onClick = { startActivity<DebugToolsActivity>() }
-            ),
+            // 调试日志悬浮球 / 规则回收站 / 调试工具已按 AD-12/6.2 迁入「精准管理 → 日志与诊断」
             switch(
                 key = PreferKey.recordHeapDump,
                 title = getString(R.string.record_heap_dump_t),
@@ -782,13 +724,7 @@ class OtherConfigFragment : ComposeSettingFragment() {
         private const val KEY_LOCAL_PASSWORD = "localPassword"
         private const val KEY_MEDIA_BUTTON_ON_EXIT = "mediaButtonOnExit"
         private const val KEY_AUTO_UPDATE_VARIANT = "autoUpdateVariant"
-        private const val KEY_DEBUG_TOOLS = "debug_tools"
 
-        /** 一期 §6.6：Web 服务设置入口（跳转项 key，不绑定任何 Preferences 键）。 */
-        private const val KEY_WEB_SERVICE_SETTINGS = "webServiceSettings"
-
-        /** R3：首屏加载模板入口（跳转项 key；与主题设置里的同名入口指向同一 Activity）。 */
-        private const val KEY_EPUB_LOADING_TEMPLATE_MANAGE = "epub_loading_template_manage"
         private val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" +
                 BuildConfig.Cronet_Main_Version +

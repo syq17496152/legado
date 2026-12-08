@@ -283,9 +283,13 @@ private fun modernAccents(coverColor: Int?, page: Color, fallbackAccent: Color):
     hsv[1] = hsv[1].coerceAtLeast(0.32f)
     hsv[2] = if (AppConfig.isNightTheme) 0.82f else 0.44f
     val normalized = Color(android.graphics.Color.HSVToColor(hsv))
+    // 修复真机崩溃（background can not be translucent）：calculateContrast 要求背景不透明，
+    // 而 page 在部分主题/外观套件下会解析为半透明/全透明色（如 #0）。此处仅把背景 alpha 规整为 255
+    // （保留 RGB）再计算对比度，避免 IllegalArgumentException。
+    val pageOpaque = opaqueBackgroundArgb(page.toArgb())
     val contrast = androidx.core.graphics.ColorUtils.calculateContrast(
         normalized.toArgb(),
-        page.toArgb()
+        pageOpaque
     )
     return if (contrast >= ModernMinContrast) {
         ModernAccents(normalized, normalized.copy(alpha = 0.22f))
@@ -1098,3 +1102,13 @@ private fun ModernBottomBar(
         }
     }
 }
+
+/**
+ * 对比度计算前的背景不透明化（2026-11-26 真机崩溃修复的可测单点）。
+ *
+ * `ColorUtils.calculateContrast` 要求背景不透明；部分主题/外观套件会把页面底色解析成半透明
+ * （甚至 #00000000），直接传入会抛 IllegalArgumentException（background can not be translucent）。
+ * 这里只把 alpha 规整为 255、保留 RGB。
+ */
+internal fun opaqueBackgroundArgb(color: Int): Int =
+    androidx.core.graphics.ColorUtils.setAlphaComponent(color, 255)

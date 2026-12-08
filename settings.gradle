@@ -51,3 +51,10 @@ include ':app'
 include ':modules:book'
 include ':modules:rhino'
 include ':modules:quickjs-sandbox'
+
+// baselineProfile（ENG-03 / Phase 3）：**守卫式注册**——默认不纳入构建。
+// 未在设备/模拟器上验证 benchmark 变体对齐前直接 include，会让所有 gradle 配置失败、拖垮共享构建与 release。
+// 启用：./gradlew -PenableBaselineProfile=true :baselineProfile:connectedBenchmarkAndroidTest
+if (gradle.startParameter.projectProperties.get('enableBaselineProfile') == 'true') {
+    include ':baselineProfile'
+}

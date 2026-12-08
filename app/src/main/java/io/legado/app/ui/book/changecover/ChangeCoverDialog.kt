@@ -6,9 +6,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +42,7 @@ import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.widget.components.AppFilterChip
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.AppDialogSize
 import io.legado.app.ui.widget.compose.AppDialogStyle
@@ -77,11 +81,18 @@ class ChangeCoverDialog() : ComposeDialogFragment() {
     private var covers by mutableStateOf<List<SearchBook>>(emptyList())
     private var searchState by mutableStateOf(0)
 
+    /** NF-03：可选源分组与当前范围（空表表示没有分组可比，此时不显示筛选条） */
+    private var scopeGroups by mutableStateOf<List<String>>(emptyList())
+    private var selectedScope by mutableStateOf(CoverSourceScope.ALL)
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         viewModel.initData(arguments)
         viewModel.searchStateData.observe(viewLifecycleOwner) {
             searchState = it ?: 0
+        }
+        viewModel.scopeGroupsData.observe(viewLifecycleOwner) {
+            scopeGroups = it ?: emptyList()
         }
         initData()
     }
@@ -107,6 +118,36 @@ class ChangeCoverDialog() : ComposeDialogFragment() {
                                     color = style.accent,
                                     trackColor = style.fieldSurface
                                 )
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                            // NF-03：源范围筛选（仅在存在分组时出现，避免无意义的一行"全部"）
+                            if (scopeGroups.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AppFilterChip(
+                                        text = stringResource(R.string.all),
+                                        selected = selectedScope == CoverSourceScope.ALL,
+                                        onClick = {
+                                            selectedScope = CoverSourceScope.ALL
+                                            viewModel.setScope(CoverSourceScope.ALL)
+                                        }
+                                    )
+                                    scopeGroups.forEach { group ->
+                                        AppFilterChip(
+                                            text = group,
+                                            selected = selectedScope == group,
+                                            onClick = {
+                                                selectedScope = group
+                                                viewModel.setScope(group)
+                                            }
+                                        )
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
                             LazyVerticalGrid(

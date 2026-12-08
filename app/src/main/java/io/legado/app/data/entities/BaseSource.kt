@@ -25,6 +25,7 @@ import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.has
 import io.legado.app.utils.isMainThread
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.intellij.lang.annotations.Language
 
@@ -120,8 +121,11 @@ interface BaseSource : JsExtensions {
                     log("请求头规则 JSON 格式不规范，请改为规范格式")
                     putAll(map)
                 }
+            } catch (e: CancellationException) {
+                // T1-03：取消必须原样上抛 —— 原 `catch (e: Exception)` 会把切书/退出误记为
+                // 「执行请求头规则出错」并继续发请求，导致取消语义失效、白打一轮网络。
+                throw e
             } catch (e: Exception) {
-                // P1-D 修复：增强日志，记录 source 和 header 长度，便于定位是哪个书源的 header 规则有问题
                 // 根因：书源 header JS 代码内部调用 JSON.parse("") 触发 Rhino 1.8.1 SyntaxError，原 catch 块静默吞掉异常
                 AppLog.put("执行请求头规则出错: source=${getKey().take(30)}, headerLen=${it.length}, error=${e.message}", e)
             }

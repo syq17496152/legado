@@ -278,21 +278,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     override fun setupSystemBar() {
         super.setupSystemBar()
-        if (AppConfig.isMainTransparentStatusBar) {
-            hideMainStatusBar()
-        } else {
-            showMainStatusBar()
-        }
-    }
-
-    private fun hideMainStatusBar() {
-        setHuaweiDisplayCutoutShortEdgesCompat(true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.insetsController?.hide(WindowInsets.Type.statusBars())
-        } else {
-            @Suppress("DEPRECATION")
-            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-        }
+        // decoration-center-20261204：死开关「主页状态栏沉浸」已删除（无 UI 入口、无实际效果），
+        // 主界面统一显示系统状态栏。
+        showMainStatusBar()
     }
 
     private fun showMainStatusBar() {

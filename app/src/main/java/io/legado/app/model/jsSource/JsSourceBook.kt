@@ -137,6 +137,25 @@ object JsSourceBook {
         return content
     }
 
+    /**
+     * 段评链（可选契约，js-rss-source AD-10）：`getReviews(book, chapter)`
+     * → `[{avatar?, content, postTime?}]`。
+     *
+     * 未实现时返回 null —— 调用方据此不展示入口，不报错（与声明式「未配置 reviewUrl」等价）。
+     */
+    suspend fun getReviewsAwait(
+        source: BookSource,
+        book: Book,
+        chapter: BookChapter,
+    ): String? {
+        val json = JsSourceEngine(source, coroutineContext).callFunctionIfExists(
+            "getReviews",
+            listOf("book" to book, "chapter" to chapter),
+        )
+        Debug.log(source.bookSourceUrl, json.orEmpty(), state = 50)
+        return json
+    }
+
     private inline fun logSummary(sourceUrl: String, lines: () -> List<String>) {
         if (!Debug.isDebugging(sourceUrl)) return
         lines().forEach { Debug.log(sourceUrl, it) }

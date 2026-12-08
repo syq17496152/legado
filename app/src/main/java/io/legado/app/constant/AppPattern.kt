@@ -39,8 +39,12 @@ object AppPattern {
     //书源调试信息中的各种符号
     val debugMessageSymbolRegex = Regex("[⇒◇┌└≡]")
 
-    //本地书籍支持类型（只增不删；md/markdown 为 epub-md-rich-rendering 阶段 3.3 新增）
-    val bookFileRegex = Regex(".*\\.(txt|epub|umd|pdf|mobi|azw3|azw|md|markdown)", RegexOption.IGNORE_CASE)
+    //本地书籍支持类型（只增不删；md/markdown 为 epub-md-rich-rendering 阶段 3.3 新增；
+    //html/htm 为 R-MOZ-03 导入转换网关新增：源码里允许选中，由 ImportConverter 转成 EPUB 后再入库）
+    val bookFileRegex = Regex(
+        ".*\\.(txt|epub|umd|pdf|mobi|azw3|azw|md|markdown|html|htm)",
+        RegexOption.IGNORE_CASE
+    )
     //压缩文件支持类型
     val archiveFileRegex = Regex(".*\\.(zip|rar|7z)$", RegexOption.IGNORE_CASE)
 

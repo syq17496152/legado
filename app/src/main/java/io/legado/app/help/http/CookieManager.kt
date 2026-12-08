@@ -31,18 +31,30 @@ object CookieManager {
     fun saveResponse(response: Response) {
         val url = response.request.url
         val headers = response.headers
-        saveCookiesFromHeaders(url, headers)
+        // W1-2.4：任务上下文内的 Cookie 只落任务容器，绝不回写全局
+        val taskId = response.request.tag(AutoTaskTag::class.java)?.taskId
+        saveCookiesFromHeaders(url, headers, taskId)
     }
 
     fun saveResponse(response: Connection.Response) {
         val url = response.url().toHttpUrlOrNull() ?: return
         val headers = response.multiHeaders().toHeaders()
-        saveCookiesFromHeaders(url, headers)
+        // Jsoup 路径无 Request 载体、拿不到任务标记 ⇒ 保守写全局（与改造前一致）。
+        // 已知上限：纯 jsoup 取值的任务暂不享受任务级隔离（见 tasks 2.4 说明）。
+        saveCookiesFromHeaders(url, headers, null)
     }
 
-    private fun saveCookiesFromHeaders(url: HttpUrl, headers: Headers) {
+    private fun saveCookiesFromHeaders(url: HttpUrl, headers: Headers, taskId: String?) {
         val domain = NetworkUtils.getSubDomain(url.toString())
         val cookies = Cookie.parseAll(url, headers)
+
+        if (taskId != null) {
+            val allCookie = cookies.getString()
+            if (allCookie.isNotBlank()) {
+                TaskCookieJar.append(taskId, domain, allCookie)
+            }
+            return
+        }
 
         val sessionCookie = cookies.filter { !it.persistent }.getString()
         updateSessionCookie(domain, sessionCookie)
@@ -58,10 +70,20 @@ object CookieManager {
         val url = request.url.toString()
         val domain = NetworkUtils.getSubDomain(url)
 
-        val cookie = CookieStore.getCookie(domain)
+        // W1-2.4：任务内 = 任务容器优先（覆盖全局），全局只作为「用户手动登录」的兜底；
+        // 非任务上下文行为与改造前完全一致。
+        val taskId = request.tag(AutoTaskTag::class.java)?.taskId
+        val cookie = if (taskId != null) {
+            mergeCookies(CookieStore.getCookie(domain), TaskCookieJar.cookie(taskId, domain))
+                ?: CookieStore.getCookie(domain)
+        } else {
+            CookieStore.getCookie(domain)
+        }
         val requestCookie = request.header("Cookie")
 
-        val newCookie = mergeCookies(requestCookie, cookie) ?: return request
+        // T1-01：显式请求头优先 —— mergeCookiesToMap 是「后者覆盖前者」，
+        // 故库在前、显式在后（原实现顺序反了 ⇒ 库中过期值顶掉书源 header 的现值，登录态/校验失败）
+        val newCookie = mergeCookies(cookie, requestCookie) ?: return request
 
         kotlin.runCatching {
             return request.newBuilder()
@@ -74,10 +96,6 @@ object CookieManager {
         }
 
         return request
-    }
-
-    private fun getSessionCookieMap(domain: String): MutableMap<String, String>? {
-        return getSessionCookie(domain)?.let { CookieStore.cookieToMap(it) }
     }
 
     fun getSessionCookie(domain: String): String? {
@@ -101,31 +119,43 @@ object CookieManager {
     }
 
     fun mergeCookiesToMap(vararg cookies: String?): MutableMap<String, String> {
-        return cookies.filterNotNull().map {
-            CookieStore.cookieToMap(it)
-        }.reduce { acc, cookieMap ->
-            acc.apply { putAll(cookieMap) }
-        }
+        // 不能对过滤结果用 reduce：全部为空时 empty collection 会抛 UnsupportedOperationException
+        // （原实现遇到「库与显式 cookie 都为空」即崩，现由 CookieMergePriorityTest 锁住）
+        val result = HashMap<String, String>()
+        cookies.filterNotNull().forEach { result.putAll(CookieStore.cookieToMap(it)) }
+        return result
     }
 
     /**
      * 删除单个Cookie
+     *
+     * 写回契约（C-4）：删空必须写回空串清除存储 —— 会话层在内存、持久层在 DB + 内存镜像，
+     * 两处都要清。旧实现用 `mapToCookie(...)?.let { 写回 }`，删掉最后一个键时 mapToCookie 返回 null
+     * 导致写回被静默跳过，旧 Cookie 会在下次读取时复活（与「按键删除风控键」的承诺相悖）。
      */
     fun removeCookie(url: String, key: String) {
+        if (key.isBlank()) return
         val domain = NetworkUtils.getSubDomain(url)
 
-        getSessionCookieMap(domain)?.let {
-            it.remove(key)
-            CookieStore.mapToCookie(it)?.let { cookie ->
-                CacheManager.putMemory("${domain}_session_cookie", cookie)
+        // 与 CookieStore.replaceCookie 共用同一把锁（其读-改-写为 synchronized(this)）：
+        // 否则「删键」与「服务端 Set-Cookie 写回」交错时，旧值可把刚删掉的键覆盖回来。
+        synchronized(CookieStore) {
+            // 会话层（内存）
+            val sessionKey = "${domain}_session_cookie"
+            getSessionCookie(domain)?.let { cookie ->
+                when (val result = removeCookieKeyResult(cookie, key)) {
+                    CookieRemovalResult.Absent -> Unit
+                    CookieRemovalResult.Cleared -> CacheManager.putMemory(sessionKey, "")
+                    is CookieRemovalResult.Remaining -> CacheManager.putMemory(sessionKey, result.cookie)
+                }
             }
-        }
 
-        val cookie = getCookieNoSession(url)
-        if (cookie.isNotEmpty()) {
-            val cookieMap = CookieStore.cookieToMap(cookie).apply { remove(key) }
-            CookieStore.mapToCookie(cookieMap)?.let {
-                CookieStore.setCookie(url, it)
+            // 持久层（DB + 内存镜像）：setCookie 允许空串清除（issue7 语义）
+            val cookie = getCookieNoSession(url)
+            when (val result = removeCookieKeyResult(cookie, key)) {
+                CookieRemovalResult.Absent -> Unit
+                CookieRemovalResult.Cleared -> CookieStore.setCookie(url, "")
+                is CookieRemovalResult.Remaining -> CookieStore.setCookie(url, result.cookie)
             }
         }
     }

@@ -26,6 +26,9 @@ object PlayHistoryStore {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** 上次清理时间（进程内节流，见 [PlayHistoryRetention.PRUNE_INTERVAL_MS]）。 */
+    private var lastPruneAt = 0L
+
     /**
      * 异步保存播放进度
      *
@@ -47,6 +50,7 @@ object PlayHistoryStore {
 
         scope.launch {
             kotlin.runCatching {
+                pruneIfDue()
                 val history = PlayHistory(
                     articleUrl = articleUrl,
                     videoUrl = videoUrl,
@@ -100,6 +104,20 @@ object PlayHistoryStore {
                 AppLog.put("PlayHistoryStore: watched list failed, error=${e.javaClass.simpleName}")
             }.getOrDefault(emptySet())
         }
+
+    /**
+     * 按保留期清理过期历史（同进程节流）。
+     *
+     * 说明：只挂在 save 链路上 —— 不播放就不会产生新行，也就没有清理压力；
+     * 首次 save 必然清理一次，之后每 [PlayHistoryRetention.PRUNE_INTERVAL_MS] 至多一次。
+     */
+    @Synchronized
+    private fun pruneIfDue() {
+        val now = System.currentTimeMillis()
+        if (!PlayHistoryRetention.shouldPrune(now, lastPruneAt)) return
+        lastPruneAt = now
+        appDb.playHistoryDao.deleteBefore(PlayHistoryRetention.cutoff(now))
+    }
 
     /**
      * 异步清除指定播放历史

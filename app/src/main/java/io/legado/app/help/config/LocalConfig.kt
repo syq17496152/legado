@@ -66,21 +66,49 @@ by appCtx.getSharedPreferences("local", Context.MODE_PRIVATE) {
     val ruleHelpVersionIsLast: Boolean
         get() = isLastVersion(1, "ruleHelpVersion")
 
+    // T0-17：内置数据迁移旗标改为「只读判定 + 导入成功后显式标记」。
+    // 原 isLastVersion 读即写：进程在「旗标已写、导入未跑完」之间被杀 ⇒ 内置数据永久缺失且不再重试。
     val needUpHttpTTS: Boolean
-        get() = !isLastVersion(6, "httpTtsVersion")
+        get() = versionOf("httpTtsVersion") < 6
+
+    fun markHttpTtsDone() = markVersion("httpTtsVersion", 6)
 
     val needUpTxtTocRule: Boolean
-        get() = !isLastVersion(4, "txtTocRuleVersion")
+        get() = versionOf("txtTocRuleVersion") < 4
+
+    fun markTxtTocRuleDone() = markVersion("txtTocRuleVersion", 4)
 
     val needUpRssSources: Boolean
-        get() = !isLastVersion(7, "rssSourceVersion")
+        get() = versionOf("rssSourceVersion") < 7
+
+    fun markRssSourcesDone() = markVersion("rssSourceVersion", 7)
 
     val needUpDictRule: Boolean
-        get() = !isLastVersion(2, "needUpDictRule")
+        get() = versionOf("needUpDictRule") < 2
+
+    fun markDictRuleDone() = markVersion("needUpDictRule", 2)
 
     /** E4/F-2：选角模板内置导入旗标（per-key 独立计数器，新键从 1 起语义） */
     val needUpTtsCastingTemplates: Boolean
-        get() = !isLastVersion(1, "ttsCastingTemplatesVersion")
+        get() = versionOf("ttsCastingTemplatesVersion") < 1
+
+    fun markTtsCastingTemplatesDone() = markVersion("ttsCastingTemplatesVersion", 1)
+
+    /**
+     * T1-15：历史订阅 `updateInterval=0`（默认值）的一次性归一化旗标。
+     * 「0 = 仅手动」落地后，自动更新的老订阅若保持 0 会**永不再更新**，
+     * 故启动时把 `autoUpdate && interval<=0` 的一次性写为 24h（无 schema 变更）。
+     */
+    val needNormalizeRuleSubInterval: Boolean
+        get() = versionOf("ruleSubIntervalVersion") < 1
+
+    fun markRuleSubIntervalNormalized() = markVersion("ruleSubIntervalVersion", 1)
+
+    private fun versionOf(versionKey: String): Int = getInt(versionKey, 0)
+
+    private fun markVersion(versionKey: String, version: Int) {
+        edit { putInt(versionKey, version) }
+    }
 
     /** F4/4.4：内置高亮规则版本旗标（高亮为 SP 存储无 Room 旗标链；新增内置规则时 bump 推送老用户） */
     val needUpHighlightRules: Boolean

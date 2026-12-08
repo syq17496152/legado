@@ -61,6 +61,11 @@
 # 若保留该段会移除测试包调试日志，违背"测试包调试日志铁律"（用户裁决：禁止关闭测试包调试日志）
 # 保持js引擎调用的java类
 -keep class * extends io.legado.app.help.JsExtensions{*;}
+# W1-2.5（R-MAX-01）：上面那条只匹配**子类自己声明**的成员，不含继承成员；
+# 书源脚本按名调用 `java.xxx(...)`（AnalyzeRule 继承自 JsExtensions），
+# 基类成员若被改名或当作未引用裁掉，脚本直接抛 NoSuchMethod。
+# 注：审计脚本 scripts/audit_js_host_reachability.py 会校验此处覆盖。
+-keep class io.legado.app.help.JsExtensions{*;}
 # 数据类
 -keep class **.data.entities.**{*;}
 # hutool-core hutool-crypto

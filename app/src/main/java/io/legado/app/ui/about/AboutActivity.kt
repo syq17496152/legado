@@ -2,9 +2,6 @@ package io.legado.app.ui.about
 
 import android.graphics.Typeface
 import android.os.Bundle
-import android.text.Spannable
-import android.text.SpannableString
-import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -25,7 +22,6 @@ import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
-import io.legado.app.lib.theme.accentColor
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.components.MenuAction
@@ -60,11 +56,6 @@ class AboutActivity : BaseActivity<ViewBinding>() {
         FrameLayout(this).apply { id = R.id.fl_fragment }
     }
 
-    /** 原 `tv_app_summary`（正文文案，运行时给其中的公众号名染强调色） */
-    private val tvAppSummary: TextView by lazy {
-        TextView(this).apply { text = getString(R.string.about_description_sigma) }
-    }
-
     /** 原 `ll_about`：`layout_margin=6dp` 在 Compose 侧用 `padding(6.dp)` 承担，`padding=10dp` 在此复刻 */
     private val aboutHeader: LinearLayout by lazy {
         LinearLayout(this).apply {
@@ -81,18 +72,10 @@ class AboutActivity : BaseActivity<ViewBinding>() {
                     ).apply { gravity = Gravity.CENTER_HORIZONTAL }
                 }
             )
-            addView(
-                tvAppSummary,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
         }
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        applySummaryAccent()
         initComposeContent()
         // 组合晚于 onActivityCreated ⇒ 容器由组合托管时事务必须延到上树后（View.post 未 attach 时排入 run queue）
         flFragment.post {
@@ -138,13 +121,15 @@ class AboutActivity : BaseActivity<ViewBinding>() {
                         }
                     )
                 }
-                // ---- 原 ll_about（两块文案，整块 View 子树原样托管）----
+                // ---- 原 ll_about（App 名）----
                 AndroidView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(6.dp),
                     factory = { aboutHeader }
                 )
+                // ---- AD-01/1.2：定位句 + 四条承诺（从 AboutFragment footer 上移，渲染于头部与列表之间）----
+                AboutPositioningBlock()
                 // ---- 原 fl_fragment（高度语义与原 match_parent 一致）----
                 AndroidView(
                     modifier = Modifier
@@ -154,27 +139,5 @@ class AboutActivity : BaseActivity<ViewBinding>() {
                 )
             }
         }
-    }
-
-    /**
-     * 原实现把正文里的公众号名染成主题强调色。
-     *
-     * 差异说明（无行为变化）：原代码用 `runCatching` 包住 `setSpan(start, start + len)`，`indexOf` 返回 -1
-     * 时会抛 `IndexOutOfBoundsException` 被静默吞掉；这里显式判 `start >= 0` ⇒ 结果相同且不再构造无效异常。
-     */
-    private fun applySummaryAccent() {
-        val summary = getString(R.string.about_description_sigma)
-        val gzh = getString(R.string.legado_gzh)
-        val spannableString = SpannableString(summary)
-        val start = spannableString.indexOf(gzh)
-        if (start >= 0) {
-            spannableString.setSpan(
-                ForegroundColorSpan(accentColor),
-                start,
-                start + gzh.length,
-                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-            )
-        }
-        tvAppSummary.text = spannableString
     }
 }

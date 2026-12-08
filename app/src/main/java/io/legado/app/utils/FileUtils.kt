@@ -165,7 +165,9 @@ object FileUtils {
         }
         for (dir in dirs) {
             val file = dir.absoluteFile
-            if (!excludeDirs1.contentDeepToString().contains(file.name)) {
+            // 修复：原实现用 `excludeDirs1.contentDeepToString().contains(file.name)` 做子串匹配，
+            // 排除 "dir" 会误伤 "mydir"/"dir2"，且空串会排除全部目录；改为精确成员匹配。
+            if (!excludeDirs1.contains(file.name)) {
                 dirList.add(file)
             }
         }
@@ -273,10 +275,10 @@ object FileUtils {
     fun listFiles(startDirPath: String, allowExtensions: Array<String>?): Array<File>? {
         val file = File(startDirPath)
         return file.listFiles { _, name ->
-            //返回当前目录所有以某些扩展名结尾的文件
-            val extension = getExtension(name)
-            allowExtensions?.contentDeepToString()?.contains(extension) == true
-                    || allowExtensions == null
+            // 修复：原实现用 `allowExtensions.contentDeepToString().contains(extension)` 做子串匹配，
+            // 允许 "epub" 时会把后缀 "ep"/"pub"/"u" 也放行；改为精确匹配（扩展名按惯例忽略大小写）。
+            allowExtensions == null ||
+                    allowExtensions.any { it.equals(getExtension(name), ignoreCase = true) }
         }
     }
 
@@ -724,11 +726,9 @@ object FileUtils {
                 } else if (f1.isFile && f2.isDirectory) {
                     1
                 } else {
-                    if (f1.length() < f2.length()) {
-                        -1
-                    } else {
-                        1
-                    }
+                    // 2026-12-02：相等时必须返回 0。原实现相等也返回 1，违反 Comparator 契约，
+                    // 大目录按尺寸排序时 TimSort 可能抛 “Comparison method violates its general contract!”。
+                    f1.length().compareTo(f2.length())
                 }
             }
         }
@@ -750,11 +750,8 @@ object FileUtils {
                 } else if (f1.isFile && f2.isDirectory) {
                     1
                 } else {
-                    if (f1.lastModified() > f2.lastModified()) {
-                        -1
-                    } else {
-                        1
-                    }
+                    // 2026-12-02：同上，相等返回 0；保持“新的在前”的降序语义。
+                    f2.lastModified().compareTo(f1.lastModified())
                 }
             }
         }

@@ -1,5 +1,6 @@
 package io.legado.app.ui.mcp
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -14,6 +15,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -38,21 +42,25 @@ import io.legado.app.web.mcp.McpConfirmGate
  */
 class McpConfirmActivity : AppCompatActivity() {
 
+    // singleTop 下一次请求可能复用本实例（onNewIntent），文案与请求 id 必须是可观察状态
+    private var confirmTitle by mutableStateOf("")
+    private var confirmMessage by mutableStateOf("")
+    private var confirmRequestId by mutableStateOf("")
+
     override fun onCreate(savedInstanceState: Bundle?) {
         initLegadoComposeTheme()
         super.onCreate(savedInstanceState)
         // 返回键兜底：视为拒绝，避免闸门挂起到超时
         onBackPressedDispatcher.addCallback(this) { reject() }
 
-        val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
-        val message = intent.getStringExtra(EXTRA_MESSAGE).orEmpty()
+        bindIntent(intent)
 
         setLegadoContent {
             McpConfirmDialog(
-                title = title,
-                message = message,
+                title = confirmTitle,
+                message = confirmMessage,
                 onConfirm = {
-                    McpConfirmGate.resolve(true)
+                    McpConfirmGate.resolve(confirmRequestId, true)
                     finish()
                 },
                 onDismiss = { reject() },
@@ -60,15 +68,29 @@ class McpConfirmActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // 刷新为新请求的文案与 id，避免用户对着旧文案批准新请求
+        bindIntent(intent)
+    }
+
+    private fun bindIntent(intent: Intent?) {
+        confirmTitle = intent?.getStringExtra(EXTRA_TITLE).orEmpty()
+        confirmMessage = intent?.getStringExtra(EXTRA_MESSAGE).orEmpty()
+        confirmRequestId = intent?.getStringExtra(EXTRA_REQUEST_ID).orEmpty()
+    }
+
     /** 拒绝路径统一出口（拒绝按钮 / 返回键 / 点外部取消）。 */
     private fun reject() {
-        McpConfirmGate.resolve(false)
+        McpConfirmGate.resolve(confirmRequestId, false)
         finish()
     }
 
     companion object {
         const val EXTRA_TITLE = "mcp_confirm_title"
         const val EXTRA_MESSAGE = "mcp_confirm_message"
+        const val EXTRA_REQUEST_ID = "mcp_confirm_request_id"
     }
 }
 

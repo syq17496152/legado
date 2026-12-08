@@ -26,20 +26,20 @@ interface BookSourceDao {
     @Query(
         """select bp.*
         from book_sources b join book_sources_part bp on b.bookSourceUrl = bp.bookSourceUrl 
-        where b.bookSourceName like '%' || :searchKey || '%'
-        or b.bookSourceGroup like '%' || :searchKey || '%'
-        or b.bookSourceUrl like '%' || :searchKey || '%'
-        or b.bookSourceComment like '%' || :searchKey || '%' 
+        where instr(lower(b.bookSourceName), lower(:searchKey)) > 0
+        or instr(lower(b.bookSourceGroup), lower(:searchKey)) > 0
+        or instr(lower(b.bookSourceUrl), lower(:searchKey)) > 0
+        or instr(lower(b.bookSourceComment), lower(:searchKey)) > 0
         order by b.customOrder asc"""
     )
     fun flowSearch(searchKey: String): Flow<List<BookSourcePart>>
 
     @Query(
         """select * from book_sources 
-        where bookSourceName like '%' || :searchKey || '%'
-        or bookSourceGroup like '%' || :searchKey || '%'
-        or bookSourceUrl like '%' || :searchKey || '%'
-        or bookSourceComment like '%' || :searchKey || '%' 
+        where instr(lower(bookSourceName), lower(:searchKey)) > 0
+        or instr(lower(bookSourceGroup), lower(:searchKey)) > 0
+        or instr(lower(bookSourceUrl), lower(:searchKey)) > 0
+        or instr(lower(bookSourceComment), lower(:searchKey)) > 0
         order by customOrder asc"""
     )
     fun search(searchKey: String): List<BookSource>
@@ -48,10 +48,10 @@ interface BookSourceDao {
         """select bp.*
         from book_sources b join book_sources_part bp on b.bookSourceUrl = bp.bookSourceUrl 
         where b.enabled = 1 
-        and (b.bookSourceName like '%' || :searchKey || '%' 
-        or b.bookSourceGroup like '%' || :searchKey || '%' 
-        or b.bookSourceUrl like '%' || :searchKey || '%'  
-        or b.bookSourceComment like '%' || :searchKey || '%')
+        and (instr(lower(b.bookSourceName), lower(:searchKey)) > 0
+        or instr(lower(b.bookSourceGroup), lower(:searchKey)) > 0
+        or instr(lower(b.bookSourceUrl), lower(:searchKey)) > 0
+        or instr(lower(b.bookSourceComment), lower(:searchKey)) > 0)
         order by b.customOrder asc"""
     )
     fun flowSearchEnabled(searchKey: String): Flow<List<BookSourcePart>>
@@ -106,8 +106,8 @@ interface BookSourceDao {
         """select * from book_sources_part
         where enabledExplore = 1 and hasExploreUrl = 1
         and bookSourceType = :type
-        and (bookSourceName like '%' || :searchKey || '%'
-            or bookSourceGroup like '%' || :searchKey || '%')
+        and (instr(lower(bookSourceName), lower(:searchKey)) > 0
+            or instr(lower(bookSourceGroup), lower(:searchKey)) > 0)
         order by customOrder asc"""
     )
     fun flowExploreByTypeSearch(type: Int, searchKey: String): Flow<List<BookSourcePart>>
@@ -122,10 +122,10 @@ interface BookSourceDao {
         """select bp.*
         from book_sources b join book_sources_part bp on b.bookSourceUrl = bp.bookSourceUrl
         where bp.bookSourceType = :type
-        and (b.bookSourceName like '%' || :searchKey || '%'
-            or b.bookSourceGroup like '%' || :searchKey || '%'
-            or b.bookSourceUrl like '%' || :searchKey || '%'
-            or b.bookSourceComment like '%' || :searchKey || '%')
+        and (instr(lower(b.bookSourceName), lower(:searchKey)) > 0
+            or instr(lower(b.bookSourceGroup), lower(:searchKey)) > 0
+            or instr(lower(b.bookSourceUrl), lower(:searchKey)) > 0
+            or instr(lower(b.bookSourceComment), lower(:searchKey)) > 0)
         order by bp.customOrder asc"""
     )
     fun flowByTypeSearch(type: Int, searchKey: String): Flow<List<BookSourcePart>>
@@ -137,10 +137,10 @@ interface BookSourceDao {
             or bp.bookSourceGroup like :group || ',%'
             or bp.bookSourceGroup like  '%,' || :group
             or bp.bookSourceGroup like  '%,' || :group || ',%')
-        and (b.bookSourceName like '%' || :searchKey || '%'
-            or b.bookSourceGroup like '%' || :searchKey || '%'
-            or b.bookSourceUrl like '%' || :searchKey || '%'
-            or b.bookSourceComment like '%' || :searchKey || '%')
+        and (instr(lower(b.bookSourceName), lower(:searchKey)) > 0
+            or instr(lower(b.bookSourceGroup), lower(:searchKey)) > 0
+            or instr(lower(b.bookSourceUrl), lower(:searchKey)) > 0
+            or instr(lower(b.bookSourceComment), lower(:searchKey)) > 0)
         order by bp.customOrder asc"""
     )
     fun flowGroupSearchExact(group: String, searchKey: String): Flow<List<BookSourcePart>>
@@ -162,8 +162,8 @@ interface BookSourceDao {
         """select * from book_sources_part 
         where enabledExplore = 1 
         and hasExploreUrl = 1 
-        and (bookSourceGroup like '%' || :key || '%' 
-            or bookSourceName like '%' || :key || '%') 
+        and (instr(lower(bookSourceGroup), lower(:key)) > 0
+            or instr(lower(bookSourceName), lower(:key)) > 0)
         order by customOrder asc"""
     )
     fun flowExplore(key: String): Flow<List<BookSourcePart>>

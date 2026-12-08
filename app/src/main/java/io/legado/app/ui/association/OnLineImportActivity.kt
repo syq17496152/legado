@@ -13,9 +13,9 @@ import androidx.viewbinding.ViewBinding
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.base.composeShell
-import io.legado.app.data.appDb
 import io.legado.app.help.config.BubblePackageManager
 import io.legado.app.model.ReadBook
+import io.legado.app.service.kernel.RuleKernel
 import io.legado.app.ui.book.read.config.ParagraphRuleManageActivity
 import io.legado.app.ui.config.BubbleManageActivity
 import io.legado.app.ui.theme.LegadoTheme
@@ -304,7 +304,7 @@ class OnLineImportActivity :
         lifecycleScope.launch {
             try {
                 val inspection = withContext(IO) {
-                    ParagraphRulePackageImporter(appDb).inspect(download.file)
+                    RuleKernel.inspectParagraphRulePackage(download.file)
                 }
                 if (isFinishing || isDestroyed) {
                     discardPendingDownload(download, finishActivity = false)
@@ -409,7 +409,7 @@ class OnLineImportActivity :
                         val inspection = paragraphInspection
                             ?: throw IllegalStateException("Paragraph rule package was not prepared")
                         val result = withContext(IO) {
-                            ParagraphRulePackageImporter(appDb).import(inspection, paragraphStrategy)
+                            RuleKernel.importParagraphRulePackage(inspection, paragraphStrategy)
                         }
                         runCatching {
                             ReadBook.invalidateParagraphRuleLayout()

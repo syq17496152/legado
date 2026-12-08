@@ -39,6 +39,23 @@ object CoverCollectionManager {
     private var nightCache: List<Collection>? = null
     private val assignmentCache = hashMapOf<String, MutableList<Assignment>>()
 
+    /**
+     * 索引「读-改-写」互斥锁。
+     *
+     * create/update/delete/import 都是 loadIndex → 修改 → saveIndex；无锁时并发操作会互相覆盖
+     * （后写者把先写者的新增/删除丢掉）。这里只包住短时文件 IO，不做长任务占锁。
+     */
+    private val indexLock = Any()
+
+    private fun <T> mutateIndex(isNight: Boolean, block: (MutableList<Collection>) -> T): T {
+        return synchronized(indexLock) {
+            val list = loadIndex(isNight).toMutableList()
+            val result = block(list)
+            saveIndex(isNight, list)
+            result
+        }
+    }
+
     val rootDir: File
         get() = appCtx.externalFiles.getFile("coverCollections")
 
@@ -125,16 +142,22 @@ object CoverCollectionManager {
 
     suspend fun create(name: String, isNight: Boolean): Collection = withContext(IO) {
         val cleanName = name.trim().ifBlank { if (isNight) "Night collection" else "Day collection" }
-        val collection = Collection(
-            id = UUID.randomUUID().toString(),
-            name = cleanName,
-            dirName = uniqueDirName(isNight, cleanName.normalizeFileName().ifBlank { System.currentTimeMillis().toString() }),
-            isNight = isNight,
-            updatedAt = System.currentTimeMillis()
-        )
-        collectionDir(collection).mkdirs()
-        saveIndex(isNight, loadIndex(isNight) + collection)
-        collection
+        // 目录唯一性与索引写入必须在同一临界区：否则两个并发创建可能取到同一 dirName 并互相覆盖索引
+        mutateIndex(isNight) { list ->
+            val collection = Collection(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                dirName = uniqueDirName(
+                    isNight,
+                    cleanName.normalizeFileName().ifBlank { System.currentTimeMillis().toString() }
+                ),
+                isNight = isNight,
+                updatedAt = System.currentTimeMillis()
+            )
+            collectionDir(collection).mkdirs()
+            list.add(collection)
+            collection
+        }
     }
 
     suspend fun importZip(context: Context, zipFile: File, isNight: Boolean): Collection = withContext(IO) {
@@ -211,14 +234,14 @@ object CoverCollectionManager {
     }
 
     suspend fun update(collection: Collection): Collection = withContext(IO) {
-        val list = loadIndex(collection.isNight).toMutableList()
-        val index = list.indexOfFirst { it.id == collection.id }
-        if (index >= 0) {
-            list[index] = collection
-        } else {
-            list.add(collection)
+        mutateIndex(collection.isNight) { list ->
+            val index = list.indexOfFirst { it.id == collection.id }
+            if (index >= 0) {
+                list[index] = collection
+            } else {
+                list.add(collection)
+            }
         }
-        saveIndex(collection.isNight, list)
         collection
     }
 
@@ -228,9 +251,9 @@ object CoverCollectionManager {
 
     suspend fun deleteLocal(entry: Entry) = withContext(IO) {
         val collection = entry.collection
-        saveIndex(collection.isNight, loadIndex(collection.isNight).filterNot {
-            it.id == collection.id || it.dirName == entry.dirName
-        })
+        mutateIndex(collection.isNight) { list ->
+            list.removeAll { it.id == collection.id || it.dirName == entry.dirName }
+        }
         FileUtils.delete(entry.localDir ?: collectionDir(collection), deleteRootDir = true)
         clearAssignments(collection.id)
         clearSelectedIfNeeded(collection)
@@ -385,10 +408,7 @@ object CoverCollectionManager {
             targetDir.mkdirs()
             val imagesDir = targetDir.getFile("images").apply { mkdirs() }
             val candidateFiles = if (packageFile != null) {
-                rawCollection.images.mapNotNull { value ->
-                    val file = File(value)
-                    if (file.isAbsolute) file else File(packageRoot, value)
-                }
+                rawCollection.images.mapNotNull { value -> resolvePackageImage(packageRoot, value) }
             } else {
                 unzipDir.walkTopDown().filter { it.isFile && it.extension.lowercase() in imageExtensions }.toList()
             }
@@ -410,7 +430,10 @@ object CoverCollectionManager {
                 images = images,
                 updatedAt = if (remoteUpdatedAt > 0L) remoteUpdatedAt else System.currentTimeMillis()
             )
-            saveIndex(isNight, loadIndex(isNight).filterNot { it.dirName == dirName || it.id == collection.id } + collection)
+            mutateIndex(isNight) { list ->
+                list.removeAll { it.dirName == dirName || it.id == collection.id }
+                list.add(collection)
+            }
             Entry(collection, Source.LOCAL, targetDir, remoteUpdatedAt)
         } finally {
             FileUtils.delete(unzipDir, deleteRootDir = true)
@@ -540,6 +563,9 @@ object CoverCollectionManager {
     private fun loadIndex(isNight: Boolean): List<Collection> {
         (if (isNight) nightCache else dayCache)?.let { return it }
         val file = indexFile(isNight)
+        // 崩溃窗口恢复：索引已挪到 backup 但 staging 未安装时，若直接按「文件不存在」返回空表，
+        // 之后任意一次保存都会把空表写回 ⇒ 用户集合列表整体消失。先让 AtomicTextFileStore 恢复。
+        AtomicTextFileStore(file).recoverInterruptedCommit()
         if (!file.exists()) return emptyList()
         val list = GSON.fromJsonArray<Collection>(file.readText()).getOrDefault(emptyList())
             .map { collection ->
@@ -556,7 +582,7 @@ object CoverCollectionManager {
     private fun saveIndex(isNight: Boolean, list: List<Collection>) {
         val file = indexFile(isNight)
         file.parentFile?.mkdirs()
-        file.writeText(GSON.toJson(list))
+        writeJsonFileAtomically(file, GSON.toJson(list))
         if (isNight) {
             nightCache = list
         } else {
@@ -626,6 +652,8 @@ object CoverCollectionManager {
     }
 
     private fun saveAssignments(collectionId: String, assignments: List<Assignment>) {
+        // 顺序分配表只是「按书稳定选图」的辅助状态（丢失仅重新洗牌），且会在封面渲染热路径被调用；
+        // 这里保持普通写，不引入 fsync/回读开销（索引文件才需要原子写）。
         assignmentsFile(collectionId).writeText(GSON.toJson(assignments))
     }
 
@@ -686,4 +714,38 @@ object CoverCollectionManager {
         val bookUrl: String = "",
         val index: Int = 0
     )
+}
+
+/**
+ * 原子写 JSON（封面集合索引）。
+ *
+ * 为什么必须原子：索引文件是用户封面集合的唯一清单，普通 `writeText` 在进程被杀/掉电时
+ * 会留下半截 JSON；读取侧 `fromJsonArray(...).getOrDefault(emptyList())` 会静默得到空列表，
+ * 随后任何一次保存都会把空列表写回 ⇒ 集合列表整体「消失」（与第67批缓存索引同类缺陷）。
+ * 复用全仓统一的 [AtomicTextFileStore]（staging → 校验 → 原子替换）。
+ */
+internal fun writeJsonFileAtomically(file: File, json: String) {
+    AtomicTextFileStore(file).writeVerified(json) { it == json }
+}
+
+/**
+ * 包内图片路径解析：只接受**位于包根目录之内**的真实文件。
+ *
+ * 旧实现 `File(value).isAbsolute ? file : File(packageRoot, value)` 会信任包内 `collection.json`
+ * 里的任意绝对路径（以及 `../` 逃逸）⇒ 恶意/损坏的集合包可把 App 可读的任意文件复制进集合目录。
+ * 导出侧只写 `images/<name>` 相对路径，故按包根做 canonical 包含判定不会影响正常包。
+ *
+ * @return 包根内的图片文件；越界、缺失、非法路径一律 null（调用方跳过该条目）
+ */
+internal fun resolvePackageImage(packageRoot: File, value: String): File? {
+    if (value.isBlank()) return null
+    val base = runCatching { packageRoot.canonicalFile }.getOrNull() ?: return null
+    val candidate = if (File(value).isAbsolute || value.startsWith("/")) {
+        File(value)
+    } else {
+        File(packageRoot, value)
+    }
+    val canonical = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+    val inside = canonical.path.startsWith(base.path + File.separator)
+    return canonical.takeIf { inside && it.isFile }
 }

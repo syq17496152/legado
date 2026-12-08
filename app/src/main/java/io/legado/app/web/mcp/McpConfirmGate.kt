@@ -7,6 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import splitties.init.appCtx
+import java.util.UUID
 
 /**
  * MCP 端侧确认闸门（Web/MCP 产品化二期 · REQ-2-501）。
@@ -25,39 +26,29 @@ object McpConfirmGate {
     /** 静默期（毫秒）：超过此时长未获端侧确认，视为「拒绝」。 */
     const val TIMEOUT_MS = 60_000L
 
-    /** 串行化 [deferred] 的读写，保证「同一时刻仅一个待确认请求」。 */
-    private val lock = Any()
-
-    /** 当前待确认请求的承载（无待确认请求时为 null）。 */
-    @Volatile
-    private var deferred: CompletableDeferred<Boolean>? = null
+    /** 会话表：确认结果按 requestId 绑定，杜绝超时后迟到点击串到新请求。 */
+    private val sessions = McpConfirmSessions()
 
     /** 当前是否有待确认请求（供并发验证：挂起期间其它工具调用不受阻）。 */
     val pending: Boolean
-        get() = deferred != null
+        get() = sessions.isPending
 
     /**
      * 挂起等待端侧人工确认。
      *
+     * @param requestId 调用身份（缺省生成随机值）；确认结果只回传给同 id 的请求。
      * @return true=用户点了确认；false=用户拒绝、超时、拉起失败或已有其它待确认请求（后到者直接拒绝）。
      */
     suspend fun requestConfirm(
         title: String,
         message: String,
         timeoutMs: Long = TIMEOUT_MS,
+        requestId: String = UUID.randomUUID().toString(),
     ): Boolean {
         val gate = CompletableDeferred<Boolean>()
         // 并发保护：同一时刻只允许一个待确认请求；已有 pending 时后到请求直接拒绝，
         // 既不排队堆积，也不留下悬挂的 deferred。
-        val accepted = synchronized(lock) {
-            if (deferred != null) {
-                false
-            } else {
-                deferred = gate
-                true
-            }
-        }
-        if (!accepted) return false
+        if (!sessions.begin(requestId, gate)) return false
 
         val launched = try {
             appCtx.startActivity(
@@ -66,6 +57,7 @@ object McpConfirmGate {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     putExtra(McpConfirmActivity.EXTRA_TITLE, title)
                     putExtra(McpConfirmActivity.EXTRA_MESSAGE, message)
+                    putExtra(McpConfirmActivity.EXTRA_REQUEST_ID, requestId)
                 }
             )
             true
@@ -76,7 +68,7 @@ object McpConfirmGate {
         }
 
         if (!launched) {
-            clearIfCurrent(gate)
+            sessions.clear(requestId)
             return false
         }
 
@@ -87,23 +79,16 @@ object McpConfirmGate {
             AppLog.put("MCP 端侧确认：等待超时，按拒绝处理")
             false
         } finally {
-            clearIfCurrent(gate)
+            sessions.clear(requestId)
         }
     }
 
-    /** 由 [McpConfirmActivity] 回调（用户点确认/拒绝）。 */
-    fun resolve(approved: Boolean) {
-        synchronized(lock) {
-            deferred?.complete(approved)
-        }
-    }
-
-    /** 清理当前请求承载（仅当仍指向本次 gate 时，避免误清后续请求）。 */
-    private fun clearIfCurrent(gate: CompletableDeferred<Boolean>) {
-        synchronized(lock) {
-            if (deferred === gate) {
-                deferred = null
-            }
-        }
+    /**
+     * 由 [McpConfirmActivity] 回调（用户点确认/拒绝）。
+     *
+     * @return 是否命中当前待确认请求；id 不匹配/已消费返回 false（迟到确认不产生放行）。
+     */
+    fun resolve(requestId: String, approved: Boolean): Boolean {
+        return sessions.resolve(requestId, approved)
     }
 }

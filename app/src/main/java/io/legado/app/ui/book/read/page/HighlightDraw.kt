@@ -1,12 +1,18 @@
 package io.legado.app.ui.book.read.page
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import io.legado.app.help.HighlightGeometry
+import io.legado.app.help.HighlightNinePatch
 import io.legado.app.help.HighlightStyle
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.utils.dpToPx
@@ -30,6 +36,87 @@ object HighlightDraw {
     /** R1a：胶囊填充用（端部两半径可不同，需 8 值 radii 版本） */
     private val fillPath = Path()
     private val fillRect = RectF()
+
+    // R-03：背景图绘制复用（避免每帧 new BitmapShader / Rect）
+    private val bgPaint by lazy {
+        Paint().apply {
+            isAntiAlias = true
+            isFilterBitmap = true
+        }
+    }
+    private val bgShaderPaint by lazy {
+        Paint().apply {
+            isAntiAlias = true
+            isFilterBitmap = true
+        }
+    }
+    private val bgSrc = Rect()
+    private val bgDst = RectF()
+    private val bgMatrix = Matrix()
+
+    /**
+     * R-03：绘制背景图（四种 fit 模式）。
+     *
+     * @param dst 已含外扩的目标框（调用方按 [HighlightNinePatch.expand] 算好）
+     */
+    fun drawBgImage(canvas: Canvas, bitmap: Bitmap, dst: HighlightNinePatch.Rect, style: HighlightStyle) {
+        if (dst.isEmpty || bitmap.isRecycled) return
+        // fill 非 0 时按其 alpha 混色（背景图是纹理层，fill 是色调层）
+        bgPaint.alpha = 255
+        bgShaderPaint.alpha = 255
+        when (style.resolvedBgImageFit) {
+            HighlightStyle.BgFit.TILE -> {
+                val shader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                val scale = style.resolvedBgImageScale
+                if (scale != 1f) {
+                    bgMatrix.reset()
+                    bgMatrix.setScale(scale, scale)
+                    shader.setLocalMatrix(bgMatrix)
+                }
+                bgShaderPaint.shader = shader
+                canvas.drawRect(dst.left, dst.top, dst.right, dst.bottom, bgShaderPaint)
+                // 解除 shader 引用，避免 Paint 长期持有 Bitmap 造成缓存无法回收
+                bgShaderPaint.shader = null
+            }
+
+            HighlightStyle.BgFit.STRETCH -> {
+                val patches = HighlightNinePatch.stretchPatches(
+                    bitmap.width.toFloat(), bitmap.height.toFloat(),
+                    dst, style.resolvedBgImageInset, style.resolvedBgImageScale
+                )
+                for (patch in patches) {
+                    setSrcRect(patch.src)
+                    bgDst.set(patch.dst.left, patch.dst.top, patch.dst.right, patch.dst.bottom)
+                    canvas.drawBitmap(bitmap, bgSrc, bgDst, bgPaint)
+                }
+            }
+
+            HighlightStyle.BgFit.CENTER_CROP -> {
+                val src = HighlightNinePatch.centerCropSrcRect(
+                    bitmap.width.toFloat(), bitmap.height.toFloat(), dst.width, dst.height
+                )
+                setSrcRect(src)
+                bgDst.set(dst.left, dst.top, dst.right, dst.bottom)
+                canvas.drawBitmap(bitmap, bgSrc, bgDst, bgPaint)
+            }
+
+            else -> {
+                // FIT_CENTER：完整显示居中（可能留白）
+                val target = HighlightNinePatch.fitCenterDstRect(
+                    bitmap.width.toFloat(), bitmap.height.toFloat(), dst
+                )
+                bgDst.set(target.left, target.top, target.right, target.bottom)
+                canvas.drawBitmap(bitmap, null, bgDst, bgPaint)
+            }
+        }
+    }
+
+    /** 源图矩形转整型（右/下边界至少比左/上大 1，防取整后宽高为 0 导致不绘制） */
+    private fun setSrcRect(src: HighlightNinePatch.Rect) {
+        val l = src.left.toInt()
+        val t = src.top.toInt()
+        bgSrc.set(l, t, maxOf(src.right.toInt(), l + 1), maxOf(src.bottom.toInt(), t + 1))
+    }
 
     private fun lineWidth() = 1.5f.dpToPx()
 

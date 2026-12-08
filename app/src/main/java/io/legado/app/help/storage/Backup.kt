@@ -24,10 +24,12 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.lib.cloud.CloudStorageType
+import io.legado.app.lib.cloud.S3ContainerManager
 import io.legado.app.model.BookCover
 import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
 import io.legado.app.ui.book.read.config.HighlightRuleStore
 import io.legado.app.data.repository.CoverGalleryRepository
+import io.legado.app.utils.FileDoc
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.LogUtils
@@ -41,6 +43,7 @@ import io.legado.app.utils.getPrefString
 import io.legado.app.utils.getSharedPreferences
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.normalizeFileName
+import io.legado.app.utils.openInputStream
 import io.legado.app.utils.openOutputStream
 import io.legado.app.utils.outputStream
 import io.legado.app.utils.writeToOutputStream
@@ -53,6 +56,7 @@ import splitties.init.appCtx
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -174,6 +178,33 @@ object Backup {
         val runtimeCaches = getRuntimeSourceCaches()
         FileUtils.createFileIfNotExist(rootPath + File.separator + runtimeSourceCacheFileName)
             .writeText(GSON.toJson(runtimeCaches))
+    }
+
+    /**
+     * W4-5.1（D4 / U-P0-2）：把排版配置引用的字体文件平铺备份到根目录。
+     *
+     * 与 `ReadBookConfig.normalizeForBackup` 的**纯文件名**口径配对：恢复侧
+     * `Restore.restoreReadFonts` 拷回 `externalFiles/font/` 后，`initConfigs()` 即可解析到。
+     * 同名不同源只备份首个（与 `ReadBookConfig.import` 按文件名落盘一致）。
+     */
+    internal fun stageFontFiles(rootPath: String) {
+        val entries = BackupFontFiles.plan(
+            paths = ReadBookConfig.getUsedFontPaths(),
+            docName = { path -> FileDoc.fromFile(path).name },
+            // content URI 在拷入时再真正打开；文件路径直接判定可读性
+            exists = { path -> if (path.isContentScheme()) true else File(path).isFile }
+        )
+        entries.forEach { entry ->
+            kotlin.runCatching {
+                FileDoc.fromFile(entry.path).openInputStream().getOrNull()?.use { input ->
+                    File(rootPath, entry.name).outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }.onFailure {
+                LogUtils.d(TAG, "字体备份失败: ${entry.name}")
+            }
+        }
     }
 
     /**
@@ -394,10 +425,12 @@ object Backup {
         Coroutine.async {
             // R9：与恢复共用跨流程共享锁，避免定时备份与恢复并发清空工作目录
             BackupRestoreLock.withStorageLock {
-                // R16：先看云端最近备份（跨设备判据）；查询失败/未配置时回退原精确文件名判据
+                // R16 + T1-37：统一取云端最近备份（AppCloudStorage 覆盖 S3/WebDAV 双栈）；
+                // 查询失败（null）时 lastModify=0 ⇒ 不跳过，回退「当天前缀」判据
                 val now = System.currentTimeMillis()
-                val cloudLastModify = kotlin.runCatching { AppWebDav.lastBackUp() }
-                    .getOrNull()?.getOrNull()?.lastModify ?: 0L
+                val latestCloud = kotlin.runCatching { AppCloudStorage.lastBackup() }
+                    .getOrNull()?.getOrNull()
+                val cloudLastModify = latestCloud?.lastModify ?: 0L
                 if (AutoBackupDecision.shouldSkipByCloudLastModify(cloudLastModify, now)) {
                     // 禁止把未来时间写进本地戳（防设备时间漂移导致此后长期不备份）
                     LocalConfig.lastBackup =
@@ -407,7 +440,13 @@ object Backup {
                 }
                 if (shouldBackup()) {
                     val backupZipFileName = getNowZipFileName()
-                    if (!AppCloudStorage.hasBackup(backupZipFileName)) {
+                    // T1-37：文件名含设备名 ⇒ 跨设备精确名永不相等，兜底改为「当天已有任意设备备份」
+                    val todayPrefix = "backup" + SimpleDateFormat(
+                        "yyyy-MM-dd", Locale.getDefault()
+                    ).format(Date())
+                    val hasTodayBackup =
+                        AutoBackupDecision.matchesDayPrefix(latestCloud?.displayName, todayPrefix)
+                    if (!hasTodayBackup && !AppCloudStorage.hasBackup(backupZipFileName)) {
                         backup(context, AppConfig.backupPath)
                     } else {
                         LocalConfig.lastBackup = System.currentTimeMillis()
@@ -447,11 +486,17 @@ object Backup {
         uploadWebDavFallback: Boolean = false
     ) {
         LogUtils.d(TAG, "开始备份 path:$path")
-        LocalConfig.lastBackup = System.currentTimeMillis()
+        // 「最近备份时间」只在备份真正成功后写入（见本函数末尾）：原实现首行就写，
+        // 任何失败（未选内容/加密/打包/写盘）都会让自动备份 24h 内误判「已完成」而静默跳过。
         val aes = BackupAES()
         FileUtils.delete(backupPath)
 
         val selectedFiles = BackupSelectorConfig.getSelectedFileNames()
+
+        // NB-04：空选择必须拒绝 —— 否则会打包出一个空 ZIP 并覆盖既有备份（不可逆）
+        if (selectedFiles.isEmpty()) {
+            throw NoStackTraceException("未选择任何备份内容，已取消本次备份")
+        }
 
         // 数据库导出
         if (selectedFiles.contains("bookshelf.json")) {
@@ -541,12 +586,14 @@ object Backup {
         // 服务器配置加密存储
         if (selectedFiles.contains("servers.json")) {
             GSON.toJson(appDb.serverDao.all).let { json ->
-                aes.runCatching {
+                // T0-12：加密失败必须**中止备份**，不得回落明文（服务器配置含账号/密码）
+                val encrypted = aes.runCatching {
                     encryptBase64(json)
-                }.getOrDefault(json).let {
-                    FileUtils.createFileIfNotExist(backupPath + File.separator + "servers.json")
-                        .writeText(it)
+                }.getOrElse {
+                    throw NoStackTraceException("服务器配置加密失败，已中止备份（不落明文）")
                 }
+                FileUtils.createFileIfNotExist(backupPath + File.separator + "servers.json")
+                    .writeText(encrypted)
             }
         }
 
@@ -601,9 +648,19 @@ object Backup {
                     if (BackupConfig.keyIsNotIgnore(key)) {
                         when (key) {
                             PreferKey.webDavPassword -> {
-                                edit.putString(key, aes.runCatching {
+                                // T0-12：口令加密失败同样中止（原 getOrDefault 会把明文写进备份包）
+                                val encrypted = aes.runCatching {
                                     encryptBase64(value.toString())
-                                }.getOrDefault(value.toString()))
+                                }.getOrElse {
+                                    throw NoStackTraceException("WebDAV 口令加密失败，已中止备份（不落明文）")
+                                }
+                                edit.putString(key, encrypted)
+                            }
+
+                            PreferKey.s3Containers -> {
+                                // AD-16：多容器 JSON 内含 secretKey/sessionToken，原实现整串原样入包
+                                // ⇒ 备份包扩散即可冒用云存储。写包前清空密钥、保留容器壳。
+                                edit.putString(key, S3ContainerManager.sanitizeForBackup(value.toString()))
                             }
 
                             else -> when (value) {
@@ -645,6 +702,12 @@ object Backup {
         // 背景图片、高亮规则背景、书源运行数据、书籍缓存
         if (selectedFiles.contains(READ_BG_DIR)) {
             stageBackgroundImageFiles(backupPath)
+        }
+        // W4-5.1：阅读字体本体（readConfig / shareReadConfig 里记录的字体）
+        if (selectedFiles.contains(ReadBookConfig.configFileName) ||
+            selectedFiles.contains(ReadBookConfig.shareConfigFileName)
+        ) {
+            stageFontFiles(backupPath)
         }
         // NEW-51（2026-10-16）：朗读配乐/音效（条目键即目录名，与 `bg` 同口径；
         // 元数据 JSON + 音频目录由 stageReadAloudBgm 一并写出）
@@ -732,6 +795,9 @@ object Backup {
 
         currentCoroutineContext().ensureActive()
 
+        // 全部落盘/上传成功后才记录备份完成时间（失败路径已在上面抛出，不会走到这里）
+        LocalConfig.lastBackup = System.currentTimeMillis()
+
         AppCloudStorage.upBgs(getBackgroundImageFiles().toTypedArray())
     }
 
@@ -765,37 +831,62 @@ object Backup {
     @Suppress("SameParameterValue")
     private fun copyBackup(context: Context, uri: Uri, fileName: String) {
         val treeDoc = DocumentFile.fromTreeUri(context, uri)!!
-        treeDoc.findFile(fileName)?.delete()
+        val partialName = "$fileName.part"
+        // NB-04：残留清理（上次中断可能留下 .part）
+        treeDoc.findFile(partialName)?.delete()
         // MIME 不能为空串：Android 10+ 的 DocumentsContract 会直接抛
         // IllegalArgumentException("mimeType can't be null") ⇒ 选系统文件夹导出备份必失败
         // （真机 2026-11-01 实测：本方法在 treeDoc.createFile 处抛该异常，界面回执「创建文件失败」）。
         // 本方法只写 ZIP 备份包，MIME 由扩展名派生（见 [safMimeTypeFor]）。
-        val fileDoc = treeDoc.createFile(safMimeTypeFor(fileName), fileName)
-            ?: throw NoStackTraceException("创建文件失败")
-        val outputS = fileDoc.openOutputStream()
-            ?: throw NoStackTraceException("打开OutputStream失败")
-        outputS.use {
-            FileInputStream(zipFilePath).use { inputS ->
-                inputS.copyTo(outputS)
+        val partial = treeDoc.createFile(safMimeTypeFor(fileName), partialName)
+            ?: throw NoStackTraceException("创建临时文件失败")
+        try {
+            // 先写临时文件且校验非空，再动旧包 —— 保证「中断不留半份、失败不删旧」
+            val outputS = partial.openOutputStream()
+                ?: throw NoStackTraceException("打开OutputStream失败")
+            outputS.use { out ->
+                FileInputStream(zipFilePath).use { inputS ->
+                    inputS.copyTo(out)
+                }
             }
+            if (partial.length() <= 0L) {
+                throw NoStackTraceException("备份临时文件写入失败，请检查备份目录权限")
+            }
+            // 旧包改名为 .old 保留；新包改名成功后才删 .old
+            val existing = treeDoc.findFile(fileName)
+            val backupOfOld = existing?.let { doc ->
+                val oldName = "$fileName.old"
+                treeDoc.findFile(oldName)?.delete()
+                if (doc.renameTo(oldName)) treeDoc.findFile(oldName) else null
+            }
+            if (!partial.renameTo(fileName)) {
+                // 回滚旧包，绝不把用户留在「两份都不完整」的状态
+                backupOfOld?.renameTo(fileName)
+                throw NoStackTraceException("备份文件改名失败，请重试")
+            }
+            backupOfOld?.delete()
+        } catch (e: Throwable) {
+            partial.delete()
+            throw e
         }
     }
 
     @Throws(Exception::class)
     @Suppress("SameParameterValue")
     private fun copyBackup(rootFile: File, fileName: String) {
-        FileInputStream(File(zipFilePath)).use { inputS ->
-            val file = FileUtils.createFileIfNotExist(rootFile, fileName)
-            FileOutputStream(file).use { outputS ->
+        val file = File(rootFile, fileName)
+        // NB-04：临时文件 + 原子改名（同目录 rename 为原子操作）；失败保留旧包并清理临时文件
+        AtomicBackupFile.writeAtomically(file) { outputS ->
+            FileInputStream(zipFilePath).use { inputS ->
                 inputS.copyTo(outputS)
             }
-            // 检查文件是否真的写入成功
-            if (!file.exists() || file.length() == 0L) {
-                throw NoStackTraceException("备份文件写入失败，请检查备份路径权限\n路径: ${file.absolutePath}")
-            }
-            // 通知MediaStore扫描，确保文件在系统文件管理器可见
-            MediaScannerConnection.scanFile(appCtx, arrayOf(file.absolutePath), null, null)
         }
+        // 检查文件是否真的写入成功
+        if (!file.exists() || file.length() == 0L) {
+            throw NoStackTraceException("备份文件写入失败，请检查备份路径权限\n路径: ${file.absolutePath}")
+        }
+        // 通知MediaStore扫描，确保文件在系统文件管理器可见
+        MediaScannerConnection.scanFile(appCtx, arrayOf(file.absolutePath), null, null)
     }
 
     /**
@@ -810,6 +901,49 @@ object Backup {
         BackupRestoreLock.withStorageLock {
             FileUtils.delete(backupPath)
             FileUtils.delete(zipFilePath)
+        }
+    }
+}
+
+/**
+ * NB-04：本地备份包原子写（纯 java.io ⇒ JVM 可单测）。
+ *
+ * 不变量：**任何异常路径都不破坏既有目标文件**。
+ * 做法：写 `<name>.part` → 校验非空 → 旧目标改名 `<name>.old` → 临时文件改名为目标 → 删 `.old`；
+ * 任一步失败则回滚旧目标并清理临时文件（下次启动的同名写入会先清残留）。
+ */
+internal object AtomicBackupFile {
+
+    private const val PART_SUFFIX = ".part"
+    private const val OLD_SUFFIX = ".old"
+
+    fun writeAtomically(target: File, write: (OutputStream) -> Unit) {
+        val dir = target.parentFile ?: throw NoStackTraceException("备份目录不可用：${target.path}")
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw NoStackTraceException("无法创建备份目录：${dir.absolutePath}")
+        }
+        val part = File(dir, target.name + PART_SUFFIX)
+        val old = File(dir, target.name + OLD_SUFFIX)
+        // 残留清理（上次中断留下）
+        part.delete()
+        old.delete()
+        try {
+            part.outputStream().buffered().use { out -> write(out) }
+            if (part.length() <= 0L) {
+                throw NoStackTraceException("备份写入为空：${target.name}")
+            }
+            val hadOld = target.exists()
+            if (hadOld && !target.renameTo(old)) {
+                throw NoStackTraceException("无法备份旧文件：${target.name}")
+            }
+            if (!part.renameTo(target)) {
+                if (hadOld) old.renameTo(target)
+                throw NoStackTraceException("备份文件改名失败：${target.name}")
+            }
+            if (hadOld) old.delete()
+        } catch (e: Throwable) {
+            part.delete()
+            throw e
         }
     }
 }

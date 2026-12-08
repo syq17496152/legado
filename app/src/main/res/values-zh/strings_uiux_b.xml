@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ui-ux-consolidation-20261126 窗口 B 独占字符串（中文）。
+  与 values/strings_uiux_b.xml 成对维护；禁止重定义既有 key。
+-->
+<resources>
+    <string name="uiux_b_theme_section_appearance">外观与沉浸（明暗由我的页/顶栏图标切换）</string>
+    <string name="uiux_b_theme_section_theme_nav">主题与界面形态（主题包/底栏/顶栏/导航栏/书籍信息/气泡）</string>
+    <string name="uiux_b_theme_section_elements">模板与资源（阅读外观/页面模板包/资源中心/封面）</string>
+
+    <string name="uiux_b_reader_template_manage_title">阅读页面模板包（管理）</string>
+    <string name="uiux_b_reader_template_manage_summary">管理阅读页外观模板包（仅作用于在线正文 / 本地 txt / md）</string>
+
+    <string name="uiux_b_interface_component_manage">界面组件管理</string>
+    <string name="uiux_b_interface_component_manage_summary">集中管理主题、顶栏、导航栏、封面与气泡</string>
+
+    <string name="uiux_b_bubble_uploading">正在上传气泡</string>
+    <string name="uiux_b_bubble_size_scale">大小倍率</string>
+    <string name="uiux_b_bubble_import_net">网络导入</string>
+    <string name="uiux_b_bubble_upload_success">上传成功</string>
+    <string name="uiux_b_bubble_svg_template">SVG 模板</string>
+    <string name="uiux_b_bubble_custom_default_name">自定义段评气泡</string>
+    <string name="uiux_b_bubble_create_manual">手动创建</string>
+    <string name="uiux_b_bubble_import_zip">导入 zip</string>
+    <string name="uiux_b_bubble_action_apply">应用</string>
+    <string name="uiux_b_bubble_action_export_zip">导出 zip</string>
+    <string name="uiux_b_bubble_action_share_file">文件分享</string>
+    <string name="uiux_b_bubble_action_share_link">直链分享</string>
+    <string name="uiux_b_bubble_action_delete_both">同时删除</string>
+
+    <string name="uiux_b_content_process">正文处理</string>
+
+    <string name="uiux_b_rss_folder_actions_title">分组操作</string>
+    <string name="uiux_b_rss_folder_change_cover">修改封面</string>
+    <string name="uiux_b_rss_folder_rename">重命名分组</string>
+    <string name="uiux_b_rss_folder_rename_duplicate">分组名已存在</string>
+    <string name="uiux_b_rss_folder_rename_reserved">该名称被系统分组占用</string>
+    <string name="uiux_b_rss_folder_edit">编辑分组</string>
+    <string name="folder_empty">暂无条目</string>
+    <string name="folder_mosaic_size">文件夹拼图</string>
+    <string name="folder_auto_name_prefix">文件夹</string>
+    <string name="folder_drag_hint">长按可编辑，拖动图标可合并</string>
+    <string name="folder_delete">删除文件夹</string>
+    <string name="folder_tile_fallback">源</string>
+    <string name="folder_drop_done">已更新文件夹</string>
+    <string name="folder_undo">撤销</string>
+    <string name="rss_source_add_rules">新建订阅源</string>
+    <string name="rss_source_add_javascript">新建 JS 订阅源</string>
+    <string name="explore_folder_view">文件夹视图</string>
+    <string name="explore_view_toggle">切换文件夹/列表</string>
+
+    <string name="uiux_b_search_type_header">类型</string>
+    <string name="uiux_b_all_sources">全部来源</string>
+</resources>

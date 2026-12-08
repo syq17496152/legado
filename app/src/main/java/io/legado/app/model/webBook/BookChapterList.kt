@@ -114,11 +114,15 @@ object BookChapterList {
                         coroutineContext = currentCoroutineContext()
                     )
                     val res = analyzeUrl.getStrResponseAwait() //控制并发访问
-                    analyzeChapterList(
-                        book, urlStr, res.url,
-                        res.body!!, tocRule, listRule, bookSource, false,
-                        isFromBookInfo = isFromBookInfo
-                    ).first
+                    // 空响应（204/已被读取等）不得用 `!!` 强解：单个分页空 body 不应把整个目录解析打成 NPE，
+                    // 与「单下一页」分支的 `res.body?.let` 保持同一口径（跳过该页）。
+                    res.body?.let { nextBody ->
+                        analyzeChapterList(
+                            book, urlStr, res.url,
+                            nextBody, tocRule, listRule, bookSource, false,
+                            isFromBookInfo = isFromBookInfo
+                        ).first
+                    } ?: emptyList()
                 }.collect {
                     chapterList.addAll(it)
                 }

@@ -1,0 +1,23 @@
+{
+  "packages": {
+    "io.legado.app.help": {
+      "covered": 8082,
+      "missed": 41036
+    },
+    "io.legado.app.model": {
+      "covered": 5979,
+      "missed": 18652
+    },
+    "io.legado.app.service.kernel": {
+      "covered": 134,
+      "missed": 4249
+    }
+  },
+  "total": {
+    "covered": 14195,
+    "missed": 63937,
+    "rate": 18.17
+  },
+  "date": "2026-11-22",
+  "source": "app/build/reports/kover/reportAppDebug.xml"
+}

@@ -161,7 +161,7 @@ object ParagraphRuleProcessor {
         if (rule.script.isBlank()) {
             throw NoStackTraceException("Paragraph rule script is empty.")
         }
-        val normalizedContent = ContentProcessor.get(book.name, book.origin)
+        val normalizedContent = ContentProcessor.get(book)
             .getContent(book, chapter, content, includeTitle = false)
             .textList
             .joinToString("\n")

@@ -80,7 +80,16 @@ data class LibraryCloudSession(
         return sortVersions(versions, chapter)
     }
 
-    suspend fun downloadChapter(version: LibraryCloudChapterVersion): String? {
+    /**
+     * 下载指定版本正文。
+     *
+     * @param chapter 目标章节；提供时必须与远端载荷身份匹配（书名/作者/标题），
+     * 防止「列表返回后远端对象被替换」把别书/别章正文写进本地章节缓存。
+     */
+    suspend fun downloadChapter(
+        version: LibraryCloudChapterVersion,
+        chapter: BookChapter? = null
+    ): String? {
         val cfg = config ?: return null
         val backend = LibraryCloudBackend(cfg)
         if (version.schemaVersion >= 3) {
@@ -91,6 +100,10 @@ data class LibraryCloudSession(
             return payload.content.takeIf { it.isNotBlank() }
         }
         val payload = readPayloadOrNull(backend, version.path) ?: return null
+        // v2 没有 contentHash：命中身份校验才能落盘（与 current/manifest 两条 v3 路径同口径）
+        if (chapter != null && !LibraryCloudKeys.payloadMatches(book, chapter, payload)) {
+            return null
+        }
         return payload.content.takeIf { it.isNotBlank() }
     }
 
@@ -209,7 +222,7 @@ data class LibraryCloudSession(
         }
     }
 
-    private fun selectVariant(
+    internal fun selectVariant(
         manifest: LibraryChapterManifestV3,
         chapter: BookChapter
     ): LibraryChapterVariantV3? {
@@ -224,7 +237,7 @@ data class LibraryCloudSession(
             .firstOrNull()
     }
 
-    private fun sortVersions(
+    internal fun sortVersions(
         versions: List<LibraryCloudChapterVersion>,
         chapter: BookChapter
     ): List<LibraryCloudChapterVersion> {

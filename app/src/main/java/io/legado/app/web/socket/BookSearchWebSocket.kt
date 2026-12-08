@@ -31,6 +31,10 @@ class BookSearchWebSocket(private val handshake: NanoHTTPD.IHTTPSession) :
 
     private val SEARCH_FINISH = "Search finish"
 
+    /** T1-20：最后一次收到 pong 的时间戳，供半死连接看门狗判定。 */
+    @Volatile
+    private var lastPongAt = System.currentTimeMillis()
+
     override fun onOpen() {
         // 握手鉴权（一期 1.3.2 / REQ-1-109）：令牌由握手 query 参数 `token` 传入；
         // 缺失 / 非法一律关闭连接，不得进入搜索流程。
@@ -38,11 +42,19 @@ class BookSearchWebSocket(private val handshake: NanoHTTPD.IHTTPSession) :
             close(NanoWSD.WebSocketFrame.CloseCode.ProtocolError, "unauthorized", false)
             return
         }
+        lastPongAt = System.currentTimeMillis()
         launch(IO) {
             kotlin.runCatching {
+                // T1-20：首帧心跳延后一个完整周期（修复前 onOpen 立即 ping，与握手/首条消息抢同一时间窗）
+                delay(WsHeartbeatPolicy.PING_INTERVAL_MS)
                 while (isOpen) {
                     ping("ping".toByteArray())
-                    delay(30000)
+                    if (!WsHeartbeatPolicy.isAlive(lastPongAt, System.currentTimeMillis())) {
+                        // 连续 2 个心跳周期没有 pong ⇒ 判定为半死连接，主动释放
+                        close(NanoWSD.WebSocketFrame.CloseCode.GoingAway, "心跳超时", false)
+                        break
+                    }
+                    delay(WsHeartbeatPolicy.PING_INTERVAL_MS)
                 }
             }
         }
@@ -81,7 +93,7 @@ class BookSearchWebSocket(private val handshake: NanoHTTPD.IHTTPSession) :
     }
 
     override fun onPong(pong: NanoWSD.WebSocketFrame) {
-
+        lastPongAt = System.currentTimeMillis()
     }
 
     override fun onException(exception: IOException) {

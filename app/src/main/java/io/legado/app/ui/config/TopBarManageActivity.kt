@@ -906,13 +906,13 @@ class TopBarManageActivity : BaseActivity<ViewBinding>(),
 // Compose screen
 
 /** F136①：卡片忙态来源动作（远端套装下载由「应用」还是「编辑」触发）。 */
-private enum class TopBarBusyAction { APPLY, EDIT }
+internal enum class TopBarBusyAction { APPLY, EDIT }
 
 /** F136②：保存回执（[applied] = 保存后是否即时全局生效，决定强调层级）。 */
-private data class TopBarSaveReceipt(val id: Long, val text: String, val applied: Boolean)
+internal data class TopBarSaveReceipt(val id: Long, val text: String, val applied: Boolean)
 
 @Composable
-private fun TopBarManageScreen(
+internal fun TopBarManageScreen(
     entries: List<TopBarConfig.Entry>,
     activeDirName: String,
     isNightMode: Boolean,

@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -57,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +80,7 @@ import androidx.viewbinding.ViewBinding
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.theme.ResponsiveColumns
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.AppCloudStorage
 import io.legado.app.help.config.AppearanceKitManager
@@ -459,7 +462,8 @@ class ThemeManageActivity : BaseActivity<ViewBinding>(),
                 1 -> importThemePackage.launch {
                     mode = HandleFileContract.FILE
                     title = getString(R.string.theme_import_zip)
-                    allowExtensions = arrayOf("zip")
+                    // W4-5.18：同时放行预设资源包（仅含 preset 的 JSON）
+                    allowExtensions = arrayOf("zip", "json")
                 }
             }
         }
@@ -1163,6 +1167,12 @@ class ThemeManageActivity : BaseActivity<ViewBinding>(),
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(file).use { output -> input.copyTo(output) }
                 } ?: throw IllegalArgumentException(getString(R.string.theme_zip_read_failed))
+                // W4-5.18（R-NG-02）：只含 preset 的小清单先于 zip/主题格式识别，
+                // 命中即应用阅读设置并结束（不产生主题条目）
+                if (ThemePackageManager.importPresetOnly(file)) {
+                    toastOnUi(getString(R.string.read_preset_imported))
+                    return@launch
+                }
                 if (AppearanceKitManager.isAppearanceKitPackage(file)) {
                     emptyList<ThemePackageManager.Entry>() to AppearanceKitManager.importPackage(file).total
                 } else {
@@ -1598,7 +1608,7 @@ class ThemeManageActivity : BaseActivity<ViewBinding>(),
     }
 }
 
-private data class ThemePreviewData(
+internal data class ThemePreviewData(
     val fallbackColor: Int,
     val primaryColor: Int,
     val accentColor: Int,
@@ -1612,7 +1622,7 @@ private data class ThemePreviewData(
 )
 
 @Composable
-private fun ThemePackageManageScreen(
+internal fun ThemePackageManageScreen(
     entries: List<ThemePackageManager.Entry>,
     isNightTheme: Boolean,
     summaryText: String,
@@ -1657,11 +1667,19 @@ private fun ThemePackageManageScreen(
                         .fillMaxWidth()
                         .padding(start = 16.dp, top = 10.dp, end = 16.dp)
                 )
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                // 8F.7.2 响应式列数：平板可用宽度 ≥600dp 且字号未放大时 2 列，其余单列
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                ) {
+                    val gridColumns = ResponsiveColumns.columns(
+                        maxWidth = maxWidth,
+                        fontScale = LocalDensity.current.fontScale
+                    )
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(gridColumns),
+                        modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1702,6 +1720,7 @@ private fun ThemePackageManageScreen(
                             )
                         }
                     }
+                }
                 }
                 LegadoMiuixActionButton(
                     text = stringResource(R.string.theme_add),

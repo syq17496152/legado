@@ -79,6 +79,9 @@ class CheckSourceConfig : ComposeDialogFragment() {
         var checkInfo by rememberSaveable { mutableStateOf(CheckSource.checkInfo) }
         var checkCategory by rememberSaveable { mutableStateOf(CheckSource.checkCategory) }
         var checkContent by rememberSaveable { mutableStateOf(CheckSource.checkContent) }
+        // NF-02：校验增强（默认开）
+        var checkFixedList by rememberSaveable { mutableStateOf(CheckSource.checkFixedList) }
+        var checkTailProbe by rememberSaveable { mutableStateOf(CheckSource.checkTailProbe) }
 
         fun refreshCheckItemState() {
             val infoEnabled = checkSearch || checkDiscovery
@@ -211,6 +214,21 @@ class CheckSourceConfig : ComposeDialogFragment() {
                             refreshCheckItemState()
                         }
                     )
+                    // NF-02：两个可解释判定（固定书单挂在搜索维度，后段抽样挂在正文维度）
+                    CheckConfigChoiceRow(
+                        text = stringResource(R.string.check_fixed_book_list),
+                        selected = checkFixedList,
+                        enabled = infoEnabled,
+                        style = style,
+                        onClick = { checkFixedList = !checkFixedList }
+                    )
+                    CheckConfigChoiceRow(
+                        text = stringResource(R.string.check_tail_content),
+                        selected = checkTailProbe,
+                        enabled = contentEnabled,
+                        style = style,
+                        onClick = { checkTailProbe = !checkTailProbe }
+                    )
                 }
             },
             actions = {
@@ -235,7 +253,9 @@ class CheckSourceConfig : ComposeDialogFragment() {
                             checkDiscovery = checkDiscovery,
                             checkInfo = checkInfo,
                             checkCategory = checkCategory,
-                            checkContent = checkContent
+                            checkContent = checkContent,
+                            checkFixedList = checkFixedList,
+                            checkTailProbe = checkTailProbe
                         )
                     },
                     cornerRadius = style.actionRadius
@@ -253,7 +273,9 @@ class CheckSourceConfig : ComposeDialogFragment() {
         checkDiscovery: Boolean,
         checkInfo: Boolean,
         checkCategory: Boolean,
-        checkContent: Boolean
+        checkContent: Boolean,
+        checkFixedList: Boolean,
+        checkTailProbe: Boolean
     ) {
         val timeoutSeconds = timeoutText.toLongOrNull()
         when {
@@ -280,6 +302,8 @@ class CheckSourceConfig : ComposeDialogFragment() {
         CheckSource.checkInfo = checkInfo
         CheckSource.checkCategory = checkCategory
         CheckSource.checkContent = checkContent
+        CheckSource.checkFixedList = checkFixedList
+        CheckSource.checkTailProbe = checkTailProbe
         CheckSource.putConfig()
         requireContext().putPrefString(PreferKey.checkSource, CheckSource.summary)
         dismissAllowingStateLoss()

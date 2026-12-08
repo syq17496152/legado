@@ -17,6 +17,7 @@ import io.legado.app.help.HighlightStyle.Shadow
 import io.legado.app.help.HighlightStyle.Underline
 import io.legado.app.ui.book.read.config.ReaderBottomSheetComposeDialogFragment
 import io.legado.app.ui.book.read.config.ReaderBottomSheetFrame
+import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.HighlightStyleSheet
 
@@ -49,6 +50,14 @@ class HighlightStyleDialog : ReaderBottomSheetComposeDialogFragment() {
     // Compose 状态镜像：宿主写回后由 refresh() 更新驱动重组
     private var uiStyle by mutableStateOf(HighlightStyle())
     private var uiFontDisplay by mutableStateOf("")
+    private var uiBgImageDisplay by mutableStateOf("")
+
+    /** R-03：背景图选择（IMAGE 模式；框架内已持久化读权限） */
+    private val pickBgImage = registerForActivityResult(HandleFileContract()) { result ->
+        result.uri?.toString()?.takeIf { it.isNotBlank() }?.let { path ->
+            apply(uiStyle.copy(bgImage = path))
+        }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -56,6 +65,7 @@ class HighlightStyleDialog : ReaderBottomSheetComposeDialogFragment() {
         val s = styleHost?.currentHighlightStyle() ?: HighlightStyle()
         uiStyle = s
         uiFontDisplay = fontDisplayName(s.fontPath)
+        uiBgImageDisplay = bgImageDisplayName(s.bgImage)
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
@@ -68,7 +78,14 @@ class HighlightStyleDialog : ReaderBottomSheetComposeDialogFragment() {
                                 styleHost?.pickHighlightColor(dialogId, initial, withAlpha)
                             },
                             onPickFont = { current -> styleHost?.pickHighlightFont(current) },
-                            fontDisplayName = uiFontDisplay
+                            fontDisplayName = uiFontDisplay,
+                            onPickBgImage = { _ ->
+                                pickBgImage.launch {
+                                    mode = HandleFileContract.IMAGE
+                                    title = getString(R.string.highlight_bg_image)
+                                }
+                            },
+                            bgImageDisplayName = uiBgImageDisplay
                         )
                     }
                 }
@@ -95,11 +112,18 @@ class HighlightStyleDialog : ReaderBottomSheetComposeDialogFragment() {
         return Uri.decode(path)?.substringAfterLast('/')?.ifBlank { path } ?: path
     }
 
+    /** R-03：背景图路径转可读名；空 = 未设置 */
+    private fun bgImageDisplayName(path: String?): String {
+        if (path.isNullOrBlank()) return ""
+        return Uri.decode(path).substringAfterLast('/').ifBlank { path }
+    }
+
     /** 宿主(取色/选字写回)调用: 刷新 Compose 镜像 */
     fun refresh() {
         if (view == null) return
         uiStyle = cur()
         uiFontDisplay = fontDisplayName(uiStyle.fontPath)
+        uiBgImageDisplay = bgImageDisplayName(uiStyle.bgImage)
     }
 
     companion object {

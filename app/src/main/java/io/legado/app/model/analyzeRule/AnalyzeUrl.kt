@@ -29,13 +29,20 @@ import io.legado.app.help.webView.WebViewPool
 import io.legado.app.help.http.CookieManager
 import io.legado.app.help.http.CookieManager.mergeCookies
 import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.HttpErrorClassifier
+import io.legado.app.help.http.ProxyHeaderPolicy
 import io.legado.app.help.http.RequestMethod
+import io.legado.app.help.http.SingleFlightExecutor
+import io.legado.app.help.video.VideoUrlExtractor
 import io.legado.app.help.http.StrResponse
+import io.legado.app.help.http.TtsRedirectInterceptor
 import io.legado.app.help.http.addHeaders
 import io.legado.app.help.http.get
 import io.legado.app.help.http.getProxyClient
 import io.legado.app.help.http.newCallResponse
+import io.legado.app.help.http.AutoTaskContext
 import io.legado.app.help.http.newCallStrResponse
+import io.legado.app.help.http.autoTaskTag
 import io.legado.app.help.http.postForm
 import io.legado.app.help.http.postJson
 import io.legado.app.help.http.postMultipart
@@ -126,6 +133,9 @@ class AnalyzeUrl(
     private var method = RequestMethod.GET
     private var proxy: String? = null
     private var retry: Int = 0
+    // N-03：URL 选项级单请求超时 / 是否跟随重定向（仅作用于本次请求，不改全局）
+    private var urlOptionTimeout: Long? = null
+    private var urlOptionFollowRedirects: Boolean? = null
     private var networkRetryCount: Int = 0  // P2-3.1: 网络异常自动重试计数器（最多1次）
     private var useWebView: Boolean = false
     private var webJs: String? = null
@@ -134,6 +144,8 @@ class AnalyzeUrl(
     private val enabledCookieJar = source?.enabledCookieJar == true
     private val domain: String
     private var webViewDelayTime: Long = 0
+    // 链接选项里的媒体嗅探正则（见 UrlOption.sourceRegex）；调用方未显式传 sourceRegex 时兜底使用
+    private var optionSourceRegex: String? = null
     private val concurrentRateLimiter = ConcurrentRateLimiter(source)
 
     // 服务器ID
@@ -148,10 +160,8 @@ class AnalyzeUrl(
             source?.getHeaderMap(hasLoginHeader)
         })?.let {
             headerMap.putAll(it)
-            if (it.containsKey("proxy")) {
-                proxy = it["proxy"]
-                headerMap.remove("proxy")
-            }
+            // T0-05：proxy 头必须大小写不敏感地剥离（只认小写会把 Proxy/PROXY 当普通头外发）
+            proxy = ProxyHeaderPolicy.extractProxy(headerMap)
         }
         initUrl()
         domain = NetworkUtils.getSubDomain(source?.getKey() ?: url)
@@ -221,11 +231,10 @@ class AnalyzeUrl(
             val matcher = pagePattern.matcher(ruleUrl)
             while (matcher.find()) {
                 val pages = matcher.group(1)!!.split(",")
-                ruleUrl = if (page < pages.size) { //pages[pages.size - 1]等同于pages.last()
-                    ruleUrl.replace(matcher.group(), pages[page - 1].trim { it <= ' ' })
-                } else {
-                    ruleUrl.replace(matcher.group(), pages.last().trim { it <= ' ' })
-                }
+                ruleUrl = ruleUrl.replace(
+                    matcher.group(),
+                    AnalyzeUrlParams.selectPage(pages, page).trim { it <= ' ' }
+                )
             }
         }
     }
@@ -290,6 +299,9 @@ class AnalyzeUrl(
                 webJs = option.getWebJs()
                 bodyJs = option.getBodyJs()
                 dnsIp = option.getDnsIp()
+                // 规则 JSON 不可信：负数会让 OkHttp 抛异常、0/超大值等于永不超时，统一清洗
+                UrlOptionTimeoutPolicy.sanitize(option.getTimeout())?.let { urlOptionTimeout = it }
+                option.getFollowRedirects()?.let { urlOptionFollowRedirects = it }
                 if (!dnsIp.isNullOrBlank()) {
                     AppLog.putDebugWithTag(
                         AppLog.TAG_ANALYZE,
@@ -304,6 +316,7 @@ class AnalyzeUrl(
                 }
                 serverID = option.getServerID()
                 webViewDelayTime = max(0, option.getWebViewDelayTime() ?: 0)
+                optionSourceRegex = option.getSourceRegex()
             }
         }
         urlNoQuery = url
@@ -340,16 +353,12 @@ class AnalyzeUrl(
 
     private fun encodeParams(params: String, charset: String?, isQuery: Boolean): String {
         val checkEncoded = charset.isNullOrEmpty()
-        val charset = when {
-            charset.isNullOrEmpty() -> Charsets.UTF_8
-            charset == "escape" -> null
-            else -> charset(charset)
-        }
-        if (isQuery && charset != null) {
+        val cs = AnalyzeUrlParams.resolveCharset(charset)
+        if (isQuery && cs != null) {
             if (NetworkUtils.encodedQuery(params)) {
                 return params
             }
-            return queryEncoder.encode(params, charset)
+            return queryEncoder.encode(params, cs)
         }
         val len = params.length
         val sb = StringBuilder()
@@ -372,10 +381,10 @@ class AnalyzeUrl(
                 key = params.substring(pos, eqOffset)
                 value = params.substring(eqOffset + 1, ampOffset)
             }
-            sb.appendEncoded(key, checkEncoded, charset)
+            sb.appendEncoded(key, checkEncoded, cs)
             if (value != null) {
                 sb.append("=")
-                sb.appendEncoded(value, checkEncoded, charset)
+                sb.appendEncoded(value, checkEncoded, cs)
             }
             pos = ampOffset + 1
         }
@@ -460,6 +469,9 @@ class AnalyzeUrl(
 
     /**
      * 访问网站,返回StrResponse
+     *
+     * W3-4.4（R-NS-03）：纯 GET（非 WebView、无 body/JS 改写、非调试）走单飞，
+     * 同 URL + 同源 + 同 headers 的并发请求只发一次；其余形态行为不变。
      */
     suspend fun getStrResponseAwait(
         jsStr: String? = null,
@@ -471,11 +483,49 @@ class AnalyzeUrl(
         if (type != null) {
             return StrResponse(url, HexUtil.encodeHexStr(getByteArrayAwait()))
         }
+        val flightKey = singleFlightKey(isTest)
+        if (flightKey != null) {
+            return strSingleFlight.execute(flightKey) {
+                requestStrResponse(jsStr, sourceRegex, useWebView, isTest, skipRateLimit)
+            }
+        }
+        return requestStrResponse(jsStr, sourceRegex, useWebView, isTest, skipRateLimit)
+    }
+
+    /** 实际发请求（限流可选）；单飞与普通路径共用，避免两套入口漂移。 */
+    private suspend fun requestStrResponse(
+        jsStr: String?,
+        sourceRegex: String?,
+        useWebView: Boolean,
+        isTest: Boolean,
+        skipRateLimit: Boolean
+    ): StrResponse {
         if (skipRateLimit) {
             return executeStrRequest(jsStr, sourceRegex, useWebView, isTest)
         }
-        concurrentRateLimiter.withLimit {
-            return executeStrRequest(jsStr, sourceRegex, useWebView, isTest)
+        return concurrentRateLimiter.withLimit {
+            executeStrRequest(jsStr, sourceRegex, useWebView, isTest)
+        }
+    }
+
+    /**
+     * 单飞 key：只在「结果完全由 URL/源标识/headers 决定且无副作用」时返回非空。
+     * - POST/HEAD、WebView（JS 副作用）、调试请求、data URI、body/bodyJs 改写一律不合并；
+     * - headers 排序后入 key ⇒ 不同登录态/自定义头不会误合并。
+     */
+    private fun singleFlightKey(isTest: Boolean): String? {
+        if (isTest) return null
+        if (method != RequestMethod.GET) return null
+        if (useWebView) return null
+        if (type != null) return null
+        if (!encodedForm.isNullOrEmpty() || !body.isNullOrBlank()) return null
+        if (bodyJs != null) return null
+        return buildString(128) {
+            append(source?.getKey() ?: "").append('\u0001')
+            append(url).append('\u0001')
+            headerMap.toSortedMap().forEach { (k, v) ->
+                append(k).append('=').append(v).append('\u0001')
+            }
         }
     }
 
@@ -486,8 +536,15 @@ class AnalyzeUrl(
         isTest: Boolean = false
     ): StrResponse {
         setCookie()
+        // W1-2.4：任务上下文（若有）打到每条请求上，Cookie 拦截器据此走任务级容器
+        val autoTaskId = AutoTaskContext.currentTaskId()
         val startTime = System.currentTimeMillis()
         AppLog.putDebugWithTag(AppLog.TAG_HTTP, "executeStrRequest 入口 method=$method, path=${url.take(50)}, useWebView=${this.useWebView && useWebView}", level = AppLog.Level.INFO)
+        // 链接选项里的 sourceRegex 作为兜底（订阅源无 sourceRegex 字段，靠它启用 WebView 媒体嗅探）
+        val effectiveSourceRegex = sourceRegex ?: optionSourceRegex
+        // 仅「链接选项启用嗅探」的会话打开全量请求拦截 + 视频嗅探脚本：
+        // 自动播放（mediaPlaybackRequiresUserGesture=false）+ fetch/XHR 钩子，避免页面停在首帧不发 m3u8
+        val optionSniff = optionSourceRegex != null
         val strResponse: StrResponse
         try {
             // NEW-104：规则产物 URL 为空 / 格式非法时抛**业务异常**（NoStackTraceException），
@@ -502,6 +559,7 @@ class AnalyzeUrl(
                 strResponse = when (method) {
                     RequestMethod.POST -> {
                         val res = getClient().newCallStrResponse(retry) {
+                            autoTaskTag(autoTaskId)
                             addHeaders(headerMap)
                             url(urlNoQuery)
                             if (!encodedForm.isNullOrEmpty() || body.isNullOrBlank()) {
@@ -515,10 +573,12 @@ class AnalyzeUrl(
                             html = res.body,
                             tag = source?.getKey(),
                             javaScript = webJs ?: jsStr,
-                            sourceRegex = sourceRegex,
+                            sourceRegex = effectiveSourceRegex,
                             headerMap = headerMap,
                             delayTime = webViewDelayTime,
-                            poolScope = webViewPoolScope
+                            poolScope = webViewPoolScope,
+                            interceptAllRequests = optionSniff,
+                            videoSniffJs = if (optionSniff) VideoUrlExtractor.VIDEO_SNIFF_JS else null
                         ).getStrResponse()
                     }
 
@@ -526,14 +586,17 @@ class AnalyzeUrl(
                         url = url,
                         tag = source?.getKey(),
                         javaScript = webJs ?: jsStr,
-                        sourceRegex = sourceRegex,
+                        sourceRegex = effectiveSourceRegex,
                         headerMap = headerMap,
                         delayTime = webViewDelayTime,
-                        poolScope = webViewPoolScope
+                        poolScope = webViewPoolScope,
+                        interceptAllRequests = optionSniff,
+                        videoSniffJs = if (optionSniff) VideoUrlExtractor.VIDEO_SNIFF_JS else null
                     ).getStrResponse()
                 }
             } else {
                 strResponse = getClient().newCallStrResponse(retry) {
+                    autoTaskTag(autoTaskId)
                     addHeaders(headerMap)
                     when (method) {
                         RequestMethod.POST -> {
@@ -570,26 +633,56 @@ class AnalyzeUrl(
             }
             val connectionTime = System.currentTimeMillis() - startTime
             strResponse.putCallTime(connectionTime.toInt())
-            AppLog.putDebugWithTag(AppLog.TAG_HTTP, "executeStrRequest 成功 code=${strResponse.code()}, bodyLen=${strResponse.body?.length ?: 0}, cost=${connectionTime}ms", level = AppLog.Level.INFO)
+            AppLog.putDebugWithTag(AppLog.TAG_HTTP, "executeStrRequest 成功 code=${strResponse.code()}, bodyLen=${strResponse.bodyLength()}, cost=${connectionTime}ms", level = AppLog.Level.INFO)
+            // NB-12a（S2/S5 网络段）：结构化结果事件。非 2xx 直接以 result=fail + HTTP_<code> 暴露（429/403 可聚合统计）
+            val httpCode = strResponse.code()
+            if (!HttpEventFields.isOk(httpCode)) {
+                // W4-5.9：状态码统一分类（鉴权/限流/4xx/5xx），供上层按类别引导登录或重试
+                AppLog.putDebugWithTag(
+                    AppLog.TAG_HTTP,
+                    "str_request status=$httpCode kind=${HttpErrorClassifier.classifyStatus(httpCode).kind}",
+                    level = AppLog.Level.WARN
+                )
+            }
+            AppLog.putEvent(
+                scene = "http",
+                step = "str_req",
+                result = if (HttpEventFields.isOk(httpCode)) AppLog.RESULT_OK else AppLog.RESULT_FAIL,
+                elapsedMs = connectionTime.toLong(),
+                code = HttpEventFields.codeLabel(httpCode),
+                extras = HttpEventFields.extras(
+                    useWebView = this.useWebView && useWebView,
+                    bodySize = strResponse.bodyLength().coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    retryCount = networkRetryCount
+                )
+            )
             return strResponse
         } catch (e: Exception) {
             AppLog.putDebugWithTag(AppLog.TAG_HTTP, "executeStrRequest 异常 type=${e.javaClass.simpleName}, path=${url.take(50)}", e)
-            // P2-3.1: 网络重试机制（Connection reset/Timeout/DNS失败 自动重试1次，间隔1秒）
-            // P2-B: 将 UnknownHostException 纳入重试（RetryableDns 已重试2次，此处再重试1次应对临时DNS故障）
-            val isNetworkError = e is java.net.SocketTimeoutException
-                || e is java.net.SocketException
-                || e is java.io.InterruptedIOException
-                || e is java.net.UnknownHostException
-                || (e.message?.contains("Connection reset", true) == true)
-            if (isNetworkError && networkRetryCount < 1) {
+            // P2-3.1/P2-B + W4-5.9：网络重试收敛到 HttpErrorClassifier（超时/DNS/连接/重置可重试 1 次）
+            val decision = HttpErrorClassifier.classify(e)
+            val isNetworkError = decision.retryable
+            val retryDelay = networkRetryDelay(decision, networkRetryCount)
+            if (retryDelay != null) {
                 networkRetryCount++
-                // log-compliance-cleanup 2.3: 裸 Log.d 收编 AppLog（重试=状态迁移 INFO；永久路径禁用 Log.d，见 logging_rules 反模式）
                 AppLog.putDebugWithTag(
                     AppLog.TAG_ANALYZE,
-                    "network retry: path=${url.take(50)}, exception=${e.javaClass.simpleName}, retry=$networkRetryCount",
+                    "network retry: path=${url.take(50)}, exception=${e.javaClass.simpleName}, " +
+                        "kind=${decision.kind}, retry=$networkRetryCount",
                     level = AppLog.Level.INFO
                 )
-                kotlinx.coroutines.delay(1000)
+                // NB-12a（G-4）：重试次数结构化落日志，便于区分「Cronet 自动重试」与「业务重试」
+                AppLog.putEvent(
+                    scene = "http",
+                    step = "http_retry",
+                    result = AppLog.RESULT_SKIP,
+                    extras = mapOf(
+                        "retry" to networkRetryCount,
+                        "type" to e.javaClass.simpleName,
+                        "kind" to decision.kind.name
+                    )
+                )
+                kotlinx.coroutines.delay(retryDelay)
                 return executeStrRequest(jsStr, sourceRegex, useWebView, isTest)
             }
             if (isNetworkError) {
@@ -598,6 +691,13 @@ class AnalyzeUrl(
                     AppLog.TAG_ANALYZE,
                     "network retry exhausted: path=${url.take(50)}, exception=${e.javaClass.simpleName}",
                     level = AppLog.Level.ERROR
+                )
+                AppLog.putErrorEnvelope(
+                    scene = "http",
+                    step = "str_req",
+                    code = "NET_RETRY_EXHAUSTED",
+                    hint = e.javaClass.simpleName,
+                    throwable = e
                 )
             }
             if (!isTest) {
@@ -634,12 +734,19 @@ class AnalyzeUrl(
     }
 
     /**
+     * R-Q26-02：自定义 TTS 跨源重定向防护 tag（默认 null，不影响其它请求）
+     */
+    var ttsOriginTag: TtsRedirectInterceptor.TtsOrigin? = null
+
+    /**
      * 访问网站,返回Response
      */
     suspend fun getResponseAwait(): Response {
         concurrentRateLimiter.withLimit {
             setCookie()
             val response = getClient().newCallResponse(retry) {
+                // R-Q26-02：自定义 TTS 请求带跨源防护 tag（默认 null，对其它请求零影响）
+                ttsOriginTag?.let { tag(TtsRedirectInterceptor.TtsOrigin::class.java, it) }
                 addHeaders(headerMap)
                 when (method) {
                     RequestMethod.POST -> {
@@ -682,7 +789,11 @@ class AnalyzeUrl(
 
     private fun getClient(): OkHttpClient {
         val client = getProxyClient(proxy)
-        if (readTimeout == null && callTimeout == null && dnsIp == null) {
+        // N-03：URL 选项 timeout 作为 callTimeout 的兜底（构造参数优先）
+        val effectiveCallTimeout = callTimeout ?: urlOptionTimeout
+        if (readTimeout == null && effectiveCallTimeout == null &&
+            dnsIp == null && urlOptionFollowRedirects == null
+        ) {
             return client
         }
         if (AppConfig.isCronet && dnsIp != null) {
@@ -693,9 +804,11 @@ class AnalyzeUrl(
                 readTimeout(readTimeout, TimeUnit.MILLISECONDS)
                 callTimeout(max(60 * 1000L, readTimeout * 2), TimeUnit.MILLISECONDS)
             }
-            if (callTimeout != null) {
-                callTimeout(callTimeout, TimeUnit.MILLISECONDS)
+            if (effectiveCallTimeout != null) {
+                callTimeout(effectiveCallTimeout, TimeUnit.MILLISECONDS)
             }
+            // N-03：仅本次请求克隆客户端，不改变全局 OkHttp 配置
+            urlOptionFollowRedirects?.let { followRedirects(it) }
             if (dnsIp != null) {
                 val inetAddress = dnsIp!!.parseIpsFromString()
                 dns { hostname ->
@@ -724,10 +837,19 @@ class AnalyzeUrl(
 
     /**
      * 访问网站,返回ByteArray
+     *
+     * W3-4.4（R-NS-03）：纯 GET 走单飞；`getInputStreamAwait`（流式出口）不参与合并。
+     * 等待者拿到的是**副本**，避免共享可变数组被下游原地修改。
      */
     suspend fun getByteArrayAwait(): ByteArray {
         getByteArrayIfDataUri()?.let {
             return it
+        }
+        val flightKey = singleFlightKey(false)?.let { "$it\u0001bytes" }
+        if (flightKey != null) {
+            return byteSingleFlight.execute(flightKey) {
+                getResponseAwait().body.bytes()
+            }.copyOf()
         }
         return getResponseAwait().body.bytes()
     }
@@ -758,7 +880,9 @@ class AnalyzeUrl(
      * 上传文件
      */
     suspend fun upload(fileName: String, file: Any, contentType: String): StrResponse {
+        val autoTaskId = AutoTaskContext.currentTaskId()
         return getProxyClient(proxy).newCallStrResponse(retry) {
+            autoTaskTag(autoTaskId)
             url(urlNoQuery)
             val bodyMap = parseBodyMapOrThrow(body)
             bodyMap.forEach { entry ->
@@ -844,6 +968,10 @@ class AnalyzeUrl(
     }
 
     companion object {
+        /** W3-4.4（R-NS-03）：进程级单飞表；字符串与字节分开存放，避免类型混淆。 */
+        private val strSingleFlight = SingleFlightExecutor<String, StrResponse>()
+        private val byteSingleFlight = SingleFlightExecutor<String, ByteArray>()
+
         val paramPattern: Pattern = Pattern.compile("\\s*,\\s*(?=\\{)")
         private val pagePattern = Pattern.compile("<(.*?)>")
         private val queryEncoder =
@@ -918,6 +1046,18 @@ class AnalyzeUrl(
          * webview等待页面加载完毕的延迟时间（毫秒）
          */
         private var webViewDelayTime: Long? = null,
+        /**
+         * WebView 媒体嗅探正则（对资源 URL 做 full-match，命中即返回该地址，不等待页面加载完毕）。
+         *
+         * 背景：正文规则自带 `sourceRegex` 的链路（书源正文）已支持嗅探，但订阅源（RssSource）
+         * 没有该字段，JS 渲染型播放页会因 `onPageFinished` 迟迟不触发而超时。本选项让任意
+         * WebView 请求通过链接选项 `,{"webView":true,"sourceRegex":"..."}` 启用同一嗅探能力。
+         */
+        private var sourceRegex: String? = null,
+        /** N-03：单请求超时（毫秒），映射到 callTimeout，不改变全局 OkHttp 配置 */
+        private var timeout: Long? = null,
+        /** N-03：是否跟随重定向；null 沿用全局配置 */
+        private var followRedirects: Boolean? = null,
     ) {
         fun setMethod(value: String?) {
             method = if (value.isNullOrBlank()) null else value
@@ -1016,6 +1156,14 @@ class AnalyzeUrl(
             return dnsIp
         }
 
+        fun getTimeout(): Long? {
+            return timeout
+        }
+
+        fun getFollowRedirects(): Boolean? {
+            return followRedirects
+        }
+
         fun setJs(value: String?) {
             js = if (value.isNullOrBlank()) null else value
         }
@@ -1046,6 +1194,14 @@ class AnalyzeUrl(
 
         fun getWebViewDelayTime(): Long? {
             return webViewDelayTime
+        }
+
+        fun setSourceRegex(value: String?) {
+            sourceRegex = if (value.isNullOrBlank()) null else value
+        }
+
+        fun getSourceRegex(): String? {
+            return sourceRegex
         }
     }
 
@@ -1085,4 +1241,17 @@ internal fun isBlankOrBadHttpUrl(url: String?): Boolean {
     if (!url.startsWith("http", true)) return false
     val parsed = url.toHttpUrlOrNull() ?: return true
     return parsed.host.isEmpty()
+}
+
+/**
+ * W4-5.9：网络重试闸门（纯函数，便于单测）—— 返回非空表示本次应重试并按其退避。
+ *
+ * 语义：可重试种类且当前重试次数未达上限才放行；不可重试种类（SSL/鉴权/未知）恒为 null。
+ */
+internal fun networkRetryDelay(
+    decision: HttpErrorClassifier.Decision,
+    retryCount: Int
+): Long? {
+    if (!HttpErrorClassifier.shouldRetry(decision, retryCount)) return null
+    return HttpErrorClassifier.backoffMs(decision.kind, retryCount)
 }

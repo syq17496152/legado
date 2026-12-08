@@ -35,6 +35,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.exoplayer.InputStreamDataSource
 import io.legado.app.help.http.okHttpClient
+import io.legado.app.help.http.TtsRedirectInterceptor
 import io.legado.app.help.player.PlaybackErrorAction
 import io.legado.app.help.player.PlaybackErrorPolicy
 import io.legado.app.help.player.PlaybackErrorSession
@@ -441,7 +442,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                 source = httpTts,
                 readTimeout = 300 * 1000L,
                 coroutineContext = currentCoroutineContext()
-            )
+            ).apply {
+                // R-Q26-02：跨源重定向时不把用户配置头带给未配置过的主机
+                ttsOriginTag = TtsRedirectInterceptor.TtsOrigin(request.url)
+            }
             return analyzeUrl.getResponseAwait().body.byteStream()
         }
         return getSpeakStream(httpTts, speakText)
@@ -460,7 +464,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                     source = httpTts,
                     readTimeout = 300 * 1000L,
                     coroutineContext = currentCoroutineContext()
-                )
+                ).apply {
+                    // R-Q26-02：同上，普通 HTTP TTS 也带跨源防护 tag
+                    ttsOriginTag = TtsRedirectInterceptor.TtsOrigin(httpTts.url)
+                }
                 val checkJs = httpTts.loginCheckJs
                 val response = kotlin.runCatching {
                     analyzeUrl.getResponseAwait().let {
@@ -488,10 +495,12 @@ class HttpReadAloudService : BaseReadAloudService(),
                         throw throwable
                     }
                 }
-                response.headers["Content-Type"]?.let { contentType ->
-                    val contentType = contentType.substringBefore(";")
+                response.headers["Content-Type"]?.let { rawContentType ->
+                    // 媒体类型按 RFC 大小写不敏感：部分服务器的错误页是 `Text/HTML` / `Application/JSON`，
+                    // 原实现区分大小写 ⇒ 错误体被当成音频交给播放器（表现为播放错误而非可读报错）。
+                    val contentType = rawContentType.substringBefore(";").trim().lowercase()
                     val ct = httpTts.contentType
-                    if (contentType == "application/json" || contentType.startsWith("text/")) {
+                    if (isTextLikeContentType(rawContentType)) {
                         throw NoStackTraceException(response.body.string())
                     } else if (ct?.isNotBlank() == true) {
                         if (!contentType.matches(ct.toRegex())) {
@@ -835,4 +844,16 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
+}
+
+/**
+ * TTS 响应媒体类型是否明显是「错误体」（JSON / 纯文本）。
+ *
+ * 媒体类型按 RFC 9110 **大小写不敏感**，且可带参数（`; charset=utf-8`）。
+ * 原实现用区分大小写的 `== "application/json"` / `startsWith("text/")`：
+ * 服务器返回 `Text/HTML`、`Application/JSON` 等错误页时会被当成音频流交给播放器。
+ */
+internal fun isTextLikeContentType(contentType: String?): Boolean {
+    val base = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    return base == "application/json" || base.startsWith("text/")
 }

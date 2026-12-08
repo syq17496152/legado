@@ -61,6 +61,48 @@ object McpAuditor {
         }
     }
 
+    /**
+     * 记录一次 MCP 工具调用（`source="mcp"`）。
+     *
+     * 只落元数据：**不写工具入参 / URL / 书源业务数据**（避免审计表变相成为数据导出面）；
+     * 错误文案先经 [AuditSanitizer.maskSecrets] 打码再截断。
+     */
+    fun recordTool(
+        toolName: String,
+        level: TokenManager.Level,
+        ok: Boolean,
+        errorMsg: String?,
+        elapsedMs: Long
+    ) {
+        val audit = buildToolAudit(toolName, level, ok, errorMsg, elapsedMs)
+        // 异步落库：审计失败不得影响工具响应
+        Coroutine.async {
+            kotlin.runCatching { appDb.mcpAuditDao.insert(audit) }
+        }
+    }
+
+    /** 纯映射（可 JVM 单测）：字段口径见 [McpAudit] 注释。 */
+    internal fun buildToolAudit(
+        toolName: String,
+        level: TokenManager.Level,
+        ok: Boolean,
+        errorMsg: String?,
+        elapsedMs: Long
+    ): McpAudit = McpAudit(
+        time = System.currentTimeMillis(),
+        source = SOURCE_MCP,
+        channel = toolName,
+        level = level.name.lowercase(),
+        // 工具入参可能含 URL/凭证/业务数据 ⇒ 一律不抽取
+        target = "",
+        method = METHOD_TOOL_CALL,
+        success = ok,
+        errorMsg = if (ok) "" else AuditSanitizer.maskSecrets(errorMsg.orEmpty()).take(MAX_ERROR_LENGTH),
+        elapsedMs = elapsedMs
+    )
+
     private const val SOURCE_REST = "rest"
+    private const val SOURCE_MCP = "mcp"
+    private const val METHOD_TOOL_CALL = "tools/call"
     private const val MAX_ERROR_LENGTH = 300
 }

@@ -112,6 +112,12 @@ class SearchContentActivity :
     private val accentColorHex by lazy { accentColor.hexString.substring(2) }
     private var durChapterIndex = 0
     private var searchJob: Job? = null
+
+    /**
+     * T1-43：全文搜索代次。`Job.cancel()` 只能阻止后续挂起点，
+     * 已入队的 `runOnUiThread` 仍会执行 ⇒ 旧一轮结果会污染新搜索。所有 UI 写入口先校验代次。
+     */
+    private var searchGeneration = 0
     private var initJob: Job? = null
     // search-content-compose 壳层化：Compose 顶栏状态（搜索词/菜单）
     private var composeSearchQuery by mutableStateOf("")
@@ -349,6 +355,8 @@ class SearchContentActivity :
                 .create()
             visibility = if (stopFabVisible) View.VISIBLE else View.INVISIBLE
             setOnClickListener {
+                // T1-43：停止也推进代次，防止取消后已入队的 UI 写回继续落地
+                searchGeneration++
                 searchJob?.cancel()
             }
         }
@@ -500,6 +508,7 @@ class SearchContentActivity :
         // 按章节搜索内容
         if (query.isBlank()) return
         searchJob?.cancel()
+        val gen = ++searchGeneration
         resultItems = emptyList()
         viewModel.searchResultList.clear()
         viewModel.searchResultCounts = 0
@@ -533,6 +542,7 @@ class SearchContentActivity :
                         viewModel.searchResultList.addAll(searchResults)
                         // 原实现借 `tv_current_search_info.post{}` 回主线程（列表/文案均须主线程）
                         runOnUiThread {
+                            if (gen != searchGeneration) return@runOnUiThread
                             resultItems = resultItems + searchResults
                         }
                     }
@@ -541,13 +551,17 @@ class SearchContentActivity :
                         || searchedChapters - lastPostedChapters >= PROGRESS_STEP_CHAPTERS
                     ) {
                         lastPostedChapters = searchedChapters
-                        renderProgress(searchedChapters, totalChapters)
+                        // T1-43：进度同样按代次守卫（旧轮次的进度不能盖掉新一轮）
+                        if (gen == searchGeneration) {
+                            renderProgress(searchedChapters, totalChapters)
+                        }
                     }
                 }
                 if (viewModel.searchResultCounts == 0) {
                     val noSearchResult =
                         SearchResult(resultText = getString(R.string.search_content_empty))
                     runOnUiThread {
+                        if (gen != searchGeneration) return@runOnUiThread
                         resultItems = resultItems + noSearchResult
                     }
                 }
@@ -555,6 +569,7 @@ class SearchContentActivity :
                 AppLog.put("全文搜索出错\n${it.localizedMessage}", it)
             }
             runOnUiThread {
+                if (gen != searchGeneration) return@runOnUiThread
                 stopFabVisible = false
                 progressLoading = false
                 // 结果与覆盖率一并落定：命中数 / 分布章数 / 已搜章数（+被跳过的未缓存章）

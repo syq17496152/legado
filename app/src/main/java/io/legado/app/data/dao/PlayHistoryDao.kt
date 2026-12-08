@@ -30,4 +30,13 @@ interface PlayHistoryDao {
 
     @Query("delete from playHistories")
     fun clearAll()
+
+    /**
+     * 清理早于 [before] 的历史（保留期由 [io.legado.app.data.PlayHistoryRetention] 单点定义）。
+     *
+     * 视频直链常带轮换 token，同一集每次播放可能产生新 (articleUrl, videoUrl) 行；
+     * 不清理会长期累积（含失效 URL 的「已看」标记）。
+     */
+    @Query("delete from playHistories where lastPlayTime < :before")
+    fun deleteBefore(before: Long)
 }

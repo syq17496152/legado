@@ -7,13 +7,16 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,8 +24,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +49,10 @@ import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.FontFormatPolicy
+import io.legado.app.help.config.FontNameParser
+import io.legado.app.help.config.FontPackManager
+import io.legado.app.help.config.FontUsabilityProbe
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.permission.Permissions
@@ -71,7 +80,9 @@ import io.legado.app.utils.listFileDocs
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.putPrefString
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URLDecoder
 
@@ -79,17 +90,21 @@ import java.net.URLDecoder
  * 字体选择对话框
  *
  * 迁移说明：原 BaseDialogFragment(R.layout.dialog_font_select)（Toolbar + RecyclerView + FontAdapter）
- * 整体迁移为 ComposeDialogFragment + AppDialogFrame + LazyColumn：
- * - 字体扫描/加载/合并/排序逻辑保持等价
- * - 字体项保留「字体自身渲染预览 + 当前字体勾选」
- * - 原 Toolbar 菜单两项（默认字体 / 其他文件夹）迁移为底部操作按钮
+ * 整体迁移为 ComposeDialogFragment + AppDialogFrame + LazyColumn。
+ *
+ * font-pack-import 改造点：
+ * - 首次打开即加载本地字体目录（此前必须先选一次外部文件夹才有列表）；
+ * - 格式统一走 [FontFormatPolicy]（ttf/otf/ttc，TTC 不再被过滤）；
+ * - 每项展示**家族名**（[FontNameParser]）并以文件名为副标题；
+ * - 导入期/选择期做可用性探测（[FontUsabilityProbe]），不可用项标记并拦截；
+ * - 底部新增「导入字体包」（[FontPackManager]），导入完成刷新列表。
  */
 class FontSelectDialog : ComposeDialogFragment() {
 
     override val dialogSize: AppDialogSize = AppDialogSize.Management
 
-    private val fontRegex = Regex("(?i).*\\.[ot]tf")
-    private var fonts by mutableStateOf(listOf<FileDoc>())
+    private var fontItems by mutableStateOf(listOf<FontItem>())
+    private var importing by mutableStateOf(false)
 
     private val selectFontDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
@@ -112,6 +127,11 @@ class FontSelectDialog : ComposeDialogFragment() {
         }
     }
 
+    /** 字体包选择（SAF）：复制到缓存后交给 [FontPackManager] 事务导入。 */
+    private val fontPackPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { importFontPack(it) }
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -130,25 +150,59 @@ class FontSelectDialog : ComposeDialogFragment() {
                         }.getOrNull()?.substringAfterLast(File.separator)
                     }
                     LaunchedEffect(Unit) {
+                        loadLocalFonts()
                         initFontFolder()
+                        FontPackManager.cleanupStaleTemp()
                     }
                     AppDialogFrame(
                         title = stringResource(R.string.select_font),
                         scrollContent = false,
                         content = {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 460.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                items(fonts) { item ->
-                                    FontItemRow(
-                                        item = item,
-                                        curName = curName,
-                                        palette = palette,
-                                        onClick = { onFontSelect(item) }
-                                    )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        enabled = !importing,
+                                        onClick = {
+                                            fontPackPicker.launch(
+                                                arrayOf(
+                                                    "application/zip",
+                                                    "application/octet-stream",
+                                                    "*/*"
+                                                )
+                                            )
+                                        }
+                                    ) {
+                                        Text(stringResource(R.string.font_pack_import))
+                                    }
+                                }
+                                if (importing) {
+                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        Text(
+                                            text = stringResource(R.string.font_pack_importing),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.secondaryText,
+                                            modifier = Modifier.padding(top = 6.dp)
+                                        )
+                                    }
+                                }
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 420.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(fontItems) { item ->
+                                        FontItemRow(
+                                            item = item,
+                                            curName = curName,
+                                            palette = palette,
+                                            onClick = { onFontSelect(item) }
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -199,12 +253,16 @@ class FontSelectDialog : ComposeDialogFragment() {
     }
 
     /**
-     * 原启动加载逻辑（onFragmentCreated），迁移为 LaunchedEffect 调用
+     * 首次进入：**先**展示本地字体目录，再按需让用户选择外部文件夹（取消也不会清空列表）。
+     *
+     * 只有「本地字体目录为空」时才主动弹目录选择：已导入/已有字体的用户不该每次被拦一次。
      */
     private fun initFontFolder() {
         val fontPath = getPrefString(PreferKey.fontFolder)
         if (fontPath.isNullOrEmpty()) {
-            openFolder()
+            if (getLocalFonts().isEmpty()) {
+                openFolder()
+            }
         } else {
             if (fontPath.isContentScheme()) {
                 val doc = DocumentFile.fromTreeUri(requireContext(), Uri.parse(fontPath))
@@ -222,8 +280,13 @@ class FontSelectDialog : ComposeDialogFragment() {
     private fun getLocalFonts(): ArrayList<FileDoc> {
         val path = FileUtils.getPath(requireContext().externalFiles, "font")
         return File(path).listFileDocs {
-            it.name.matches(fontRegex)
+            FontFormatPolicy.isReaderFont(it.name)
         }
+    }
+
+    /** 仅加载本地字体目录（不依赖 fontFolder 偏好）。 */
+    private fun loadLocalFonts() {
+        publishFonts(getLocalFonts())
     }
 
     private fun loadFontFilesByPermission(path: String) {
@@ -241,15 +304,50 @@ class FontSelectDialog : ComposeDialogFragment() {
     private fun loadFontFiles(fileDoc: FileDoc) {
         Coroutine.async(scope = lifecycleScope) {
             val fontItems = fileDoc.list {
-                it.name.matches(fontRegex)
+                FontFormatPolicy.isReaderFont(it.name)
             } ?: ArrayList()
             mergeFontItems(fontItems, getLocalFonts())
         }.onSuccess {
-            fonts = it
+            publishFonts(it)
         }.onError {
             AppLog.put("加载字体文件失败\n${it.localizedMessage}", it)
             toastOnUi("getFontFiles:${it.localizedMessage}")
         }
+    }
+
+    /** 合并两处字体（按文件名去重），并在 IO 线程解析家族名/探测可用性。 */
+    private fun publishFonts(items: List<FileDoc>) {
+        Coroutine.async(scope = lifecycleScope) {
+            withContext(Dispatchers.IO) {
+                items.map { doc ->
+                    val localFile = localFileOf(doc)
+                    val family = localFile?.let { FontNameParser.parse(it) }
+                        ?.takeIf { it.isNotBlank() }
+                        ?: doc.name.substringBeforeLast('.')
+                    val probe = localFile?.let { FontUsabilityProbe.probe(it) }
+                    FontItem(
+                        doc = doc,
+                        family = family,
+                        usable = probe?.usable,
+                        reason = probe?.reason
+                    )
+                }
+            }
+        }.onSuccess {
+            fontItems = it
+        }.onError {
+            AppLog.put("解析字体信息失败\n${it.localizedMessage}", it)
+        }
+    }
+
+    private fun localFileOf(doc: FileDoc): File? {
+        return runCatching {
+            if (doc.isContentScheme) {
+                RealPathUtil.getPath(requireContext(), doc.uri)?.let(::File)?.takeIf { it.isFile }
+            } else {
+                doc.uri.path?.let(::File)?.takeIf { it.isFile }
+            }
+        }.getOrNull()
     }
 
     private fun mergeFontItems(
@@ -275,17 +373,57 @@ class FontSelectDialog : ComposeDialogFragment() {
     }
 
     /**
-     * 选中字体行（原 `FontAdapter.CallBack.onFontSelect` 的实现方法）。
-     *
-     * CF 6.2 首项（2026-09-26）：本页已由 `LazyColumn + FontItemRow` 承载字体列表，
-     * 旧 `FontAdapter`（View 侧 RecyclerAdapter）**已无任何实例化点**成为死件 ⇒ 该回调接口随
-     * `FontAdapter.kt` 一并退役，本方法降级为**页内私有函数**（唯一调用点 = `FontItemRow` 的 `onClick`）。
+     * 选中字体行：不可用字体直接拦截，避免「选了但界面没变」。
      */
-    private fun onFontSelect(docItem: FileDoc) {
+    private fun onFontSelect(item: FontItem) {
+        if (item.usable == false) {
+            AppLog.putWarn("字体不可用已拦截：${item.doc.name}（${item.reason}）")
+            toastOnUi(getString(R.string.font_unusable_tip, item.doc.name))
+            return
+        }
         Coroutine.async(scope = lifecycleScope) {
-            callBack?.selectFont(docItem.toString())
+            callBack?.selectFont(item.doc.toString())
         }.onSuccess {
             dismissAllowingStateLoss()
+        }
+    }
+
+    private fun importFontPack(uri: Uri) {
+        // 状态位在主线程（点击回调）设置；Coroutine.async 的块默认跑在 IO
+        importing = true
+        Coroutine.async(scope = lifecycleScope) {
+            val context = requireContext()
+            val temp = File(context.cacheDir, "fontpack_import.zip")
+            try {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        temp.outputStream().use { out -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("无法读取所选文件")
+                }
+                FontPackManager.importZip(temp)
+            } finally {
+                runCatching { temp.delete() }
+            }
+        }.onSuccess { result ->
+            importing = false
+            val failed = result.rejected.size + result.unusable.size
+            AppLog.putInfo(
+                "导入字体包 ${result.packName}：新增 ${result.added.size}，跳过 ${result.skipped.size}，失败 $failed"
+            )
+            toastOnUi(
+                getString(
+                    R.string.font_pack_import_result,
+                    result.added.size,
+                    result.skipped.size,
+                    failed
+                )
+            )
+            // 导入的字体都落在本地字体目录，刷新它即可
+            loadLocalFonts()
+        }.onError {
+            importing = false
+            AppLog.put("导入字体包失败", it)
+            toastOnUi(getString(R.string.font_pack_import_failed, it.localizedMessage))
         }
     }
 
@@ -303,31 +441,39 @@ class FontSelectDialog : ComposeDialogFragment() {
     }
 }
 
+/** 列表项：文件 + 家族名 + 可用性（null 表示未探测，如 content URI）。 */
+private data class FontItem(
+    val doc: FileDoc,
+    val family: String,
+    val usable: Boolean?,
+    val reason: String?
+)
+
 @Composable
 private fun FontItemRow(
-    item: FileDoc,
+    item: FontItem,
     curName: String?,
     palette: LegadoMiuixPalette,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val typeface = remember(item.uri) {
+    val typeface = remember(item.doc.uri) {
         kotlin.runCatching {
-            if (item.isContentScheme) {
+            if (item.doc.isContentScheme) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.contentResolver
-                        .openFileDescriptor(item.uri, "r")?.use {
+                        .openFileDescriptor(item.doc.uri, "r")?.use {
                             Typeface.Builder(it.fileDescriptor).build()
                         }
                 } else {
-                    Typeface.createFromFile(RealPathUtil.getPath(context, item.uri))
+                    Typeface.createFromFile(RealPathUtil.getPath(context, item.doc.uri))
                 }
             } else {
-                Typeface.createFromFile(item.uri.path!!)
+                Typeface.createFromFile(item.doc.uri.path!!)
             }
         }.onFailure {
             it.printOnDebug()
-            AppLog.put("读取字体 ${item.name} 出错\n${it.localizedMessage}", it, true)
+            AppLog.put("读取字体 ${item.doc.name} 出错\n${it.localizedMessage}", it, true)
         }.getOrNull()
     }
     LegadoMiuixCard(
@@ -337,19 +483,36 @@ private fun FontItemRow(
         color = palette.surfaceVariant,
         contentColor = palette.primaryText,
         cornerRadius = palette.actionRadius ?: 9.dp,
-        insidePadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+        insidePadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = item.name,
-                modifier = Modifier.weight(1f),
-                color = palette.primaryText,
-                fontFamily = typeface?.let { FontFamily(it) },
-                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (item.name == curName) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.family,
+                    color = palette.primaryText,
+                    fontFamily = typeface?.let { FontFamily(it) },
+                    fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (item.family != item.doc.name) {
+                    Text(
+                        text = item.doc.name,
+                        color = palette.secondaryText,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (item.usable == false) {
+                    Text(
+                        text = stringResource(R.string.font_unusable_tag),
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize
+                    )
+                }
+            }
+            if (item.doc.name == curName) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Icon(
                     imageVector = Icons.Filled.Check,

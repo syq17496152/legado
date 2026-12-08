@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,6 +50,8 @@ enum class BookDebugTarget(val title: String, val hint: String) {
     INFO("详情", "详情页 URL"),
     TOC("目录", "目录页 URL"),
     CONTENT("正文", "正文页 URL"),
+    LOGIN("登录", "源登录态（无需输入）"),
+    VIDEO("视频", "内容页 URL（视频探针）"),
 }
 
 /** 示例快捷项（checkKeyWord/我的/系统/发现分类） */
@@ -61,6 +64,9 @@ private fun BookDebugTarget.buildKey(query: String): String = when (this) {
     BookDebugTarget.INFO -> query
     BookDebugTarget.TOC -> "++${query.removePrefix("++")}"
     BookDebugTarget.CONTENT -> "--${query.removePrefix("--")}"
+    // WS-H：@@login 登录态摘要（无需输入）；@video:{url} 强制内容页 + 视频探针
+    BookDebugTarget.LOGIN -> "@@login"
+    BookDebugTarget.VIDEO -> "@video:${query.removePrefix("@video:")}"
 }
 
 /**
@@ -76,6 +82,9 @@ internal fun fullChainKey(target: BookDebugTarget, query: String): String {
         BookDebugTarget.EXPLORE -> "发现::$raw"
         // 详情/目录/正文都从详情起点跑（Debug 会自动依次进入 详情→目录→正文）
         BookDebugTarget.INFO, BookDebugTarget.TOC, BookDebugTarget.CONTENT -> raw
+        // 登录/视频目标不串全链，保持单步语义
+        BookDebugTarget.LOGIN -> "@@login"
+        BookDebugTarget.VIDEO -> "@video:$raw"
     }
 }
 
@@ -111,6 +120,7 @@ fun BookSourceDebugScreen(
     onShowFull: (String, String) -> Unit,
     onTryPlay: ((String) -> Unit)? = null,
     onScan: (() -> Unit)? = null,
+    onLogin: (() -> Unit)? = null,
     onStatusChange: ((DebugPhase, String?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -198,7 +208,7 @@ fun BookSourceDebugScreen(
                 },
                 onScan = onScan,
                 onStart = {
-                    if (query.isNotBlank()) {
+                    if (target == BookDebugTarget.LOGIN || query.isNotBlank()) {
                         phase = DebugPhase.RUNNING
                         elapsedMillis = 0L
                         onStart(target.buildKey(query))
@@ -209,15 +219,19 @@ fun BookSourceDebugScreen(
                     onCancel()
                 },
                 onFullChain = {
-                    if (query.isNotBlank()) {
+                    if (target == BookDebugTarget.LOGIN || query.isNotBlank()) {
                         phase = DebugPhase.RUNNING
                         elapsedMillis = 0L
                         onStart(fullChainKey(target, query))
                     }
                 },
+                canStart = target == BookDebugTarget.LOGIN || query.isNotBlank(),
                 tryPlayUrl = tryPlayUrl,
                 onTryPlay = { url -> onTryPlay?.invoke(url) },
             )
+            if (target == BookDebugTarget.LOGIN && !running && onLogin != null) {
+                TextButton(onClick = { onLogin.invoke() }) { Text("去登录") }
+            }
             DebugLogToolbar(
                 visibleCount = visibleEntries.size,
                 totalCount = entries.size,
@@ -249,7 +263,10 @@ fun BookSourceDebugScreen(
                             hint = errorEntry?.stage?.let { stageHint(it) },
                             totalElapsedMillis = entries.lastOrNull()?.elapsedMillis ?: 0L,
                             onShowError = errorEntry?.let {
-                                { onShowFull("错误 · ${stageLabel(it.stage)}", it.message) }
+                                { onShowFull("错误 · ${stageLabel(it.stage)}", it.fullText) }
+                            },
+                            onCopySummary = {
+                                copyEntry(entries.joinToString("\n") { it.displayText })
                             },
                         )
                     }
@@ -258,8 +275,8 @@ fun BookSourceDebugScreen(
                     DebugEntryCard(
                         entry = entry,
                         kindTitle = kindTitle(entry.kind),
-                        onClick = { onShowFull(kindTitle(entry.kind), entry.message) },
-                        onLongClick = { copyEntry(entry.message) },
+                        onClick = { onShowFull(kindTitle(entry.kind), entry.fullText) },
+                        onLongClick = { copyEntry(entry.copyText()) },
                     )
                 }
             }

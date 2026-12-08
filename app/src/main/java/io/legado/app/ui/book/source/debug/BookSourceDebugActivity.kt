@@ -18,6 +18,7 @@ import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.model.Debug
+import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.qrcode.QrCodeResult
 import io.legado.app.ui.source.debug.DebugPhase
 import io.legado.app.ui.source.debug.debugStatusText
@@ -28,6 +29,7 @@ import io.legado.app.ui.widget.components.TopBarActionRow
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.utils.sendToClip
+import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import java.io.File
 import java.text.SimpleDateFormat
@@ -96,6 +98,7 @@ class BookSourceDebugActivity : VMBaseActivity<ViewBinding, BookSourceDebugModel
                         // A-5：复用**线上播放器**入口试播调试得到的地址（不新建播放实现）
                         onTryPlay = { url -> tryPlayInOnlinePlayer(url) },
                         onScan = { qrCodeResult.launch(Unit) },
+                        onLogin = { openSourceLogin() },
                         onStatusChange = { phase: DebugPhase, stage: String? ->
                             composeStatus = debugStatusText(phase, stage)
                         },
@@ -123,6 +126,18 @@ class BookSourceDebugActivity : VMBaseActivity<ViewBinding, BookSourceDebugModel
             SourceHelp.openVideoPlayer(source, url, "调试试播", false)
         }.onFailure {
             toastOnUi(it.localizedMessage ?: "打开播放器失败")
+        }
+    }
+
+    /** WS-H：拉起源登录页（书源），登录后回到调试页即可看到 Cookie 数量变化。 */
+    private fun openSourceLogin() {
+        val source = viewModel.bookSource ?: run {
+            toastOnUi("未获取到书源")
+            return
+        }
+        startActivity<SourceLoginActivity> {
+            putExtra("type", "bookSource")
+            putExtra("key", source.getKey())
         }
     }
 

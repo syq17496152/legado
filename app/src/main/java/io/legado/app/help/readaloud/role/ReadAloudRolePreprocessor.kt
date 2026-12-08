@@ -63,12 +63,23 @@ object ReadAloudRolePreprocessor {
         val colonCueMaxLength: Int = 24,
         val mergeCrossParagraphQuote: Boolean = true
     ) {
-        val thoughtCueRegex: Regex by lazy {
-            val pattern = thoughtCuePatterns
+        /** 提示词交替式；空列表 = 用户显式关闭心理判定 ⇒ null（不得回落默认）。 */
+        private val thoughtCueAlternation: String? by lazy {
+            thoughtCuePatterns
+                .map { it.trim() }
                 .filter { it.isNotBlank() }
                 .joinToString("|") { Regex.escape(it) }
-                .ifBlank { "心道|暗道|想道|心想" }
-            Regex("(?:$pattern)\\s*[，,、：:]?\\s*$")
+                .ifEmpty { null }
+        }
+
+        /** 句末/标点前出现提示词（用于引号前文）。 */
+        val thoughtCueRegex: Regex? by lazy {
+            thoughtCueAlternation?.let { Regex("(?:$it)\\s*[，,、：:]?\\s*$") }
+        }
+
+        /** 后文任意位置出现提示词。 */
+        val thoughtCueContainsRegex: Regex? by lazy {
+            thoughtCueAlternation?.let { Regex(it) }
         }
     }
 
@@ -76,7 +87,21 @@ object ReadAloudRolePreprocessor {
         paragraphs: List<String>,
         paragraphOffset: Int = 0
     ): ReadAloudRolePreprocessResult {
-        val config = loadRuleConfig()
+        return process(paragraphs, paragraphOffset, loadConfigOrDefault())
+    }
+
+    /**
+     * 可注入配置的入口（测试/试运行用）：避免依赖全局 `AppConfig`。
+     *
+     * 语义：**显式空列表 = 用户关闭该能力**（配置层已区分「字段缺失=默认」与「空数组=关闭」），
+     * 因此这里不得再 `ifEmpty { 默认 }`，否则用户清空引号对/心理提示词后仍按默认规则切分。
+     */
+    internal fun process(
+        paragraphs: List<String>,
+        paragraphOffset: Int,
+        ruleConfig: ReadAloudPreprocessRuleConfig
+    ): ReadAloudRolePreprocessResult {
+        val config = toRuleConfig(ruleConfig)
         if (paragraphs.isEmpty()) {
             return ReadAloudRolePreprocessResult(VERSION, emptyList())
         }
@@ -205,10 +230,10 @@ object ReadAloudRolePreprocessor {
         val looksLikeDialogue = (isCrossParagraph && config.mergeCrossParagraphQuote) ||
             inner.length >= config.dialogueMinLength ||
             inner.any { it in config.sentencePunctuation }
-        val thought = config.thoughtCueRegex.containsMatchIn(prefix.takeLast(40)) ||
-            suffix.take(40).contains("心想") ||
-            suffix.take(40).contains("心道") ||
-            suffix.take(40).contains("暗道")
+        // 心理判定完全由配置驱动：提示词列表为空 ⇒ 两个正则均为 null ⇒ 不做心理归因
+        // （修复：原后缀判定硬编码「心想/心道/暗道」，用户清空提示词后仍会被判成心理）
+        val thought = config.thoughtCueRegex?.containsMatchIn(prefix.takeLast(40)) == true ||
+            config.thoughtCueContainsRegex?.containsMatchIn(suffix.take(40)) == true
 
         if (!looksLikeDialogue) {
             val kind = if (inner.length <= config.emphasisMaxLength) "emphasis" else "citation"
@@ -241,31 +266,31 @@ object ReadAloudRolePreprocessor {
         )
     }
 
-    private fun loadRuleConfig(): RuleConfig {
-        return runCatching {
-            val config = ReadAloudPreprocessRuleConfig.current()
-            RuleConfig(
-                quotePairs = config.quotePairs
-                    .mapNotNull { pair ->
-                        val open = pair.open.firstOrNull() ?: return@mapNotNull null
-                        val close = pair.close.firstOrNull() ?: return@mapNotNull null
-                        open to close
-                    }
-                    .toMap()
-                    .ifEmpty { defaultQuotePairs },
-                sentencePunctuation = config.sentencePunctuation
-                    .takeIf { it.isNotBlank() }
-                    ?.toSet()
-                    ?: defaultSentencePunctuation,
-                thoughtCuePatterns = config.thoughtCuePatterns.ifEmpty { defaultThoughtCuePatterns },
-                dialogueMinLength = config.dialogueMinLength,
-                emphasisMaxLength = config.emphasisMaxLength,
-                colonCueMaxLength = config.colonCueMaxLength,
-                mergeCrossParagraphQuote = config.mergeCrossParagraphQuote
-            )
-        }.getOrElse {
-            RuleConfig()
-        }
+    /** 读取全局配置；无上下文/解析失败时退回默认配置（不会把「显式空」变成默认）。 */
+    private fun loadConfigOrDefault(): ReadAloudPreprocessRuleConfig {
+        return runCatching { ReadAloudPreprocessRuleConfig.current() }
+            .getOrElse { ReadAloudPreprocessRuleConfig() }
+    }
+
+    private fun toRuleConfig(config: ReadAloudPreprocessRuleConfig): RuleConfig {
+        return RuleConfig(
+            quotePairs = config.quotePairs
+                .mapNotNull { pair ->
+                    val open = pair.open.firstOrNull() ?: return@mapNotNull null
+                    val close = pair.close.firstOrNull() ?: return@mapNotNull null
+                    open to close
+                }
+                .toMap(),
+            sentencePunctuation = config.sentencePunctuation
+                .takeIf { it.isNotBlank() }
+                ?.toSet()
+                ?: defaultSentencePunctuation,
+            thoughtCuePatterns = config.thoughtCuePatterns,
+            dialogueMinLength = config.dialogueMinLength,
+            emphasisMaxLength = config.emphasisMaxLength,
+            colonCueMaxLength = config.colonCueMaxLength,
+            mergeCrossParagraphQuote = config.mergeCrossParagraphQuote
+        )
     }
 
     private fun unit(

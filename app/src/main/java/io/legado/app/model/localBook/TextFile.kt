@@ -10,6 +10,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.exception.EmptyFileException
 import io.legado.app.help.DefaultData
+import io.legado.app.help.book.TxtCharsetSampler
 import io.legado.app.help.book.isLocalModified
 import io.legado.app.help.config.AppConfig
 import io.legado.app.utils.EncodingDetect
@@ -24,6 +25,18 @@ import java.util.regex.Matcher
 import java.util.regex.Pattern
 import java.util.regex.PatternSyntaxException
 import kotlin.math.min
+
+/**
+ * 编译 TXT 目录规则；非法正则返回 null（调用方回退无规则分章，而不是让整本书打不开）。
+ * 纯函数，供 JVM 单测覆盖。
+ */
+internal fun compileTocPattern(rule: String): Pattern? =
+    try {
+        rule.toPattern(Pattern.MULTILINE)
+    } catch (e: PatternSyntaxException) {
+        null
+    }
+
 
 class TextFile(private var book: Book) {
 
@@ -44,6 +57,11 @@ class TextFile(private var book: Book) {
             return textFile!!
         }
 
+        /**
+         * T1-13：目录刷新与正文读取共享 `textFile` 单例的 `txtBuffer/bufferStart/bufferEnd`，
+         * [getContent] 已同步而本方法原先没有 ⇒ 并发时缓冲区串用（正文错乱/越界）。
+         */
+        @Synchronized
         @Throws(FileNotFoundException::class)
         fun getChapterList(book: Book): ArrayList<BookChapter> {
             return getTextFile(book).getChapterList()
@@ -55,7 +73,9 @@ class TextFile(private var book: Book) {
             return getTextFile(book).getContent(bookChapter)
         }
 
+        @Synchronized
         fun clear() {
+            textFile?.close()
             textFile = null
         }
 
@@ -77,7 +97,8 @@ class TextFile(private var book: Book) {
     private var txtBuffer: ByteArray? = null
     private var bufferStart = -1L
     private var bufferEnd = -1L
-
+    /** OOM v6.6：章节切片缓冲复用（String 构造已拷贝，可安全重用，避免每章新建大数组）。 */
+    private var chapterBuffer: ByteArray? = null
     //选中更好的目录规则判断阈值
     private val overRuleCount = 2
     private val replaceBook = book.toReplaceBook()
@@ -95,12 +116,26 @@ class TextFile(private var book: Book) {
                 val buffer = ByteArray(bufferSize)
                 val length = bis.read(buffer)
                 if (length == -1) throw EmptyFileException("Unexpected Empty Txt File")
-                if (book.charset.isNullOrBlank() || modified) {
-                    book.charset = EncodingDetect.getEncode(buffer.copyOf(length))
+                // T1-25：已固化过编码（且文件未被改写）时不重新探测，但稍后可凭替换字符占比复检
+                val charsetFromBook = !book.charset.isNullOrBlank() && !modified
+                if (!charsetFromBook) {
+                    book.charset = detectCharsetBySampling()
+                        ?: EncodingDetect.getEncode(buffer.copyOf(length))
                 }
                 charset = book.fileCharset()
                 if (book.tocUrl.isBlank() || modified) {
-                    val blockContent = String(buffer, 0, length, charset)
+                    var blockContent = String(buffer, 0, length, charset)
+                    // T1-25：疑似误判（首块替换字符占比 >0.5%）⇒ 多点复检并纠正
+                    if (charsetFromBook && TxtCharsetSampler.needsRecheck(blockContent)) {
+                        detectCharsetBySampling()?.let { detected ->
+                            if (!detected.equals(book.charset, ignoreCase = true)) {
+                                AppLog.put("TXT 编码复检纠正：${book.charset} → $detected")
+                                book.charset = detected
+                                charset = book.fileCharset()
+                                blockContent = String(buffer, 0, length, charset)
+                            }
+                        }
+                    }
                     val tocRule = getTocRule(blockContent)
                     book.tocUrl = tocRule?.let { it.rule + spaceChars + it.replacement } ?: ""
                 }
@@ -117,28 +152,89 @@ class TextFile(private var book: Book) {
         return toc
     }
 
+    /**
+     * T1-25：头/中/尾多点采样后探测编码（独立流，不扰动调用方的读取位置）。
+     *
+     * 取不到文件长度（部分 `content://` 流 `available()` 返回 0）时退回「仅采样头部一段」，
+     * 与修复前行为等价，保证不劣化。
+     */
+    private fun detectCharsetBySampling(): String? = kotlin.runCatching {
+        LocalBook.getBookInputStream(book).use { bis ->
+            val fileLength = bis.available().toLong()
+            val head = ByteArray(TxtCharsetSampler.SAMPLE_SIZE)
+            val headLen = bis.read(head)
+            if (headLen <= 0) return@use null
+            val samples = arrayListOf(head.copyOf(headLen))
+            if (fileLength > TxtCharsetSampler.SAMPLE_SIZE * 2L) {
+                var position = headLen.toLong()
+                TxtCharsetSampler.offsets(fileLength).drop(1).forEach { target ->
+                    if (target <= position) return@forEach
+                    var toSkip = target - position
+                    while (toSkip > 0) {
+                        val skipped = bis.skip(toSkip)
+                        if (skipped <= 0) return@forEach
+                        toSkip -= skipped
+                        position += skipped
+                    }
+                    val sample = ByteArray(TxtCharsetSampler.SAMPLE_SIZE)
+                    val read = bis.read(sample)
+                    if (read > 0) {
+                        samples.add(sample.copyOf(read))
+                        position += read
+                    }
+                }
+            }
+            TxtCharsetSampler.detect(samples) { EncodingDetect.getEncode(it) }
+        }
+    }.getOrNull()
+
+    /**
+     * T1-13：释放 8MB 正文缓冲区并复位边界，切书/退出时由 [Companion.clear] 调用，
+     * 避免旧书的缓冲区在下一本书里被当成有效数据（`start > bufferEnd` 判定失效）。
+     */
+    fun close() {
+        txtBuffer = null
+        bufferStart = -1L
+        bufferEnd = -1L
+    }
+
     fun getContent(chapter: BookChapter): String {
         val start = chapter.start!!
         val end = chapter.end!!
-        if (txtBuffer == null || start > bufferEnd || end < bufferStart) {
+        // 边界必须用 >= / <=：章节起点恰好等于窗口末尾（或终点恰好等于窗口起点）时**不在**窗口内，
+        // 原实现用 > / < 会把这种章节当成「窗口内」直接切片 ⇒ copyInto 源下标越界崩溃
+        // （8MB 窗口边界上的本地书章节必崩）。
+        if (txtBuffer == null || start >= bufferEnd || end <= bufferStart) {
             LocalBook.getBookInputStream(book).use { bis ->
                 bufferStart = txtBufferSize * (start / txtBufferSize)
-                txtBuffer = ByteArray(min(txtBufferSize, bis.available() - bufferStart.toInt()))
-                bufferEnd = bufferStart + txtBuffer!!.size
-                bis.skip(bufferStart)
-                bis.read(txtBuffer)
+                // available() 对部分 content:// 流恒为 0（见 T1-25），此时按整窗分配，实际长度以读取结果为准
+                val remainKnown = bis.available().toLong().takeIf { it > 0L }
+                val capacity = remainKnown?.let { min(txtBufferSize.toLong(), it) } ?: txtBufferSize.toLong()
+                val need = capacity.toInt().coerceAtLeast(1)
+                // 复用已有窗口缓冲（仅扩容时新建），避免每跨一次窗口就产生 8MB 垃圾。
+                val buf = txtBuffer?.takeIf { it.size >= need } ?: ByteArray(need)
+                bis.skipFully(bufferStart)
+                val read = bis.readFully(buf)
+                txtBuffer = buf
+                bufferEnd = bufferStart + read
             }
         }
 
         val count = (end - start).toInt()
-        val buffer = ByteArray(count)
+        // 章节表损坏（end < start）时 ByteArray(负数) 会抛 NegativeArraySizeException；
+        // 空章节直接返回空串，与「无正文」语义一致。
+        if (count <= 0) return ""
+        // 复用章节缓冲：String(buffer, charset) 会拷贝，不会把缓冲带进正文对象。
+        val buffer = chapterBuffer?.takeIf { it.size >= count } ?: ByteArray(count).also { chapterBuffer = it }
+        // 实际有效字节数：正常复制 = count；按绝对偏移重读时以 readFully 实读为准
+        // （文件被替换成更短版本/目录表过期 ⇒ 尾部补零会被解成 NUL 乱码）。
+        var decodeLength = count
 
-        @Suppress("ConvertTwoComparisonsToRangeCheck")
-        if (start < bufferEnd && end > bufferEnd || start < bufferStart && end > bufferStart) {
-            /** 章节内容在缓冲区交界处 */
+        if (start < bufferStart || end > bufferEnd) {
+            /** 章节内容在缓冲区交界处（或窗口外）：从文件按绝对偏移重读，避免跨窗口切片错位 */
             LocalBook.getBookInputStream(book).use { bis ->
-                bis.skip(start)
-                bis.read(buffer)
+                bis.skipFully(start)
+                decodeLength = bis.readFully(buffer)
             }
         } else {
             /** 章节内容在缓冲区内 */
@@ -150,20 +246,48 @@ class TextFile(private var book: Book) {
             )
         }
 
-        return String(buffer, charset)
+        // 复用缓冲可能大于本章 count：必须按有效长度解码，避免把上一章残留字节带进正文。
+        return decodeChapterBytes(buffer, decodeLength, count, charset)
             //.substringAfter(chapter.title) //之前裁切没有间隙，所以正文保留了标题，需要在这儿去掉
             .replace(padRegex, "　　")
+    }
+
+    /** `skip` 不保证一次跳完（SAF/网络流常部分跳过）：按剩余量循环直到跳满或流结束。 */
+    private fun java.io.InputStream.skipFully(offset: Long) {
+        var remain = offset
+        while (remain > 0L) {
+            val skipped = skip(remain)
+            if (skipped <= 0L) break
+            remain -= skipped
+        }
+    }
+
+    /** `read` 不保证一次读满：按剩余量循环读满或读到 EOF，返回实际读取字节数。 */
+    private fun java.io.InputStream.readFully(target: ByteArray): Int {
+        var total = 0
+        while (total < target.size) {
+            val read = read(target, total, target.size - total)
+            if (read < 0) break
+            total += read
+        }
+        return total
     }
 
     /**
      * 按规则解析目录
      */
     private fun analyze(rr: List<String>): Pair<ArrayList<BookChapter>, Int> {
-        val pattern = rr[0].toPattern(Pattern.MULTILINE)
-        val jsStr = rr.getOrNull(1)
-        if (rr[0].isEmpty()) {
+        val rule = rr.firstOrNull().orEmpty()
+        if (rule.isEmpty()) {
             return analyze()
         }
+        // 用户自定义/备份导入的目录规则可能是非法正则：此前直接 Pattern.compile 抛异常，
+        // 导致整本本地书打不开。与自动选规则（getTocRule 逐条 catch）口径一致 ⇒ 回退无规则分章。
+        val pattern = compileTocPattern(rule) ?: run {
+            AppLog.put("TXT 目录规则正则非法，已回退无规则分章：$rule")
+            return analyze()
+        }
+        val jsStr = rr.getOrNull(1)
         lastVolumeTitle.value = ""
         val toc = arrayListOf<BookChapter>()
         var bookWordCount = 0
@@ -195,6 +319,8 @@ class TextFile(private var book: Book) {
                         }
                     }
                 }
+                // 换行回退后仍可能落在多字节字符中间（超长行/无换行文件）⇒ 必须再退到字符边界
+                end = safeByteBoundary(buffer, 0, end, charset)
                 //将数据转换成String, 不能超过length
                 blockContent = String(buffer, 0, end, charset)
                 buffer.copyInto(buffer, 0, end, bufferStart + length)
@@ -214,13 +340,23 @@ class TextFile(private var book: Book) {
                     val titleLength = matcher.group().toByteArray(charset).size.toLong()
                     val lastStart = toc.lastOrNull()?.start ?: curOffset
                     if (book.getSplitLongChapter() && curOffset + chapterLength - lastStart > maxLengthWithToc) {
-                        //章节字数太多进行拆分
+                        // 章节字数太多进行拆分
                         val lastTitle = toc.lastOrNull()?.let {
                             it.end = it.start
                             it.isVolume = true
                             lastVolumeTitle.value = it.title
                             it.tag = null
                             it.title
+                        }
+                        // 当前长章节的**绝对正文终点**：
+                        // - 该章起于本块内（上一轮已消费过标题）⇒ 起点 + 本块内正文长度；
+                        // - 起于前一块（本块首个匹配前有前章残余）⇒ 块起点 + 本块内正文长度。
+                        // 原实现一律用 `curOffset + chapterLength`：同块场景会把终点算小「章起点」个字节
+                        // （标题字节数），导致拆分子章节铺不满、且下一章起点提前 ⇒ 长章末尾几个字被并进下一章。
+                        val chapterEndAbs = if (seekPos == 0 && chapterStart != 0) {
+                            curOffset + chapterLength
+                        } else {
+                            lastStart + chapterLength
                         }
                         val title = replacement(
                             matcher.group(),
@@ -229,7 +365,7 @@ class TextFile(private var book: Book) {
                             lastTitle,
                             chapterContentLength
                         ).takeIf { it.isNotEmpty() } ?: continue
-                        val (chapters, wordCount) = analyze(lastStart, curOffset + chapterLength)
+                        val (chapters, wordCount) = analyze(lastStart, chapterEndAbs)
                         lastTitle?.let {
                             chapters.forEachIndexed { index, bookChapter ->
                                 bookChapter.title = "$lastTitle(${index + 1})"
@@ -240,7 +376,7 @@ class TextFile(private var book: Book) {
                         //创建当前章节
                         val curChapter = BookChapter()
                         curChapter.title = title
-                        curChapter.start = curOffset + chapterLength
+                        curChapter.start = chapterEndAbs + titleLength
                         curChapter.end = curChapter.start
                         toc.add(curChapter)
                         lastChapterWordCount = 0
@@ -385,8 +521,6 @@ class TextFile(private var book: Book) {
                 }
             }
         }
-        System.gc()
-        System.runFinalization()
         return toc to bookWordCount
     }
 
@@ -416,7 +550,7 @@ class TextFile(private var book: Book) {
                     curOffset = 3
                 }
             } else {
-                bis.skip(fileStart)
+                bis.skipFully(fileStart)
                 curOffset = fileStart
                 bufferStart = 0
             }
@@ -449,6 +583,9 @@ class TextFile(private var book: Book) {
                                 break
                             }
                         }
+                        // 无换行可切时 end 可能落在多字节字符中间：回退到字符边界，
+                        // 章节 start/end 与内容必须使用同一个边界（否则下一章从半个字符开始）
+                        end = safeByteBoundary(buffer, chapterOffset, end, charset)
                         val content = String(buffer, chapterOffset, end - chapterOffset, charset)
                         bookWordCount += content.length
                         lastChapterWordCount = content.length
@@ -462,6 +599,11 @@ class TextFile(private var book: Book) {
                         strLength -= (end - chapterOffset)
                         //设置偏移的位置
                         chapterOffset = end
+                        // 缺陷（2026-12-04 实测）：整块数据被章节消费完（块内无换行可切）时，原有分支
+                        // 不会更新 bufferStart，残留下一次的块头偏移（首块为 BOM 探测预读的 3 字节）。
+                        // 下一块仍从 buffer[bufferStart] 开始写读，却把 buffer[0..bufferStart) 的陈旧字节
+                        // 计入 length ⇒ 章节内容叠字、end 越过文件尾（实测 600026 字节文件末章 end=600029）。
+                        if (strLength == 0) bufferStart = 0
                     } else {
                         buffer.copyInto(buffer, 0, length - strLength, length)
                         length -= strLength

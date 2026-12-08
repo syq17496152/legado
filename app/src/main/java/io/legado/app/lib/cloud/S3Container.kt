@@ -27,12 +27,23 @@ data class S3Container(
         get() = capacityMb > 0
 
     fun normalized(): S3Container {
-        val parsed = S3Config.parseAddress(endpoint, bucket, region, pathStyle)
+        // 2026-12-02 修复：容器默认 region="us-east-1" 会掩盖端点自带区域
+        // （如 `mybucket.s3.eu-west-1.amazonaws.com`）⇒ 按错误区域签名而 403。
+        // 先只按端点推断；仅当显式区域为空或恰为默认占位 us-east-1 且端点指向其他区域时才采用推断值。
+        val inferred = S3Config.parseAddress(endpoint, bucket, "", pathStyle)
+        val effectiveRegion = if (region.isBlank() ||
+            (region.equals("us-east-1", ignoreCase = true) && inferred.region != "us-east-1")
+        ) {
+            inferred.region
+        } else {
+            region
+        }
+        val parsed = S3Config.parseAddress(endpoint, bucket, effectiveRegion, pathStyle)
         return copy(
             id = id.ifBlank { newId() },
             endpoint = parsed.endpoint,
             bucket = parsed.bucket,
-            region = parsed.region,
+            region = effectiveRegion,
             pathStyle = parsed.pathStyle,
             prefix = prefix.trim().trim('/').ifBlank { "legado" },
             capacityMb = capacityMb.coerceAtLeast(0),

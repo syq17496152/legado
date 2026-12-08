@@ -3,6 +3,7 @@ package io.legado.app.help.dlna
 import android.content.Context
 import io.legado.app.constant.AppLog
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.video.VideoUrlExtractor
 import io.legado.app.model.VideoPlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,6 +35,10 @@ enum class CastPhase {
 enum class CastError {
     NO_WIFI,
     NO_LAN_IP,
+    /** Android 17+ 未授予「本地网络」权限：组播发送会被系统以 EPERM 拒绝 */
+    LOCAL_NETWORK_DENIED,
+    /** 当前播放页未能嗅探到视频直链，无法投递给电视 */
+    SNIFF_FAILED,
     NO_DEVICE_FOUND,
     CONNECT_FAILED,
     DEVICE_REJECTED,
@@ -152,6 +157,17 @@ object DlnaCastManager {
      */
     fun startDiscovery(context: Context) {
         val appContext = context.applicationContext
+        // Android 17+ 必须先拿到本地网络权限，否则 SSDP 组播 sendto 直接 EPERM
+        //（真机铁证 2026-12-05：Redmi/Android 17 搜不到电视的根因）。
+        if (LocalNetworkPermission.isDenied(appContext)) {
+            AppLog.putDebugWithTag(
+                DlnaConstants.TAG,
+                "搜索中止: 未授予本地网络权限（Android 17+ ACCESS_LOCAL_NETWORK）",
+                level = AppLog.Level.WARN
+            )
+            markLocalNetworkDenied()
+            return
+        }
         val pick = CastNetworkHelper.pickLanAddress(appContext)
         if (pick.address == null) {
             AppLog.putDebugWithTag(
@@ -202,6 +218,21 @@ object DlnaCastManager {
         }
     }
 
+    /**
+     * 标记「本地网络权限被拒」并结束本次发现。
+     *
+     * UI 层在 `onRequestPermissionsResult` 收到拒绝后调用；也供 [startDiscovery] 内部兜底。
+     */
+    fun markLocalNetworkDenied() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        _state.value = _state.value.copy(
+            phase = CastPhase.FAILED,
+            devices = emptyList(),
+            error = CastError.LOCAL_NETWORK_DENIED
+        )
+    }
+
     // ==================== 投屏建立 ====================
 
     /**
@@ -242,16 +273,66 @@ object DlnaCastManager {
     }
 
     private suspend fun establish(appContext: Context, device: DlnaDevice, url: String) {
-        val headers = (VideoPlay.currentPlayHeaders ?: emptyMap())
+        var headers = (VideoPlay.currentPlayHeaders ?: emptyMap())
             .filterValues { it.isNotBlank() }
 
+        // ⓪ 网页播放源先嗅探真实流地址（用户 2026-12-05 裁定：不能拦截，必须嗅探后投流）。
+        //
+        // 背景：视频页用 WebView 播放时 VideoPlay.videoUrl 是网页地址（如 B 站视频页），
+        // 直接把页面投给电视必然持续 STOPPED。这里复用播放链路已有的 R5 抓包嗅探
+        // （BackstageWebView + fetch/XHR/MediaSource hook），拿到 m3u8/mp4 等直链后再投。
+        val directUrl = if (!CastUrlPolicy.needsSniff(url)) {
+            url
+        } else {
+            AppLog.putDebugWithTag(
+                DlnaConstants.TAG,
+                "投屏前嗅探: 当前地址非直链，启动 WebView 抓包",
+                level = AppLog.Level.INFO
+            )
+            val candidate = kotlin.runCatching {
+                VideoUrlExtractor.extractWithWebView(url, VideoPlay.source)
+            }.onFailure {
+                AppLog.putDebugWithTag(
+                    DlnaConstants.TAG,
+                    "投屏前嗅探异常: ${it.message}",
+                    it,
+                    level = AppLog.Level.WARN
+                )
+            }.getOrNull()
+            if (candidate == null || candidate.url.isBlank() ||
+                !VideoUrlExtractor.isDirectVideoStreamUrl(candidate.url)
+            ) {
+                AppLog.putDebugWithTag(
+                    DlnaConstants.TAG,
+                    "投屏中止: 未能从播放页嗅探到视频直链",
+                    level = AppLog.Level.WARN
+                )
+                _state.value = _state.value.copy(
+                    phase = CastPhase.FAILED,
+                    error = CastError.SNIFF_FAILED
+                )
+                teardown(notifyDevice = false)
+                return
+            }
+            if (candidate.headers.isNotEmpty()) {
+                // 嗅探现场头（Referer/UA 等）优先：防盗链源必须带对，否则电视拉流 403
+                headers = candidate.headers.filterValues { it.isNotBlank() }
+            }
+            AppLog.putDebugWithTag(
+                DlnaConstants.TAG,
+                "投屏前嗅探命中直链: source=${candidate.source}",
+                level = AppLog.Level.INFO
+            )
+            candidate.url
+        }
+
         // ① 投递决策（AD-03 三态）
-        val mode = decideMode(url, headers)
+        val mode = decideMode(directUrl, headers)
         // MIME 三级推断：扩展名 → HEAD（**必须带会话 headers**，否则防盗链源回 403 会误判）
         // → 兜底。file:// 不做 HEAD（本地路径发 HTTP 请求必然失败，直接走扩展名）。
-        val mime = MimeSniffer.resolve(url) {
+        val mime = MimeSniffer.resolve(directUrl) {
             if (mode == DeliveryMode.FILE_PROXY) null
-            else DlnaHttp.headContentType(url, headers)
+            else DlnaHttp.headContentType(directUrl, headers)
         }
         AppLog.putDebugWithTag(
             DlnaConstants.TAG,
@@ -259,11 +340,11 @@ object DlnaCastManager {
             level = AppLog.Level.INFO
         )
 
-        // ② 代理模式先起代理并登记，拿到投递地址
-        var castUrl = url
+        // ② 代理模式先起代理并登记，拿到投递地址（网页源已在上一步替换为嗅探直链）
+        var castUrl = directUrl
         if (mode != DeliveryMode.DIRECT) {
             val source = if (mode == DeliveryMode.FILE_PROXY) {
-                val path = url.removePrefix("file://")
+                val path = directUrl.removePrefix("file://")
                 if (!java.io.File(path).exists()) {
                     _state.value = _state.value.copy(
                         phase = CastPhase.FAILED,
@@ -274,7 +355,7 @@ object DlnaCastManager {
                 }
                 CastSource.LocalFile(mime, path)
             } else {
-                CastSource.Http(mime, url, headers)
+                CastSource.Http(mime, directUrl, headers)
             }
             val pick = CastNetworkHelper.pickLanAddress(appContext)
             val lanIp = pick.address
@@ -317,7 +398,7 @@ object DlnaCastManager {
                 CastL2Store.warmUp()
             }
             val newSession = CastProxyRegistry.createSession(
-                CastProxyRegistry.sanitizeName(url),
+                CastProxyRegistry.sanitizeName(directUrl),
                 source,
                 // AD-16 + cache-unify AD-04：参数取生效档（投屏设置内可调），改档**下一次会话**生效
                 cacheMb = tuning.cacheMb,

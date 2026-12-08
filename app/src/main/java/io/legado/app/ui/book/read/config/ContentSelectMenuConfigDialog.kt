@@ -10,12 +10,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -31,11 +37,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import io.legado.app.R
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
@@ -86,6 +95,14 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
                     var selectedActions by rememberSaveable {
                         mutableStateOf(initialSelected)
                     }
+                    // T1-53：全部动作的显示顺序（含未勾选项，共 13 项）。
+                    // 首次读取即由 `actionIdsOrdered` 完成旧偏好迁移（无键 / 脏 id / 缺新动作都会写回规范值）。
+                    val initialOrder = remember {
+                        ContentSelectConfig.actionIdsOrdered(requireContext())
+                    }
+                    var orderedIds by rememberSaveable {
+                        mutableStateOf(initialOrder)
+                    }
                     val initialDefaultOpen = remember {
                         requireContext()
                             .getPrefString(PreferKey.contentSelectDefaultOpen, "")
@@ -102,9 +119,12 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
                     ) {
                         AppDialogFrame(
                             title = stringResource(R.string.content_select_menu_config),
+                            // T1-53：内容区自带 LazyColumn（拖拽列表），必须关闭外层的统一滚动
+                            scrollContent = false,
                             content = {
                                 ContentSelectMenuContent(
                                     selectedActions = selectedActions.toSet(),
+                                    orderedIds = orderedIds,
                                     defaultOpen = defaultOpen,
                                     style = style,
                                     onActionToggle = { actionId ->
@@ -117,6 +137,7 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
                                             }
                                             .toList()
                                     },
+                                    onReorder = { reordered -> orderedIds = reordered },
                                     onDefaultOpenChange = { defaultOpen = it }
                                 )
                             },
@@ -134,7 +155,7 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
                                     palette = palette,
                                     primary = true,
                                     onClick = {
-                                        saveConfig(selectedActions.toSet(), defaultOpen)
+                                        saveConfig(selectedActions.toSet(), orderedIds, defaultOpen)
                                     },
                                     cornerRadius = style.actionRadius
                                 )
@@ -148,6 +169,7 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
 
     private fun saveConfig(
         actions: Set<String>,
+        orderedIds: List<String>,
         defaultOpen: String
     ) {
         val selected = sanitizeActionIds(actions).toMutableSet()
@@ -157,8 +179,11 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
         if (selected.isEmpty()) {
             selected += ContentSelectConfig.ACTION_COPY
         }
-        requireContext().putPrefStringSet(PreferKey.contentSelectActions, selected)
-        requireContext().putPrefString(PreferKey.contentSelectDefaultOpen, defaultOpen)
+        val context = requireContext()
+        context.putPrefStringSet(PreferKey.contentSelectActions, selected)
+        // T1-53：显隐与顺序是两个独立偏好（顺序含未勾选项，勾选状态不影响排序）
+        ContentSelectConfig.saveActionOrder(context, orderedIds)
+        context.putPrefString(PreferKey.contentSelectDefaultOpen, defaultOpen)
         postEvent(EventBus.CONTENT_SELECT_MENU_CONFIG_CHANGED, true)
         dismissAllowingStateLoss()
     }
@@ -166,9 +191,11 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
     @Composable
     private fun ContentSelectMenuContent(
         selectedActions: Set<String>,
+        orderedIds: List<String>,
         defaultOpen: String,
         style: AppDialogStyle,
         onActionToggle: (String) -> Unit,
+        onReorder: (List<String>) -> Unit,
         onDefaultOpenChange: (String) -> Unit
     ) {
         Column(
@@ -179,13 +206,39 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
                 title = stringResource(R.string.content_select_actions),
                 style = style
             )
-            actionItems.forEach { item ->
-                CheckRow(
-                    title = stringResource(item.titleRes),
-                    checked = item.id in selectedActions,
-                    style = style,
-                    onClick = { onActionToggle(item.id) }
-                )
+            // T1-53：动作列表改为可拖拽（手柄居左、开关居右），顺序即时写入本地草稿，点「确定」才落库
+            val lazyListState = rememberLazyListState()
+            val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
+                onReorder(orderedIds.toMutableList().apply { add(to.index, removeAt(from.index)) })
+            }
+            LazyColumn(
+                state = lazyListState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 200.dp, max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                items(orderedIds, key = { it }) { actionId ->
+                    ReorderableItem(reorderState, key = actionId) {
+                        ActionDragRow(
+                            title = stringResource(actionTitleRes(actionId)),
+                            checked = actionId in selectedActions,
+                            style = style,
+                            onClick = { onActionToggle(actionId) },
+                            dragHandle = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_drag_handle),
+                                    contentDescription = stringResource(R.string.sort),
+                                    tint = style.secondaryText,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(22.dp)
+                                        .draggableHandle()
+                                )
+                            }
+                        )
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(4.dp))
             SectionTitle(
@@ -204,28 +257,12 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
     }
 
     @Composable
-    private fun SectionTitle(
-        title: String,
-        style: AppDialogStyle
-    ) {
-        Text(
-            text = title,
-            color = style.accent,
-            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-            fontWeight = FontWeight.Medium,
-            fontFamily = style.titleFontFamily,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 2.dp, bottom = 2.dp)
-        )
-    }
-
-    @Composable
-    private fun CheckRow(
+    private fun ActionDragRow(
         title: String,
         checked: Boolean,
         style: AppDialogStyle,
-        onClick: () -> Unit
+        onClick: () -> Unit,
+        dragHandle: @Composable () -> Unit
     ) {
         Row(
             modifier = Modifier
@@ -238,6 +275,7 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            dragHandle()
             Text(
                 text = title,
                 color = style.primaryText,
@@ -254,6 +292,27 @@ class ContentSelectMenuConfigDialog : ComposeDialogFragment() {
                 )
             )
         }
+    }
+
+    /** T1-53：顺序列表里只有 id，标题从 actionItems 白名单反查（未知 id 已在偏好读取阶段被剔除）。 */
+    private fun actionTitleRes(actionId: String): Int =
+        actionItems.firstOrNull { it.id == actionId }?.titleRes ?: R.string.copy_text
+
+    @Composable
+    private fun SectionTitle(
+        title: String,
+        style: AppDialogStyle
+    ) {
+        Text(
+            text = title,
+            color = style.accent,
+            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+            fontWeight = FontWeight.Medium,
+            fontFamily = style.titleFontFamily,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp, bottom = 2.dp)
+        )
     }
 
     @Composable

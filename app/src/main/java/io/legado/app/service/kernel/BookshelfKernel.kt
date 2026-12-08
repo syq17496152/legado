@@ -5,8 +5,10 @@ import io.legado.app.constant.BookType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
+import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.jsSource.hasSearchCapability
@@ -16,6 +18,7 @@ import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.GSON
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 /**
@@ -33,6 +36,44 @@ object BookshelfKernel {
 
     /** 书架分组列表（含内置分组，`order` 升序由 DAO 保证）。 */
     suspend fun groups(): List<BookGroup> = withContext(IO) { appDb.bookGroupDao.all }
+
+    /**
+     * 用户分组流（`groupId > 0`，含**空分组**）。
+     *
+     * 桌面文件夹需要把空分组也画成空文件夹（AC-15）；顶栏分组列表仍走 `bookGroupDao.show`。
+     */
+    fun flowUserGroups(): Flow<List<BookGroup>> = appDb.bookGroupDao.flowSelect()
+
+    /**
+     * 全部分组流（`book_groups` 全表，含「全部/本地/音频/网络未分组/本地未分组/视频」等内置分组）。
+     *
+     * 桌面文件夹需要与右上角「分组管理」（同为 `flowAll`）保持同一分组集合；
+     * 内置分组不是位掩码，成员判定走 `folderGroupAccepts`。
+     */
+    fun flowAllGroups(): Flow<List<BookGroup>> = appDb.bookGroupDao.flowAll()
+
+    /**
+     * 某分组的书架书 Flow（`IdRoot` / `IdAll` 等内置分组同样适用）。
+     *
+     * 桌面文件夹根页需要**全量书架书**计算文件夹成员，UI 不得直连 DAO（G-77）。
+     */
+    fun flowBooksByGroup(groupId: Long): Flow<List<Book>> =
+        appDb.bookDao.flowByGroup(groupId)
+
+    /**
+     * 某分组的书架书快照（一次性查询）。
+     *
+     * 拖拽/撤销写库后用它**立即**刷新内存列表：Room 的 Flow 在下一次订阅的首帧
+     * 可能与刚提交的写事务竞态（订阅瞬间读到旧快照、且该次失效已消费 ⇒ 不再补发），
+     * 只靠 Flow 会出现「拖完界面不动、重启才正确」。口径与 [flowBooksByGroup] 一致。
+     */
+    suspend fun booksByGroupOnce(groupId: Long): List<Book> = withContext(IO) {
+        val raw = if (groupId == BookGroup.IdAll) appDb.bookDao.all
+        else appDb.bookDao.getBooksByGroup(groupId)
+        // N-02：隐藏分组（show=0）的书籍不上书架，与 flowByGroup / flowShelfAll / 搜索同一口径
+        val hiddenMask = appDb.bookGroupDao.hiddenIdSum
+        raw.filterNot { it.isNotShelf || (hiddenMask != 0L && (it.group and hiddenMask) != 0L) }
+    }
 
     /**
      * 新增 / 重命名分组。
@@ -68,15 +109,15 @@ object BookshelfKernel {
     /**
      * 删除分组。
      *
-     * 与 UI 同口径（`BookGroupViewModel.delGroup`）：**内置分组不可删**（`isInRules`），
-     * 且删除前把组内书籍迁到"全部"（`BookDao.upGroup`），再删分组 —— 不产生"孤儿书"。
+     * 与 UI 同口径（`GroupViewModel.delGroup`）：先删分组行，再用位运算
+     * `removeGroup` 从每本书的 `group` 掩码里摘掉该位（保留其它分组），
+     * 不产生"孤儿书"。注意：用户分组 id 本身都是 2 的幂，不能用 `isInRules` 当删除闸门。
      */
     suspend fun deleteGroup(groupId: Long) {
         withContext(IO) {
             require(groupId > 0) { "内置分组不可删除" }
-            require(!appDb.bookGroupDao.isInRules(groupId)) { "该分组被自动任务占用，不可删除" }
-            appDb.bookDao.upGroup(groupId, BookGroup.IdAll)
             appDb.bookGroupDao.getByID(groupId)?.let { appDb.bookGroupDao.delete(it) }
+            appDb.bookDao.removeGroup(groupId)
         }
     }
 
@@ -88,16 +129,101 @@ object BookshelfKernel {
             require(groupId == 0L || appDb.bookGroupDao.getByID(groupId) != null) {
                 "分组不存在：$groupId"
             }
-            appDb.bookDao.upGroup(book.group, groupId)
+            // 单本移动只能改这一本：不能用 BookDao.upGroup（其语义是按 `group` 相等批量改写，
+            // 且会把整条位掩码替换成目标组），否则同组书甚至全部未分组书会被一起搬走。
             book.group = groupId
             appDb.bookDao.update(book)
             book
         }
 
-    // ============================================================ 书籍详情 / 排序
+    /** 经典书架文件夹：单归属移动到目标分组。 */
+    suspend fun moveBookToGroup(bookUrl: String, groupId: Long): Boolean = withContext(IO) {
+        runCatching { setBookGroup(bookUrl, groupId) }.isSuccess
+    }
 
+    /** 新建文件夹并把两本书移入（单归属）；返回新组 id。 */
+    suspend fun createGroupForBooks(
+        name: String,
+        bookUrlA: String,
+        bookUrlB: String,
+    ): Long? = withContext(IO) {
+        runCatching {
+            val group = saveGroup(0, name, null, null)
+            setBookGroup(bookUrlA, group.groupId)
+            setBookGroup(bookUrlB, group.groupId)
+            group.groupId
+        }.getOrNull()
+    }
+
+    /**
+     * 合并文件夹：把源分组成员并入目标分组（保留成员的其它分组位），再删除源分组。
+     *
+     * 不能用 `BookDao.upGroup`：它的语义是「`group` 完全相等才替换」，既匹配不到多分组成员，
+     * 也会把整条掩码改成目标组。这里逐本 `(group - from) or to`，与书架的位掩码模型一致。
+     */
+    suspend fun mergeGroups(fromGroupId: Long, toGroupId: Long): Boolean = withContext(IO) {
+        if (fromGroupId == toGroupId || fromGroupId <= 0 || toGroupId <= 0) {
+            return@withContext false
+        }
+        runCatching {
+            appDb.bookDao.getBooksByGroup(fromGroupId).forEach { book ->
+                book.group = (book.group and fromGroupId.inv()) or toGroupId
+                appDb.bookDao.update(book)
+            }
+            deleteGroup(fromGroupId)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** 按原始位掩码批量回滚（撤销拖拽；保留非用户组位）。 */
+    suspend fun restoreBookGroups(values: Map<String, Long>) = withContext(IO) {
+        values.forEach { (bookUrl, mask) ->
+            appDb.bookDao.getBook(bookUrl)?.let { book ->
+                book.group = mask
+                appDb.bookDao.update(book)
+            }
+        }
+    }
+
+    /** 某分组下全部书的原始位掩码快照（含非书架书，撤销合并用）。 */
+    suspend fun bookMasksInGroup(groupId: Long): Map<String, Long> = withContext(IO) {
+        appDb.bookDao.getBooksByGroup(groupId).associate { it.bookUrl to it.group }
+    }
+
+    /** 撤销合并：按原主键/名称/排序/封面把被删分组原样插回（已存在则忽略）。 */
+    suspend fun restoreGroup(group: BookGroup) = withContext(IO) {
+        if (appDb.bookGroupDao.getByID(group.groupId) == null) {
+            appDb.bookGroupDao.insert(group)
+        }
+    }
+
+    /**
+     * 文件夹自身排序：按给定列表顺序重写用户分组 `order`（内置分组不参与、保持不变）。
+     *
+     * 调用方只传用户分组（groupId > 0），列表下标即新的全局顺序。
+     */
+    suspend fun upOrderGroups(groups: List<BookGroup>) = withContext(IO) {
+        groups.forEachIndexed { index, group -> group.order = index }
+        appDb.bookGroupDao.update(*groups.toTypedArray())
+    }
+
+    /** 恢复用户分组顺序（文件夹排序撤销；values = groupId→原 order）。 */
+    suspend fun restoreGroupOrders(values: Map<Long, Int>) = withContext(IO) {
+        values.forEach { (groupId, order) ->
+            appDb.bookGroupDao.getByID(groupId)?.let {
+                it.order = order
+                appDb.bookGroupDao.update(it)
+            }
+        }
+    }
+
+    // ============================================================ 书籍详情 / 排序
     /** 书籍详情（含 author / intro / cover / 分组 / 进度字段）。 */
     suspend fun bookInfo(bookUrl: String): Book? = withContext(IO) { appDb.bookDao.getBook(bookUrl) }
+
+    /** 写入搜索书（加书链路把搜索结果落库，供书详情页复用；UI 不得直连 DAO —— G-77）。 */
+    suspend fun addSearchBook(searchBook: SearchBook) =
+        withContext(IO) { appDb.searchBookDao.insert(searchBook) }
 
     /**
      * 调整书籍排序 / 移动位置。
@@ -208,6 +334,17 @@ object BookshelfKernel {
     // ============================================================ 批量管理
 
     /**
+     * 批量分组的目标快照：**逐本精确覆盖** `group = groupId`。
+     *
+     * 抽成纯函数便于 JVM 断言，同时明确语义边界：
+     * - 只改传入的书（未传入的同组书不得受牵连）；
+     * - 覆盖整条掩码（与书架 UI 的 `book.copy(group = groupId)` 一致），
+     *   不是 `BookDao.upGroup` 的「按掩码相等批量替换」。
+     */
+    internal fun groupAssignment(books: List<Book>, groupId: Long): Array<Book> =
+        Array(books.size) { books[it].copy(group = groupId) }
+
+    /**
      * 书架批量操作（spec §4.2① `bookshelf_batch_op`）。
      *
      * 支持动作（均复用既有实现，不自造规则）：
@@ -242,8 +379,15 @@ object BookshelfKernel {
             "set_group" -> {
                 val groupId = targetGroup ?: throw IllegalArgumentException("set_group 需要 targetGroup")
                 withContext(IO) {
-                    books.forEach { appDb.bookDao.upGroup(it.group, groupId) }
-                    mapOf("action" to action, "affected" to books.size, "groupId" to groupId)
+                    // 逐本精确写入：`BookDao.upGroup` 的 SQL 是 `where group = :old`，
+                    // 会把**未选中但掩码相同**的书一起搬走，并把整条掩码替换成目标组。
+                    // 书架 UI 的批量移动是 `book.copy(group = groupId)`（逐本），这里与其对齐。
+                    if (groupId != 0L) {
+                        require(appDb.bookGroupDao.getByID(groupId) != null) { "分组不存在：$groupId" }
+                    }
+                    val array = groupAssignment(books, groupId)
+                    appDb.bookDao.update(*array)
+                    mapOf("action" to action, "affected" to array.size, "groupId" to groupId)
                 }
             }
 

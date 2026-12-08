@@ -89,11 +89,12 @@ class AnalyzeByJSonPath(json: Any) {
                     val obj = ctx.read<Any>(rule)
                     if (obj is List<*>) {
                         // F-5.2: JSONPath 列表项可能为 null，跳过避免 NPE
-                        // 修复：对象/Map 元素转合法 JSON 字符串（toString 产生 Map 字符串破坏下游解析）
+                        // 修复：对象/Map/嵌套数组元素转合法 JSON 字符串（toString 产生 Map/List 字符串破坏下游解析）
                         for (o in obj) {
                             when (o) {
                                 null -> Unit
                                 is Map<*, *> -> result.add(org.json.JSONObject(o).toString())
+                                is List<*> -> result.add(org.json.JSONArray(o).toString())
                                 else -> result.add(o.toString())
                             }
                         }

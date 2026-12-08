@@ -19,7 +19,13 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * @param maxBytes 字节上限（来自用户偏好 `dlnaCacheMb`）；≤0 表示**完全禁用**缓存
  */
-class CastSegmentCache(private val maxBytes: Long) {
+class CastSegmentCache(baseMaxBytes: Long) {
+
+    /** 会话创建时的原始预算，压力解除后回弹到该值。 */
+    val baseMaxBytes: Long = baseMaxBytes
+
+    @Volatile
+    private var maxBytes: Long = baseMaxBytes
 
     /** 一条缓存记录：分片字节 + 该分片响应用的 MIME */
     class Entry(val bytes: ByteArray, val mime: String)
@@ -38,6 +44,12 @@ class CastSegmentCache(private val maxBytes: Long) {
 
     /** 是否启用（上限 > 0） */
     val enabled: Boolean get() = maxBytes > 0L
+
+    /** OOM v6.6：压力档缩容/回弹（缩容后立即按新上限淘汰）。 */
+    fun resizeBudget(newMaxBytes: Long) = synchronized(lock) {
+        maxBytes = newMaxBytes.coerceAtLeast(0L)
+        evictIfNeeded()
+    }
 
     /** 当前占用字节（诊断用） */
     val bytes: Long get() = synchronized(lock) { currentBytes }
@@ -73,11 +85,19 @@ class CastSegmentCache(private val maxBytes: Long) {
     fun put(url: String, bytes: ByteArray, mime: String): Boolean = synchronized(lock) {
         if (!enabled) return false
         if (bytes.isEmpty() || bytes.size > DlnaConstants.MAX_SEGMENT_BYTES) return false
-        entries.remove(url)?.let { currentBytes -= it.bytes.size }
-        entries[url] = Entry(bytes, mime)
-        currentBytes += bytes.size
-        evictIfNeeded()
-        true
+        return try {
+            entries.remove(url)?.let { currentBytes -= it.bytes.size }
+            entries[url] = Entry(bytes, mime)
+            currentBytes += bytes.size
+            evictIfNeeded()
+            true
+        } catch (e: OutOfMemoryError) {
+            // 2026-12-05 OOM 铁证：播放器/WebView 已把 Java 堆占满时，写入缓存会抛 OOM；
+            // 这里必须就地降级为「不缓存」，绝不能把 OOM 抛给投屏/代理线程导致进程崩溃。
+            entries.clear()
+            currentBytes = 0L
+            false
+        }
     }
 
     /** 预取成功时记账（用于诊断"预取到底跑了多少"） */
