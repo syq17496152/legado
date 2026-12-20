@@ -1,0 +1,265 @@
+{
+  "theme": "fabric-warm",
+  "root": "tools/reader-templates/fabric/assets",
+  "script": "tools/reader-templates/prepare-fabric-assets.py",
+  "source": {
+    "path": "E:\\Users\\shiyq\\Documents\\Tencent Files\\442365450\\nt_qq\\nt_data\\Pic\\2026-12\\Thumb\\7f36451609ca6e5ad4bd55f1de7d1ce6_720.jpg",
+    "sha256": "3053026ac32cfe49246ebf26dfff0c73fc500d5f82323a70f22fd687588d1d6c",
+    "size": [
+      960,
+      1920
+    ],
+    "authorization": "用户提供并授权用于本主题；非官方、不代表原作者；公开分发需另行确认原图授权"
+  },
+  "note": "仅使用参考图纯净材质区域；裁切、镜像延拓、三态调色均可重放；未调用生图模型。",
+  "items": [
+    {
+      "key": "felt",
+      "file": "felt.png",
+      "sourcePath": "E:\\Users\\shiyq\\Documents\\Tencent Files\\442365450\\nt_qq\\nt_data\\Pic\\2026-12\\Thumb\\7f36451609ca6e5ad4bd55f1de7d1ce6_720.jpg",
+      "sourceSha256": "3053026ac32cfe49246ebf26dfff0c73fc500d5f82323a70f22fd687588d1d6c",
+      "crop": [
+        220,
+        1160,
+        732,
+        1672
+      ],
+      "sourceSize": [
+        512,
+        512
+      ],
+      "storedSize": [
+        1024,
+        1024
+      ],
+      "resampled": false,
+      "operations": [
+        "crop",
+        "mirror-2x2",
+        "no-resampling",
+        "sharpness-1.12"
+      ],
+      "purpose": "日间奶白短毛绒",
+      "sha256": "76cf7b36b5d7bf210a6cd5f8d27a02cf2a7e38b4a2b590e2ff28a8f93fb52274",
+      "bytes": 340480,
+      "license": "用户提供并授权用于本主题；非官方、不代表原作者；公开分发需另行确认原图授权"
+    },
+    {
+      "key": "canvas",
+      "file": "canvas.png",
+      "sourcePath": "E:\\Users\\shiyq\\Documents\\Tencent Files\\442365450\\nt_qq\\nt_data\\Pic\\2026-12\\Thumb\\7f36451609ca6e5ad4bd55f1de7d1ce6_720.jpg",
+      "sourceSha256": "3053026ac32cfe49246ebf26dfff0c73fc500d5f82323a70f22fd687588d1d6c",
+      "crop": [
+        225,
+        1773,
+        665,
+        1847
+      ],
+      "sourceSize": [
+        440,
+        74
+      ],
+      "storedSize": [
+        880,
+        148
+      ],
+      "resampled": false,
+      "operations": [
+        "crop",
+        "mirror-2x2",
+        "no-resampling",
+        "sharpness-1.12"
+      ],
+      "purpose": "日间米杏棉麻",
+      "sha256": "caf1c660332c044f528ab59fd5f806abb6989ddf9b1ed1b0246ef900d0c13f24",
+      "bytes": 99148,
+      "license": "用户提供并授权用于本主题；非官方、不代表原作者；公开分发需另行确认原图授权"
+    },
+    {
+      "key": "green",
+      "file": "green.png",
+      "sourcePath": "E:\\Users\\shiyq\\Documents\\Tencent Files\\442365450\\nt_qq\\nt_data\\Pic\\2026-12\\Thumb\\7f36451609ca6e5ad4bd55f1de7d1ce6_720.jpg",
+      "sourceSha256": "3053026ac32cfe49246ebf26dfff0c73fc500d5f82323a70f22fd687588d1d6c",
+      "crop": [
+        530,
+        1018,
+        760,
+        1038
+      ],
+      "sourceSize": [
+        230,
+        20
+      ],
+      "storedSize": [
+        460,
+        40
+      ],
+      "resampled": false,
+      "operations": [
+        "crop",
+        "mirror-2x2",
+        "no-resampling",
+        "sharpness-1.12"
+      ],
+      "purpose": "日间嫩草绿毛绒",
+      "sha256": "dcad07038fc3ae074dc67007e953a6a5c11b2e3c4da7d3b290606073d69c3c56",
+      "bytes": 20779,
+      "license": "用户提供并授权用于本主题；非官方、不代表原作者；公开分发需另行确认原图授权"
+    },
+    {
+      "key": "felt_night",
+      "file": "felt_night.png",
+      "sourcePath": "E:\\Users\\shiyq\\Documents\\Tencent Files\\442365450\\nt_qq\\nt_data\\Pic\\2026-12\\Thumb\\7f36451609ca6e5ad4bd55f1de7d1ce6_720.jpg",
+      "sourceSha256": "3053026ac32cfe49246ebf26dfff0c73fc500d5f82323a70f22fd687588d1d6c",
+      "crop": [
+        220,
+        1160,
+        732,
+        1672
+      ],
+      "sourceSize": [
+        512,
+        512
+      ],
+      "storedSize": [
+        1024,
+        1024
+      ],
+      "resampled": false,
+      "operations": [
+        "crop",
+        "mirror-2x2",
+        "no-resampling",
+        "luminance-recolor"
+      ],
+      "purpose": "夜间短毛绒",
+      "sha256": "adbabd1d3afcf0ca5cc03e266be484429bb3ceffc52c0a59c077242cf8f58122",
+      "bytes": 151469,
+      "license": "用户提供并授权用于本主题；非官方、不代表原作者；公开分发需另行确认原图授权"
+    },
+    {
+      "key": "canvas_night",
+      "file": "canvas_night.png",
+      "sourcePath": "E:\\Users\\shiyq\\Documents\\Tencent Files\\442365450\\nt_qq\\nt_data\\Pic\\2026-12\\Thumb\\7f36451609ca6e5ad4bd55f1de7d1ce6_720.jpg",
+      "sourceSha256": "3053026ac32cfe49246ebf26dfff0c73fc500d5f82323a70f22fd687588d1d6c",
+      "crop": [
+        225,
+        1773,
+        665,
+        1847
+      ],
+      "sourceSize": [
+        440,
+        74
+      ],
+      "storedSize": [
+        880,
+        148
+      ],
+      "resampled": false,
+      "operations": [
+        "crop",
+        "mirror-2x2",
+        "no-resampling",
+        "luminance-recolor"
+      ],
+      "purpose": "夜间棉麻",
+      "sha256": "fb3ea72d664c50a4f4e0a28ddbea8c0fd90b97e64096697954f4af5b3f7eb9e8",
+      "bytes": 43136,
+      "license": "用户提供并授权用于本主题；非官方、不代表原作者；公开分发需另行确认原图授权"
+    },
+    {
+      "key": "green_night",
+      "file": "green_night.png",
+      "sourcePath": "E:\\Users\\shiyq\\Documents\\Tencent Files\\442365450\\nt_qq\\nt_data\\Pic\\2026-12\\Thumb\\7f36451609ca6e5ad4bd55f1de7d1ce6_720.jpg",
+      "sourceSha256": "3053026ac32cfe49246ebf26dfff0c73fc500d5f82323a70f22fd687588d1d6c",
+      "crop": [
+        530,
+        1018,
+        760,
+        1038
+      ],
+      "sourceSize": [
+        230,
+        20
+      ],
+      "storedSize": [
+        460,
+        40
+      ],
+      "resampled": false,
+      "operations": [
+        "crop",
+        "mirror-2x2",
+        "no-resampling",
+        "luminance-recolor"
+      ],
+      "purpose": "夜间绿毛绒",
+      "sha256": "5034790e0c2f205607e83d22f3c69f8b248b7f7bdbf23d0ba8a66f6d63efbe70",
+      "bytes": 5734,
+      "license": "用户提供并授权用于本主题；非官方、不代表原作者；公开分发需另行确认原图授权"
+    },
+    {
+      "key": "felt_eink",
+      "file": "felt_eink.png",
+      "sourcePath": "E:\\Users\\shiyq\\Documents\\Tencent Files\\442365450\\nt_qq\\nt_data\\Pic\\2026-12\\Thumb\\7f36451609ca6e5ad4bd55f1de7d1ce6_720.jpg",
+      "sourceSha256": "3053026ac32cfe49246ebf26dfff0c73fc500d5f82323a70f22fd687588d1d6c",
+      "crop": [
+        220,
+        1160,
+        732,
+        1672
+      ],
+      "sourceSize": [
+        512,
+        512
+      ],
+      "storedSize": [
+        1024,
+        1024
+      ],
+      "resampled": false,
+      "operations": [
+        "crop",
+        "mirror-2x2",
+        "no-resampling",
+        "luminance-recolor"
+      ],
+      "purpose": "水墨屏短毛绒",
+      "sha256": "6159af4ab2406ed204a80e69b5b71ecdf48cfe65bdd623914d243d0fcb7ef0c7",
+      "bytes": 58323,
+      "license": "用户提供并授权用于本主题；非官方、不代表原作者；公开分发需另行确认原图授权"
+    },
+    {
+      "key": "canvas_eink",
+      "file": "canvas_eink.png",
+      "sourcePath": "E:\\Users\\shiyq\\Documents\\Tencent Files\\442365450\\nt_qq\\nt_data\\Pic\\2026-12\\Thumb\\7f36451609ca6e5ad4bd55f1de7d1ce6_720.jpg",
+      "sourceSha256": "3053026ac32cfe49246ebf26dfff0c73fc500d5f82323a70f22fd687588d1d6c",
+      "crop": [
+        225,
+        1773,
+        665,
+        1847
+      ],
+      "sourceSize": [
+        440,
+        74
+      ],
+      "storedSize": [
+        880,
+        148
+      ],
+      "resampled": false,
+      "operations": [
+        "crop",
+        "mirror-2x2",
+        "no-resampling",
+        "luminance-recolor"
+      ],
+      "purpose": "水墨屏棉麻",
+      "sha256": "5f9624dc6005ac15a6e5501ff2d3d8ba531d0803e1a1342da903a5cada0f5400",
+      "bytes": 28949,
+      "license": "用户提供并授权用于本主题；非官方、不代表原作者；公开分发需另行确认原图授权"
+    }
+  ]
+}

@@ -1,11 +1,11 @@
 package io.legado.app.ui.about
 
-import io.legado.app.ui.widget.components.AppShapes
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,50 +14,47 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
 import io.legado.app.data.entities.Book
 import io.legado.app.help.config.CoverCollectionManager
 import io.legado.app.help.config.CoverCollectionManager.isRealCoverPath
-import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.rememberThemeUiPalette
-import io.legado.app.lib.theme.secondaryTextColor
-import io.legado.app.lib.theme.titleTypeface
-import io.legado.app.lib.theme.uiTypeface
-import io.legado.app.ui.widget.compose.appSettingPanelBackground
+import io.legado.app.ui.theme.bodyTertiary
+import io.legado.app.ui.theme.numeric
+import io.legado.app.ui.theme.rowSubtitle
+import io.legado.app.ui.theme.rowTitle
+import io.legado.app.ui.theme.subtitleLarge
+import io.legado.app.ui.widget.compose.AppSettingPalette
 import io.legado.app.ui.widget.compose.BookCoverImage
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import io.legado.app.ui.widget.compose.releaseComposeImage
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.components.AppShapes
 import io.legado.app.ui.widget.components.TagChip
 import io.legado.app.ui.widget.image.CircleImageView
 import io.legado.app.ui.widget.image.CoverImageView
-import androidx.compose.material3.MaterialTheme
-import io.legado.app.ui.theme.bodyTertiary
-import io.legado.app.ui.theme.bodySecondary
-import io.legado.app.ui.theme.subtitleLarge
 
 @Immutable
 data class ReadRecordOverviewUi(
@@ -110,42 +107,16 @@ data class ReadRecordGoalUi(
     val booksText: String,
     val progressText: String,
     val progressPercent: Int,
-    /** F161：今日目标达成态（达成时进度文案与徽标一并切换，见 ReadRecordFragment.renderGoalCard） */
+    /** F161：今日目标达成态（达成时进度文案与徽标一并切换，见统计页 renderGoalCard） */
     val achieved: Boolean = false
 )
-
-@Immutable
-private data class ReadRecordThemeColors(
-    val cardColor: Int,
-    val primaryText: Color,
-    val secondaryText: Color,
-    val divider: Color,
-    val signature: String
-)
-
-@Composable
-private fun rememberReadRecordThemeColors(): ReadRecordThemeColors {
-    val context = LocalContext.current
-    val themeUiPalette = rememberThemeUiPalette()
-    val primaryTextColor = context.primaryTextColor
-    val secondaryTextColor = context.secondaryTextColor
-    return remember(context, themeUiPalette.signature, primaryTextColor, secondaryTextColor) {
-        ReadRecordThemeColors(
-            cardColor = themeUiPalette.cardColor,
-            primaryText = Color(primaryTextColor),
-            secondaryText = Color(secondaryTextColor),
-            divider = Color(themeUiPalette.dividerColor),
-            signature = themeUiPalette.signature
-        )
-    }
-}
 
 @Composable
 fun ReadRecordOverviewCard(
     ui: ReadRecordOverviewUi,
     modifier: Modifier = Modifier
 ) {
-    val colors = rememberReadRecordThemeColors()
+    val palette = rememberAppManagementPalette().settings
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -157,13 +128,13 @@ fun ReadRecordOverviewCard(
             ReadRecordOverviewMetric(
                 value = ui.todayValue,
                 label = ui.todayLabel,
-                colors = colors,
+                palette = palette,
                 modifier = Modifier.weight(1f)
             )
             ReadRecordOverviewMetric(
                 value = ui.monthValue,
                 label = ui.monthLabel,
-                colors = colors,
+                palette = palette,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -174,13 +145,13 @@ fun ReadRecordOverviewCard(
             ReadRecordOverviewMetric(
                 value = ui.totalValue,
                 label = ui.totalLabel,
-                colors = colors,
+                palette = palette,
                 modifier = Modifier.weight(1f)
             )
             ReadRecordOverviewMetric(
                 value = ui.activeDaysValue,
                 label = ui.activeDaysLabel,
-                colors = colors,
+                palette = palette,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -194,17 +165,17 @@ fun ReadRecordRecentBooksList(
     onLongClick: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = rememberReadRecordThemeColors()
+    val palette = rememberAppManagementPalette().settings
     Column(modifier = modifier.fillMaxWidth()) {
         items.forEachIndexed { index, item ->
             ReadRecordRecentBookRow(
                 item = item,
-                colors = colors,
+                palette = palette,
                 onClick = { onClick(index) },
                 onLongClick = { onLongClick(index) }
             )
             if (index < items.lastIndex) {
-                ReadRecordDivider(colors.divider)
+                ReadRecordDivider(palette.divider)
             }
         }
     }
@@ -216,16 +187,16 @@ fun ReadRecordDailyList(
     onLongClick: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = rememberReadRecordThemeColors()
+    val palette = rememberAppManagementPalette().settings
     Column(modifier = modifier.fillMaxWidth()) {
         items.forEachIndexed { index, item ->
             ReadRecordDayRow(
                 item = item,
-                colors = colors,
+                palette = palette,
                 onLongClick = { onLongClick(index) }
             )
             if (index < items.lastIndex) {
-                ReadRecordDivider(colors.divider)
+                ReadRecordDivider(palette.divider)
             }
         }
     }
@@ -238,17 +209,17 @@ fun ReadRecordRankList(
     onLongClick: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = rememberReadRecordThemeColors()
+    val palette = rememberAppManagementPalette().settings
     Column(modifier = modifier.fillMaxWidth()) {
         items.forEachIndexed { index, item ->
             ReadRecordRankRow(
                 item = item,
-                colors = colors,
+                palette = palette,
                 onClick = { onClick(index) },
                 onLongClick = { onLongClick(index) }
             )
             if (index < items.lastIndex) {
-                ReadRecordDivider(colors.divider)
+                ReadRecordDivider(palette.divider)
             }
         }
     }
@@ -261,7 +232,7 @@ fun ReadRecordRankLazyList(
     onLongClick: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = rememberReadRecordThemeColors()
+    val palette = rememberAppManagementPalette().settings
     LazyColumn(modifier = modifier.fillMaxWidth()) {
         itemsIndexed(
             items = items,
@@ -271,12 +242,12 @@ fun ReadRecordRankLazyList(
         ) { index, item ->
             ReadRecordRankRow(
                 item = item,
-                colors = colors,
+                palette = palette,
                 onClick = { onClick(index) },
                 onLongClick = { onLongClick(index) }
             )
             if (index < items.lastIndex) {
-                ReadRecordDivider(colors.divider)
+                ReadRecordDivider(palette.divider)
             }
         }
     }
@@ -356,13 +327,7 @@ fun ReadRecordGoalCardContent(
     ui: ReadRecordGoalUi,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val themeUiPalette = rememberThemeUiPalette()
-    val titleFont = FontFamily(context.titleTypeface())
-    val bodyFont = FontFamily(context.uiTypeface())
-    val primaryText = Color(context.primaryTextColor)
-    val secondaryText = Color(context.secondaryTextColor)
-    val accent = Color(context.accentColor)
+    val palette = rememberAppManagementPalette().settings
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -371,7 +336,7 @@ fun ReadRecordGoalCardContent(
             AndroidView(
                 modifier = Modifier
                     .size(64.dp)
-                    .clip(AppShapes.rounded(32)),
+                    .clip(AppShapes.Circle),
                 factory = { CircleImageView(it) },
                 update = { avatar ->
                     avatar.loadReadRecordAvatar(ui.avatar)
@@ -386,9 +351,8 @@ fun ReadRecordGoalCardContent(
                 if (ui.userName.isNotBlank()) {
                     Text(
                         text = ui.userName,
-                        color = secondaryText,
-                        fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                        fontFamily = bodyFont,
+                        color = palette.secondaryText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = palette.bodyFontFamily),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -399,10 +363,11 @@ fun ReadRecordGoalCardContent(
                 ) {
                     Text(
                         text = ui.todayText,
-                        color = primaryText,
-                        fontSize = MaterialTheme.typography.bodyLarge.fontSize,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = titleFont,
+                        color = palette.primaryText,
+                        style = MaterialTheme.typography.rowTitle.copy(
+                            fontFamily = palette.titleFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -411,28 +376,27 @@ fun ReadRecordGoalCardContent(
                         Spacer(modifier = Modifier.width(6.dp))
                         TagChip(
                             text = stringResource(R.string.read_record_goal_achieved),
-                            color = accent.copy(alpha = 0.16f),
-                            contentColor = accent
+                            color = palette.accent.copy(alpha = 0.16f),
+                            contentColor = palette.accent
                         )
                     }
                 }
                 Text(
                     text = ui.progressText,
-                    color = secondaryText,
-                    fontSize = MaterialTheme.typography.bodyTertiary.fontSize,
-                    fontFamily = bodyFont,
+                    color = palette.secondaryText,
+                    style = MaterialTheme.typography.bodyTertiary.copy(fontFamily = palette.bodyFontFamily),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 6.dp)
                 )
-                androidx.compose.material3.LinearProgressIndicator(
+                LinearProgressIndicator(
                     progress = { ui.progressPercent.coerceIn(0, 100) / 100f },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 10.dp)
                         .height(8.dp),
-                    color = accent,
-                    trackColor = secondaryText.copy(alpha = 0.18f),
+                    color = palette.accent,
+                    trackColor = palette.divider,
                     strokeCap = StrokeCap.Round
                 )
             }
@@ -445,9 +409,8 @@ fun ReadRecordGoalCardContent(
         ) {
             Text(
                 text = ui.totalText,
-                color = secondaryText,
-                fontSize = MaterialTheme.typography.bodyTertiary.fontSize,
-                fontFamily = bodyFont,
+                color = palette.secondaryText,
+                style = MaterialTheme.typography.bodyTertiary.copy(fontFamily = palette.bodyFontFamily),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -455,9 +418,8 @@ fun ReadRecordGoalCardContent(
             Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = ui.booksText,
-                color = secondaryText,
-                fontSize = MaterialTheme.typography.bodyTertiary.fontSize,
-                fontFamily = bodyFont,
+                color = palette.secondaryText,
+                style = MaterialTheme.typography.bodyTertiary.copy(fontFamily = palette.bodyFontFamily),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -469,13 +431,10 @@ fun ReadRecordGoalCardContent(
 @Composable
 private fun ReadRecordRecentBookRow(
     item: ReadRecordRecentBookUi,
-    colors: ReadRecordThemeColors,
+    palette: AppSettingPalette,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val titleFont = FontFamily(context.titleTypeface())
-    val bodyFont = FontFamily(context.uiTypeface())
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -488,7 +447,7 @@ private fun ReadRecordRecentBookRow(
             modifier = Modifier
                 .width(3.dp)
                 .height(38.dp)
-                .background(Color(context.accentColor))
+                .background(palette.accent)
         )
         Column(
             modifier = Modifier
@@ -497,17 +456,15 @@ private fun ReadRecordRecentBookRow(
         ) {
             Text(
                 text = item.name,
-                color = colors.primaryText,
-                fontSize = MaterialTheme.typography.bodySecondary.fontSize,
-                fontFamily = titleFont,
+                color = palette.primaryText,
+                style = MaterialTheme.typography.rowTitle.copy(fontFamily = palette.titleFontFamily),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = item.meta,
-                color = colors.secondaryText,
-                fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                fontFamily = bodyFont,
+                color = palette.secondaryText,
+                style = MaterialTheme.typography.rowSubtitle.copy(fontFamily = palette.bodyFontFamily),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 4.dp)
@@ -519,18 +476,16 @@ private fun ReadRecordRecentBookRow(
         ) {
             Text(
                 text = item.readTime,
-                color = colors.secondaryText,
-                fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                fontFamily = bodyFont,
+                color = palette.secondaryText,
+                style = MaterialTheme.typography.numeric.copy(fontFamily = palette.bodyFontFamily),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             // F162：行尾「续读 ›」——复用整行点击的既有跳转，仅补行动暗示（成就 → 行动回路）
             Text(
                 text = stringResource(R.string.read_record_continue_reading),
-                color = Color(context.accentColor),
-                fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                fontFamily = bodyFont,
+                color = palette.accent,
+                style = MaterialTheme.typography.rowSubtitle.copy(fontFamily = palette.bodyFontFamily),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp)
@@ -543,12 +498,9 @@ private fun ReadRecordRecentBookRow(
 @Composable
 private fun ReadRecordDayRow(
     item: ReadRecordDayUi,
-    colors: ReadRecordThemeColors,
+    palette: AppSettingPalette,
     onLongClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val titleFont = FontFamily(context.titleTypeface())
-    val bodyFont = FontFamily(context.uiTypeface())
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -560,17 +512,15 @@ private fun ReadRecordDayRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.title,
-                color = colors.primaryText,
-                fontSize = MaterialTheme.typography.bodySecondary.fontSize,
-                fontFamily = titleFont,
+                color = palette.primaryText,
+                style = MaterialTheme.typography.rowTitle.copy(fontFamily = palette.titleFontFamily),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = item.subtitle,
-                color = colors.secondaryText,
-                fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                fontFamily = bodyFont,
+                color = palette.secondaryText,
+                style = MaterialTheme.typography.rowSubtitle.copy(fontFamily = palette.bodyFontFamily),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 4.dp)
@@ -578,9 +528,8 @@ private fun ReadRecordDayRow(
         }
         Text(
             text = item.readTime,
-            color = colors.primaryText,
-            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-            fontFamily = bodyFont,
+            color = palette.primaryText,
+            style = MaterialTheme.typography.numeric.copy(fontFamily = palette.bodyFontFamily),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -591,13 +540,10 @@ private fun ReadRecordDayRow(
 @Composable
 private fun ReadRecordRankRow(
     item: ReadRecordRankUi,
-    colors: ReadRecordThemeColors,
+    palette: AppSettingPalette,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val titleFont = FontFamily(context.titleTypeface())
-    val bodyFont = FontFamily(context.uiTypeface())
     val alpha = if (item.dimmed) 0.72f else 1f
     Row(
         modifier = Modifier
@@ -623,18 +569,18 @@ private fun ReadRecordRankRow(
         ) {
             Text(
                 text = item.name,
-                color = colors.primaryText.copy(alpha = alpha),
-                fontSize = MaterialTheme.typography.bodySecondary.fontSize,
-                fontWeight = FontWeight.Bold,
-                fontFamily = titleFont,
+                color = palette.primaryText.copy(alpha = alpha),
+                style = MaterialTheme.typography.rowTitle.copy(
+                    fontFamily = palette.titleFontFamily,
+                    fontWeight = FontWeight.Bold
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = item.meta,
-                color = colors.secondaryText.copy(alpha = alpha),
-                fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                fontFamily = bodyFont,
+                color = palette.secondaryText.copy(alpha = alpha),
+                style = MaterialTheme.typography.rowSubtitle.copy(fontFamily = palette.bodyFontFamily),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 4.dp)
@@ -642,9 +588,8 @@ private fun ReadRecordRankRow(
         }
         Text(
             text = item.readTime,
-            color = colors.secondaryText.copy(alpha = alpha),
-            fontSize = MaterialTheme.typography.bodySmall.fontSize,
-            fontFamily = bodyFont,
+            color = palette.secondaryText.copy(alpha = alpha),
+            style = MaterialTheme.typography.rowSubtitle.copy(fontFamily = palette.bodyFontFamily),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 12.dp)
@@ -659,7 +604,6 @@ private fun ReadRecordCoverItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val context = LocalContext.current
     ReadRecordBookCoverImage(
         book = item.book,
         snapshot = item.snapshot,
@@ -727,43 +671,34 @@ private fun ReadRecordDivider(color: Color) {
 private fun ReadRecordOverviewMetric(
     value: String,
     label: String,
-    colors: ReadRecordThemeColors,
+    palette: AppSettingPalette,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val surfaceColor = UiCorner.surfaceColor(colors.cardColor)
-    val borderColor = UiCorner.panelBorderColor(context)
-    val radiusPx = UiCorner.panelRadius(context)
-    val panelImage = androidx.compose.runtime.remember(context, radiusPx, colors.signature) {
-        UiCorner.panelImageDrawable(context, radiusPx)
-    }
-    val titleFont = FontFamily(context.titleTypeface())
-    val bodyFont = FontFamily(context.uiTypeface())
-    Column(
-        modifier = modifier
-            .heightIn(min = 88.dp)
-            .appSettingPanelBackground(
-                normalColor = surfaceColor,
-                panelImage = panelImage,
-                borderColor = borderColor,
-                radiusPx = radiusPx
-            )
-            .padding(16.dp)
+    val radius = with(LocalDensity.current) { palette.panelRadiusPx.toDp() }
+    LegadoMiuixCard(
+        modifier = modifier.heightIn(min = 88.dp),
+        color = Color(palette.row),
+        contentColor = palette.primaryText,
+        cornerRadius = radius,
+        insidePadding = PaddingValues(16.dp),
+        drawPanelImage = true,
+        borderColor = palette.border?.let { Color(it) },
+        elevationDp = 0.dp
     ) {
         Text(
             text = value,
-            color = colors.primaryText,
-            fontSize = MaterialTheme.typography.subtitleLarge.fontSize,
-            fontWeight = FontWeight.Bold,
-            fontFamily = titleFont,
+            color = palette.primaryText,
+            style = MaterialTheme.typography.subtitleLarge.copy(
+                fontFamily = palette.titleFontFamily,
+                fontWeight = FontWeight.Bold
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
             text = label,
-            color = colors.secondaryText,
-            fontSize = MaterialTheme.typography.bodySmall.fontSize,
-            fontFamily = bodyFont,
+            color = palette.secondaryText,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = palette.bodyFontFamily),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 8.dp)

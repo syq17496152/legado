@@ -8,7 +8,6 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.service.WebService
 import io.legado.app.ui.about.AboutActivity
-import io.legado.app.ui.about.ReadRecordActivity
 import io.legado.app.ui.about.ReadRecordStatsActivity
 import io.legado.app.ui.autoTask.AutoTaskActivity
 import io.legado.app.ui.book.bookmark.AllBookmarkActivity
@@ -78,6 +77,8 @@ internal fun buildSettingsSections(context: Context): List<MySettingsSectionMode
             rows = listOf(
                 actionRow("bookSourceManage", R.string.book_source_manage, R.string.book_source_manage_desc),
                 actionRow("rssSourceManage", R.string.rss_source_manage, R.string.rss_source_manage_summary),
+                // TV 版 V1（Phase 4.2）：手机端频道编排与推送入口
+                actionRow("tvChannelManage", R.string.tv_channel_manage, R.string.tv_channel_manage_desc),
                 actionRow("txtTocRuleManage", R.string.txt_toc_rule, R.string.config_txt_toc_rule),
                 actionRow("replaceManage", R.string.replace_purify, R.string.replace_purify_desc),
                 actionRow("dictRuleManage", R.string.dict_rule, R.string.config_dict_rule),
@@ -123,25 +124,20 @@ internal fun buildSettingsSections(context: Context): List<MySettingsSectionMode
                 // W8 9.4（REQ-32）：名场面书签库入口（防死页面：页面 + 本入口 + handleSettingsRowClick 三处齐备才算完成）
                 actionRow("sceneBookmark", R.string.scene_bookmark_library, R.string.scene_bookmark_summary),
                 actionRow("readRecord", R.string.read_record, R.string.read_record_summary),
-                // AD-02 / 1.5b：新增「阅读统计」行（原「阅读记录」改为记录列表页，消除两个落点歧义）
-                actionRow(
-                    "readStats",
-                    R.string.uiux_a_read_statistics,
-                    R.string.uiux_a_read_statistics_summary
-                ),
-                actionRow("setting", R.string.other_setting, R.string.other_setting_s)
-            )
-        ),
-        MySettingsSectionModel(
-            title = context.getString(R.string.precise_manage),
-            rows = listOf(
+                actionRow("setting", R.string.other_setting, R.string.other_setting_s),
+                // U05（B2-1）：精准管理由独立分区并入工具末位，避免「分区名 = 唯一行名」的重复
                 actionRow("preciseManage", R.string.precise_manage, R.string.precise_manage_summary)
             )
         ),
         MySettingsSectionModel(
             title = context.getString(R.string.config_category_about),
             rows = listOf(
-                actionRow("about", R.string.about, null),
+                // 2026-12-14 用户裁定：行标题改回「关于」，不再拼接产品名（原 U05 的做法被撤销）
+                MySettingsRowModel(
+                    key = "about",
+                    title = context.getString(R.string.about),
+                    summary = null
+                ),
                 actionRow("exit", R.string.exit, null)
             )
         )
@@ -339,6 +335,7 @@ internal fun Activity.handleSettingsRowClick(key: String, searchTarget: MySettin
     when (key) {
         "bookSourceManage" -> startActivity<BookSourceActivity>()
         "rssSourceManage" -> startActivity<RssSourceActivity>()
+        "tvChannelManage" -> startActivity<io.legado.app.ui.feature.tvchannel.TvChannelActivity>()
         "replaceManage" -> startActivity<ReplaceRuleActivity>()
         "dictRuleManage" -> startActivity<DictRuleActivity>()
         "txtTocRuleManage" -> startActivity<TxtTocRuleActivity>()
@@ -375,8 +372,9 @@ internal fun Activity.handleSettingsRowClick(key: String, searchTarget: MySettin
 
         // W3.5 孤儿治理：fileManage 死分支删除（我的页无该入口行，FileManageActivity 活入口在精准管理/AI 设置页）
 
-        // AD-02 / 1.5b：「阅读记录」改指记录列表页；「阅读统计」指统计页
-        "readRecord" -> startActivity<ReadRecordActivity>()
+        // 我的-阅读记录入口默认进入阅读统计；记录列表降为三级页，由统计页右上角「阅读记录」菜单进入
+        "readRecord" -> startActivity<ReadRecordStatsActivity>()
+        // 兼容别名：旧搜索/深链 key 同样落入统计页
         "readStats" -> startActivity<ReadRecordStatsActivity>()
         // bugfix-0908 T3：featureBooks 分支删除（书架媒体入口移除）
         "highlightRule" -> startActivity<HighlightRuleActivity>()
@@ -404,10 +402,17 @@ private fun Activity.openDecorationTarget(entry: DecorationSearchEntry) {
             DecorationActivityTarget.TOP_BAR -> startActivity<TopBarManageActivity>()
             DecorationActivityTarget.NAV_BAR -> startActivity<NavigationBarManageActivity>()
             DecorationActivityTarget.COVER -> startActivity<CoverCollectionManageActivity>()
+            DecorationActivityTarget.FOLDER_COVER -> startActivity<CoverCollectionManageActivity> {
+                putExtra(CoverCollectionManageActivity.EXTRA_COVER_TAB, CoverCollectionManageActivity.COVER_TAB_FOLDER)
+            }
             DecorationActivityTarget.BUBBLE -> startActivity<BubbleManageActivity>()
             DecorationActivityTarget.READER_TEMPLATE -> startActivity<ReaderTemplateManageActivity>()
             DecorationActivityTarget.EPUB_LOADING ->
                 startActivity<EpubLoadingTemplateManageActivity>()
+            DecorationActivityTarget.WELCOME -> startActivity<ConfigActivity> {
+                putExtra("configTag", ConfigTag.WELCOME_CONFIG)
+                putExtra("targetKey", entry.key)
+            }
         }
     }
 }

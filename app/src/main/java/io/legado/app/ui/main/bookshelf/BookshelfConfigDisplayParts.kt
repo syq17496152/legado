@@ -41,6 +41,7 @@ import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.LegadoMiuixSlider
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.toMiuixPalette
+import io.legado.app.ui.widget.components.AppShapes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -162,7 +163,7 @@ private fun BookshelfSummaryChip(
     style: AppDialogStyle
 ) {
     Surface(
-        shape = RoundedCornerShape(50),
+        shape = AppShapes.Capsule,
         color = if (active) style.accent.copy(alpha = 0.13f) else style.fieldSurface,
         contentColor = if (active) style.accent else style.secondaryText,
         tonalElevation = 0.dp,
@@ -315,7 +316,7 @@ internal fun BookshelfSliderRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Surface(
-                    shape = RoundedCornerShape(50),
+                    shape = AppShapes.Capsule,
                     color = style.accent.copy(alpha = 0.12f),
                     contentColor = style.accent,
                     tonalElevation = 0.dp,

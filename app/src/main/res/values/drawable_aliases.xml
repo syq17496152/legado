@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  D3b 图标去重（ui-hyperos-polish）——**已撤销（2026-12-15）**。
+
+  原结论「3 组重复 / 8 个文件，字节完全相同」经逐文件比对不成立，撤销理由：
+
+  ① 启动图标深色底三枚颜色各不相同：`ic_launcher4_b`=#FFFFFF、`ic_launcher5_b`=#495867（深蓝灰）、
+     `ic_launcher7_b`=#EFEFEF（浅灰）。别名后 `launcher2` 底面由深蓝灰变纯白、`launcher6` 由浅灰变纯白。
+  ② 启动图标前景 `ic_launcher7`（#2F45A6 蓝 + #FFBF00 黄）与 `ic_launcher5`（#EDEDED 灰 + #BDD5EA 浅蓝）
+     是两个完全不同的图标；二者都在 `values/array_values.xml#icons`（启动图标可选项）里，别名会造成
+     用户选定图标变色。
+  ③ AI 底栏 `ic_bottom_ai_e` / `ic_bottom_ai_s` 与 `ic_bubble_chart` 仅 path 相同，但目标带
+     `android:tint="?attr/colorControlNormal"`，`AiChatScreen` 以 `painterResource` 自行上色时会被底色覆盖。
+  ④ 别名与同名实体并存会触发 AAPT2 `Duplicate resources`（`mergeAppDebugResources` 实测 FAILED）
+     ⇒ 只能「删实体」或「去别名」二选一；删实体会造成上述视觉回归，故选择**去别名、保留实体**。
+
+  结论：本文件不再承载任何别名。若后续确需去重，必须先用 `audit_vector_icon_duplicates.py` 做
+  颜色/属性全量比对（不能只比 path），并同批更新 `AllBookmarkEmptyIllustrationTest`。
+-->
+<resources>
+    <!-- 无别名：见文件头撤销说明 -->
+</resources>

@@ -253,7 +253,8 @@ private fun AssistKeyRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        color = palette.surfaceVariant,
+        // AD-08：行底走「次级表面」rowSurface（主题包 tabBackgroundColor），不挪用 mutedColor
+        color = palette.rowSurface,
         contentColor = palette.primaryText,
         cornerRadius = palette.actionRadius ?: 9.dp,
         insidePadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
@@ -279,9 +280,10 @@ private fun AssistKeyRow(
                 contentDescription = stringResource(R.string.delete),
                 tint = palette.secondaryText,
                 modifier = Modifier
-                    .size(36.dp)
+                    // R19.1：删除热区 36dp -> 48dp（内距同步 8->14，图标视觉仍 20dp）
+                    .size(48.dp)
                     .clickable(onClick = onDelete)
-                    .padding(8.dp)
+                    .padding(14.dp)
             )
         }
     }

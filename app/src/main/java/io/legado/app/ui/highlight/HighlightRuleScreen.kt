@@ -30,6 +30,7 @@ import io.legado.app.ui.widget.components.AppMenuSheet
 import io.legado.app.ui.widget.components.EmptyStateAction
 import io.legado.app.ui.widget.components.EmptyStatePlaceholder
 import io.legado.app.ui.widget.components.MenuAction
+import io.legado.app.ui.widget.components.ShelfListSkeleton
 import io.legado.app.ui.widget.compose.AppManagementAction
 import io.legado.app.ui.widget.compose.AppManagementListRow
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
@@ -61,7 +62,9 @@ fun HighlightRuleScreen(
     onMoveToRecycleBin: (HighlightRule) -> Unit,
     onToTop: (HighlightRule) -> Unit,
     onToBottom: (HighlightRule) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Rev3：LiveData 首次送达前 → 骨架占位，空态后置。 */
+    loading: Boolean = false
 ) {
     var menuRule by remember { mutableStateOf<HighlightRule?>(null) }
 
@@ -132,7 +135,12 @@ fun HighlightRuleScreen(
             )
         )
     ) { palette ->
-        if (filtered.isEmpty()) {
+        if (loading) {
+            ShelfListSkeleton(
+                compact = true,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (filtered.isEmpty()) {
             EmptyStatePlaceholder(
                 icon = Icons.Default.List,
                 title = stringResource(R.string.highlight_rule_empty_title),

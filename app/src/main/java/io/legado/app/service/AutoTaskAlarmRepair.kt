@@ -51,10 +51,17 @@ internal fun useAutoTaskAlarmMode(): Boolean =
  */
 object AutoTaskNextAlarm {
 
-    fun nextAt(rules: List<AutoTaskRule>, fromTime: Long): Long? {
+    /**
+     * @param extraNextAt R30.3：非规则类到期时刻（如定时体检的 nextDueAt）参与取最早；
+     *   不传时与改造前行为完全一致（仅规则）。
+     */
+    fun nextAt(
+        rules: List<AutoTaskRule>,
+        fromTime: Long,
+        extraNextAt: Long? = null
+    ): Long? {
         val enabled = rules.filter { it.enable }
-        if (enabled.isEmpty()) return null
-        var nextRunAt: Long? = null
+        var nextRunAt: Long? = extraNextAt
         enabled.forEach { task ->
             val cron = task.cron?.trim().orEmpty()
             if (cron.isBlank()) return@forEach
@@ -128,7 +135,13 @@ object AutoTaskAlarmSchedule {
     fun repair(context: Context): Long? {
         if (!useAutoTaskAlarmMode()) return null
         if (!context.getPrefBoolean(PreferKey.autoTaskService)) return null
-        val next = AutoTaskNextAlarm.nextAt(AutoTask.getRules(), System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        // R30.3：定时体检到期时刻与规则任务一起参与「下一次闹钟」计算
+        val next = AutoTaskNextAlarm.nextAt(
+            AutoTask.getRules(),
+            now,
+            extraNextAt = io.legado.app.help.quality.QualityAutoCheckRunner.nextAlarmAt(context, now)
+        )
             ?: run {
                 // 没有启用规则：把历史闹钟清掉，避免残留触发空轮
                 cancel(context)

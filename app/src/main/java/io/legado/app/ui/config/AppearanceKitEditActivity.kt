@@ -28,6 +28,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.ui.res.stringResource
+// R42：BindingSection 使用 stringResource(R.string.folder_cover) 标注文件夹封面绑定行
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import androidx.compose.foundation.layout.Box
@@ -178,7 +180,7 @@ class AppearanceKitEditActivity : BaseActivity<ViewBinding>() {
         )
         val labels = listOf("默认缺省: 常规", "悬浮", "常规", "侧栏")
         showComposeChoiceListDialog(
-            title = "导航样式",
+            title = getString(R.string.uiux_b4_appearance_nav_style_title),
             labels = labels,
             selectedIndex = values.indexOf(current).takeIf { it >= 0 } ?: 0,
             onSelected = { index -> onSelected(values.getOrNull(index)) }
@@ -235,7 +237,7 @@ private fun AppearanceKitEditScreen(
         contentPadding = PaddingValues(16.dp, 14.dp, 16.dp, 28.dp)
     ) {
         item {
-            AppSettingSectionTitle(title = "应用主题", palette = palette)
+            AppSettingSectionTitle(title = stringResource(R.string.uiux_b4_appearance_theme_section_title), palette = palette)
             SettingPanel(palette = palette) {
                 OutlinedTextField(
                     value = name,
@@ -246,7 +248,7 @@ private fun AppearanceKitEditScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    label = { Text("名称") },
+                    label = { Text(stringResource(R.string.uiux_b4_bubble_name_label)) },
                     singleLine = true
                 )
                 PresetRow(kit.binding.preset, palette) {
@@ -275,7 +277,7 @@ private fun AppearanceKitEditScreen(
 
 @Composable
 private fun PreviewPanel(kit: StoredAppearanceKit, palette: AppSettingPalette) {
-    AppSettingSectionTitle(title = "预览", palette = palette)
+    AppSettingSectionTitle(title = stringResource(R.string.uiux_b4_appearance_preview_section_title), palette = palette)
     SettingPanel(palette = palette) {
         Text(
             text = kit.name.ifBlank { "应用主题" },
@@ -378,6 +380,10 @@ private fun BindingSection(
         }, onSelect)
         BindingRow("封面图集", if (isNight) binding.nightCoverCollection else binding.dayCoverCollection, options.coverCollections, "使用默认封面图集", palette, {
             onBindingChange(binding.copy().apply { if (isNight) nightCoverCollection = it else dayCoverCollection = it })
+        }, onSelect)
+        // R42：文件夹封面纳入套件绑定（书架/发现/订阅文件夹卡片；缺省回落成员拼图/默认图标）
+        BindingRow(stringResource(R.string.folder_cover), if (isNight) binding.nightFolderCover else binding.dayFolderCover, options.folderCovers, "使用默认文件夹封面", palette, {
+            onBindingChange(binding.copy().apply { if (isNight) nightFolderCover = it else dayFolderCover = it })
         }, onSelect)
     }
 }

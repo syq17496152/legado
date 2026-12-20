@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +32,7 @@ import io.legado.app.ui.main.ai.AiModelConfig
 import io.legado.app.ui.main.ai.AiProviderConfig
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.ComposeActionListDialog
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.widget.compose.ComposeConfirmDialog
 import io.legado.app.ui.widget.compose.ComposeFetchedModelDialog
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
@@ -113,6 +115,13 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
         waitDialog.dismiss()
     }
 
+    /**
+     * R9（2026-12-14）：本页属管理族但此前**未**接背景透明度 ⇒ 同主题包下「别的管理页透底图、本页不透」。
+     * 置 true 后由 `BaseActivity` 走 tint 分支（decorView 常驻 backgroundColor tint），
+     * 页面内容层再以半透明 page 叠加，与 21 个已统一管理页一致。
+     */
+    override fun manageBackgroundAlphaEnabled(): Boolean = true
+
     // ── Root Composable ──────────────────────────────────────────────────────
 
     @Composable
@@ -123,7 +132,12 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
         )
         val isModelTab = currentTab == TAB_MODEL
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                // R9：管理族统一页底色（含 manageBgAlphaFraction 透明度），与另 21 个管理页同口径
+                .background(rememberAppManagementPalette().settings.page)
+        ) {
             // Title bar
             AppDialogTitleBar(
                 title = stringResource(R.string.ai_edit_provider)

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -46,6 +45,7 @@ import io.legado.app.ui.widget.components.TopBarActionRow
 import io.legado.app.ui.widget.compose.AppSettingPalette
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.utils.PageTurnAnimSpeed
+import io.legado.app.ui.widget.components.AppShapes
 
 /**
  * W4-5.16（D3）统一「翻页设置」页。
@@ -155,7 +155,7 @@ private fun PageTurnSettingsScreen() {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(palette.row), RoundedCornerShape(10.dp))
+                    .background(Color(palette.row), AppShapes.rounded(10))
                     .clickable {
                         noAnimScroll = !noAnimScroll
                         AppConfig.noAnimScrollPage = noAnimScroll
@@ -227,7 +227,7 @@ private fun ChipFlow(
                 modifier = Modifier
                     .background(
                         if (selected) palette.accent.copy(alpha = 0.12f) else Color(palette.row),
-                        RoundedCornerShape(50)
+                        AppShapes.Capsule
                     )
                     .clickable { onSelect(index) }
                     .padding(horizontal = 12.dp, vertical = 6.dp)

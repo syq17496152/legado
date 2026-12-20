@@ -89,6 +89,7 @@ object ThemeConfig {
     private var needClearImg = true
 
     private fun clearUsableBgImageCache() {
+        ThemeBackgroundCache.clear()
         usableBgImageCacheKey = null
         usableBgImageCacheValue = false
     }
@@ -143,12 +144,19 @@ object ThemeConfig {
         return MD5Utils.md5Encode16(url) + suffix
     }
 
-    fun getBgImage(context: Context, metrics: DisplayMetrics): Drawable? {
+    private data class BgRequest(
+        val path: String,
+        val blur: Int,
+        val ninePatch: Boolean,
+        val cacheKey: String?
+    )
+
+    private fun resolveBgRequest(context: Context, metrics: DisplayMetrics): BgRequest? {
         val themeMode = getTheme()
         val preferenceKey = when (themeMode) {
             Theme.Light -> PreferKey.bgImage
             Theme.Dark -> PreferKey.bgImageN
-            else -> return  null
+            else -> return null
         }
         var path = context.getPrefString(preferenceKey)
         if (path.isNullOrBlank()) return null
@@ -160,28 +168,82 @@ object ThemeConfig {
             path = filePath
         }
         if (path.endsWith(".9.png")) {
-            val bgDrawable = BitmapUtils.decodeNinePatchDrawable(path)
-            return bgDrawable
+            return BgRequest(path, 0, true, null)
         }
-        val bgImgBlu = when (themeMode) {
+        val blur = when (themeMode) {
             Theme.Light -> context.getPrefInt(PreferKey.bgImageBlurring, 0)
             Theme.Dark -> context.getPrefInt(PreferKey.bgImageNBlurring, 0)
             else -> 0
         }
-        val bgImage = BitmapUtils
-            .decodeBitmap(path, metrics.widthPixels, metrics.heightPixels)
-        if (bgImgBlu == 0) {
-            return bgImage?.let { CenterCropBitmapDrawable(context.resources, it) }
+        val file = File(path)
+        val cacheKey = ThemeBackgroundCache.keyOf(
+            path = file.absolutePath,
+            length = file.length(),
+            lastModified = file.lastModified(),
+            width = metrics.widthPixels,
+            height = metrics.heightPixels,
+            blur = blur
+        )
+        return BgRequest(path, blur, false, cacheKey)
+    }
+
+    fun getBgImage(context: Context, metrics: DisplayMetrics): Drawable? {
+        val req = resolveBgRequest(context, metrics) ?: return null
+        if (req.ninePatch) return BitmapUtils.decodeNinePatchDrawable(req.path)
+        val key = req.cacheKey ?: return null
+        ThemeBackgroundCache.get(key)?.takeIf { !it.isRecycled }?.let {
+            return CenterCropBitmapDrawable(context.resources, it)
         }
-        val source = bgImage ?: return null
+        val source = BitmapUtils.decodeBitmap(req.path, metrics.widthPixels, metrics.heightPixels)
+            ?: return null
+        if (req.blur == 0) {
+            ThemeBackgroundCache.put(key, source)
+            return CenterCropBitmapDrawable(context.resources, source)
+        }
         val blurred = try {
-            source.stackBlur(bgImgBlu)
+            source.stackBlur(req.blur)
         } catch (error: Throwable) {
             if (!source.isRecycled) source.recycle()
             throw error
         }
         if (blurred !== source && !source.isRecycled) source.recycle()
+        ThemeBackgroundCache.put(key, blurred)
         return CenterCropBitmapDrawable(context.resources, blurred)
+    }
+
+    /** R43.5：仅命中缓存时返回背景 Drawable（不触发解码）；未命中返回 null 供调用方走异步路径。 */
+    fun getBgImageCachedOnly(context: Context, metrics: DisplayMetrics): Drawable? {
+        val req = resolveBgRequest(context, metrics) ?: return null
+        if (req.ninePatch) return null
+        val key = req.cacheKey ?: return null
+        val cached = ThemeBackgroundCache.get(key)?.takeIf { !it.isRecycled } ?: return null
+        return CenterCropBitmapDrawable(context.resources, cached)
+    }
+
+    /**
+     * R43.5：在 IO 线程解码（含模糊）并写入背景缓存；返回是否可用。
+     * 由 `BaseActivity.upBackgroundImage` 在主线程缓存未命中时异步调用。
+     */
+    suspend fun preloadBgImage(context: Context, metrics: DisplayMetrics): Boolean {
+        val req = resolveBgRequest(context, metrics) ?: return false
+        if (req.ninePatch) return false
+        val key = req.cacheKey ?: return false
+        ThemeBackgroundCache.get(key)?.takeIf { !it.isRecycled }?.let { return true }
+        val source = BitmapUtils.decodeBitmap(req.path, metrics.widthPixels, metrics.heightPixels)
+            ?: return false
+        if (req.blur == 0) {
+            ThemeBackgroundCache.put(key, source)
+            return true
+        }
+        val blurred = try {
+            source.stackBlur(req.blur)
+        } catch (error: Throwable) {
+            if (!source.isRecycled) source.recycle()
+            return false
+        }
+        if (blurred !== source && !source.isRecycled) source.recycle()
+        ThemeBackgroundCache.put(key, blurred)
+        return true
     }
 
     fun hasUsableBgImage(context: Context): Boolean {
@@ -917,16 +979,16 @@ object ThemeConfig {
     /**
      * 生效字体色内存缓存（A3.4a 用户主题数据保护）。
      *
-     * 🔴 sanitize 结果**只存内存、禁止写回 pref**：`ThemeRuntimeKeys.uiFontColor/titleFontColor`
-     * 与用户在设置界面自选字体色是**同一个 key**，写回会永久覆盖用户原值且不可恢复
-     * （改造前的 `applyFontColorPrefs` 每次 `applyConfig` 都写回，是数据破坏源）。
-     * null = 尚未计算，消费端会兜底现场推导（仅冷启动首帧前发生）。
+     * 🔴 日/夜**分槽**：此前是单槽缓存，读取时忽略 `isNightTheme`——日间 apply 写入 `#000000`
+     * 后夜间仍读黑，导致深色背景上的文字不可见，且日/夜字体色永远相同（2026-12-09 实测）。
+     * 四槽 = UI/标题 × 日/夜，读取按入参取槽，刷新按 `config.isNightTheme` 写槽。
+     * null = 该模式尚未计算，消费端会兜底现场推导（仅冷启动首帧前发生）。
      */
-    @Volatile
-    private var effectiveUiFontColorCache: String? = null
+    private val fontColorSlots = EffectiveFontColorSlots()
 
-    @Volatile
-    private var effectiveTitleFontColorCache: String? = null
+    private fun cachedUiFontColor(isNightTheme: Boolean): String? = fontColorSlots.ui(isNightTheme)
+
+    private fun cachedTitleFontColor(isNightTheme: Boolean): String? = fontColorSlots.title(isNightTheme)
 
     /**
      * 主题变更唯一入口（[applyConfig]）调用：刷新生效字体色缓存（**不落盘**）。
@@ -942,18 +1004,19 @@ object ThemeConfig {
             config.bottomBackground.toSurfaceColorOrNull()
         )
         val defaultColor = defaultThemeTextColorHex(isNightTheme)
-        effectiveUiFontColorCache = sanitizeFontColorAgainstSurfaces(
+        val uiColor = sanitizeFontColorAgainstSurfaces(
             normalizeThemeColor(config.uiFontColor) ?: defaultColor, isNightTheme, surfaces
         )
-        effectiveTitleFontColorCache = sanitizeFontColorAgainstSurfaces(
+        val titleColor = sanitizeFontColorAgainstSurfaces(
             normalizeThemeColor(config.titleFontColor) ?: defaultColor, isNightTheme, surfaces
         )
+        // 按配置所属模式写槽，禁止跨模式污染
+        fontColorSlots.put(isNightTheme, uiColor, titleColor)
     }
 
     /** 用户自选字体色变更后使派生缓存失效（由 `AppConfig` 的字体色 setter 调用） */
     fun invalidateEffectiveFontColorCache() {
-        effectiveUiFontColorCache = null
-        effectiveTitleFontColorCache = null
+        fontColorSlots.clear()
     }
 
     /**
@@ -985,16 +1048,16 @@ object ThemeConfig {
 
     /** 运行时生效的用户文字色（撞色防护后），供 AppConfig / ThemeStore 单源消费 */
     fun effectiveUiFontColor(context: Context, isNightTheme: Boolean): String =
-        effectiveUiFontColorCache ?: run {
+        cachedUiFontColor(isNightTheme) ?: run {
             refreshEffectiveFontColorCache(getThemeConfig(context, isNightTheme))
-            effectiveUiFontColorCache.orEmpty()
+            cachedUiFontColor(isNightTheme).orEmpty()
         }
 
     /** 运行时生效的标题文字色（撞色防护后） */
     fun effectiveTitleFontColor(context: Context, isNightTheme: Boolean): String =
-        effectiveTitleFontColorCache ?: run {
+        cachedTitleFontColor(isNightTheme) ?: run {
             refreshEffectiveFontColorCache(getThemeConfig(context, isNightTheme))
-            effectiveTitleFontColorCache.orEmpty()
+            cachedTitleFontColor(isNightTheme).orEmpty()
         }
 
     private fun String.toSurfaceColorOrNull(): Int? {
@@ -1185,6 +1248,8 @@ object ThemeConfig {
         var backgroundImgBlur: Int,
         var backgroundImgCrop: String? = null,
         var bookInfoBackgroundImgPath: String? = null,
+        /** 详情页底图遮罩强度（0–100，缺省 = 30，见 `BookInfoBackdropScrim`，二期 R2/AD-21）。 */
+        var bookInfoScrimStrength: Int? = null,
         var panelBackgroundImgPath: String? = null,
         var panelBackgroundScaleType: String? = PANEL_BG_CROP,
         var panelBorderColor: String? = null,
@@ -1225,6 +1290,7 @@ object ThemeConfig {
                         && other.backgroundImgBlur == backgroundImgBlur
                         && other.backgroundImgCrop == backgroundImgCrop
                         && other.bookInfoBackgroundImgPath == bookInfoBackgroundImgPath
+                        && other.bookInfoScrimStrength == bookInfoScrimStrength
                         && other.panelBackgroundImgPath == panelBackgroundImgPath
                         && other.panelBackgroundScaleType == panelBackgroundScaleType
                         && other.panelBorderColor == panelBorderColor
@@ -1261,6 +1327,7 @@ object ThemeConfig {
             "backgroundImgBlur" to backgroundImgBlur,
             "backgroundImgCrop" to backgroundImgCrop,
             "bookInfoBackgroundImgPath" to bookInfoBackgroundImgPath,
+            "bookInfoScrimStrength" to bookInfoScrimStrength,
             "panelBackgroundImgPath" to panelBackgroundImgPath,
             "panelBackgroundScaleType" to panelBackgroundScaleType,
             "panelBorderColor" to panelBorderColor,
@@ -1285,4 +1352,46 @@ object ThemeConfig {
 
     }
 
+}
+
+/**
+ * 生效字体色日/夜双槽（纯 JVM 可测，无 Android 依赖）。
+ *
+ * folder-glass-panel-frost-fontcolor-20261209 AD-02：单槽缓存会让日间写入的值污染夜间读取，
+ * 这里把 UI/标题各拆成日/夜两槽，读写都按模式隔离。
+ */
+internal class EffectiveFontColorSlots {
+
+    @Volatile
+    var uiDay: String? = null
+
+    @Volatile
+    var uiNight: String? = null
+
+    @Volatile
+    var titleDay: String? = null
+
+    @Volatile
+    var titleNight: String? = null
+
+    fun ui(isNightTheme: Boolean): String? = if (isNightTheme) uiNight else uiDay
+
+    fun title(isNightTheme: Boolean): String? = if (isNightTheme) titleNight else titleDay
+
+    fun put(isNightTheme: Boolean, uiColor: String, titleColor: String) {
+        if (isNightTheme) {
+            uiNight = uiColor
+            titleNight = titleColor
+        } else {
+            uiDay = uiColor
+            titleDay = titleColor
+        }
+    }
+
+    fun clear() {
+        uiDay = null
+        uiNight = null
+        titleDay = null
+        titleNight = null
+    }
 }

@@ -49,6 +49,8 @@ object MangaTilePlanner {
      * @param screenWidth 解码目标宽（px，通常为屏宽）
      * @param screenHeight 屏高（px）
      * @param maxTileBytes 单条解码预算（默认 4MB）
+     * @param forceSplit 为 true 时忽略「绝对高 > 3 屏」判定（供图片画布对「折算高 > 上限」的窄高图强制分片，
+     *                   避免被 clamp 截断后压扁）；默认 false ⇒ 书源漫画行为零变化
      * @return 至少 1 条；不可切/参数非法时返回「整图单条」
      */
     fun plan(
@@ -57,10 +59,11 @@ object MangaTilePlanner {
         screenWidth: Int,
         screenHeight: Int,
         maxTileBytes: Int = DEFAULT_MAX_TILE_BYTES,
+        forceSplit: Boolean = false,
     ): List<TileRegion> {
         val single = listOf(TileRegion(0, imgHeight.coerceAtLeast(0)))
         if (imgWidth <= 0 || imgHeight <= 0 || screenHeight <= 0) return single
-        if (!shouldSplit(imgHeight, screenHeight)) return single
+        if (!forceSplit && !shouldSplit(imgHeight, screenHeight)) return single
 
         // 解码宽按屏宽（窄图不放大 ⇒ 实际按源宽），逐字节预算折算单条高
         val decodeWidth = if (screenWidth > 0) minOf(screenWidth, imgWidth) else imgWidth

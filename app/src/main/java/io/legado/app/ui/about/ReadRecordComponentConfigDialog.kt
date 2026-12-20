@@ -210,7 +210,8 @@ private fun ReadRecordComponentConfigRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onToggle(!item.enabled) },
-        color = palette.surfaceVariant,
+        // AD-08：行底走「次级表面」rowSurface（主题包 tabBackgroundColor），不挪用 mutedColor
+        color = palette.rowSurface,
         contentColor = palette.primaryText,
         cornerRadius = style.panelRadius,
         insidePadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)

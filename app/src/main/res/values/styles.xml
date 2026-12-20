@@ -18,9 +18,12 @@
         <item name="android:windowBackground">@android:color/transparent</item>
     </style>
 
-    <!-- Welcome主题 -->
+    <!-- Welcome主题（R11.6 启动页）：windowBackground 取主题页底色 token（日/夜自动），
+         不再留 `transparent` —— 冷启动第一帧是「主题底色」而不是桌面壁纸/黑屏。
+         API 31+ 的系统启动画面在 `values-v31/styles.xml` 里补 windowSplashScreen* 三项。 -->
     <style name="AppTheme.Welcome" parent="Base.AppTheme">
         <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/background</item>
     </style>
 
     <!-- 图片大图模式主题（W2：启用共享元素动画） -->
@@ -38,6 +41,17 @@
         <item name="android:popupMenuStyle">@style/Style.PopupMenu</item>
         <item name="android:statusBarColor">@color/transparent</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <!-- 二期 R3（AD-22）：全站页面转场统一（进入 180ms 淡入+6dp 上移 / 退出 120ms 淡出）；
+             墨水屏与「减弱视觉效果」由 ActivityMotion.apply 覆盖为 0 动画 -->
+        <item name="android:windowAnimationStyle">@style/AppPageAnimation</item>
+    </style>
+
+    <!-- R3：页面转场动画集（唯一来源；资源见 res/anim/page_enter.xml、page_exit.xml） -->
+    <style name="AppPageAnimation" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/page_enter</item>
+        <item name="android:activityOpenExitAnimation">@anim/page_exit</item>
+        <item name="android:activityCloseEnterAnimation">@anim/page_enter</item>
+        <item name="android:activityCloseExitAnimation">@anim/page_exit</item>
     </style>
 
     <style name="AppTheme.AppBarOverlay.Light" parent="ThemeOverlay.AppCompat.Light">
@@ -210,6 +224,16 @@
     <!-- source-folder-cover: 文件夹封面圆角（对齐书架分组卡片 AppShapes.Chip = 8dp） -->
     <style name="ShapeAppearanceOverlay.SourceFolderCover" parent="">
         <item name="cornerSize">8dp</item>
+    </style>
+
+    <!--
+      P2 底栏专项（2026-12-12）：底栏标签字级 11sp。
+      依据 ui-standards/iconography.md「底栏 = 图标 22dp + 标签 11sp + 选中胶囊」，禁 icon-only。
+      与 D4 的 22dp 图标档配套；12sp 在 4 项均分宽度下会挤压，故取 11sp。
+    -->
+    <style name="TextAppearance.Legado.BottomNav" parent="TextAppearance.Material3.LabelSmall">
+        <item name="android:textSize">11sp</item>
+        <item name="android:letterSpacing">0.01</item>
     </style>
 
 </resources>

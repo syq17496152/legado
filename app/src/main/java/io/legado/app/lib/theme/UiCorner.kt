@@ -29,6 +29,9 @@ import io.legado.app.utils.getPrefString
 import splitties.init.appCtx
 import java.io.File
 
+/** E-Ink 为纯纸面观感，不允许铺任何卡片/面板壁纸。 */
+internal fun panelImageEnabled(isEInkMode: Boolean): Boolean = !isEInkMode
+
 object UiCorner {
 
     private var panelBitmapKey: String? = null
@@ -127,15 +130,31 @@ object UiCorner {
         )
     }
 
+    /** R40.5：当前模式是否真的配置了可用的面板/卡片壁纸（E-Ink/空路径/文件缺失均 false）。 */
+    fun hasPanelImage(context: Context): Boolean {
+        if (!panelImageEnabled(AppConfig.isEInkMode)) return false
+        val path = context.getPrefString(
+            if (AppConfig.isNightTheme) PreferKey.panelBgImageN else PreferKey.panelBgImage
+        )
+        if (path.isNullOrBlank() || path.startsWith("http", ignoreCase = true)) return false
+        return File(path).isFile
+    }
+
     fun panelImageDrawable(
         context: Context,
         radius: Float,
         alphaMultiplier: Float = 1f
     ): Drawable? {
+        // E-Ink 为纯纸面观感：与本类之外 ThemeConfig.getBgImage 的口径一致，卡片壁纸一律不铺
+        if (!panelImageEnabled(AppConfig.isEInkMode)) return null
         val path = context.getPrefString(
             if (AppConfig.isNightTheme) PreferKey.panelBgImageN else PreferKey.panelBgImage
         )
-        val bitmap = loadPanelBitmap(path) ?: return null
+        // R43.5：组合/绘制路径只读缓存，绝不主线程解码；未命中触发后台预热，完成后 ThemeSync.bump 重绘
+        val bitmap = cachedPanelBitmap(path) ?: run {
+            warmPanelBitmapAsync(path)
+            return null
+        }
         val mode = context.getPrefString(
             if (AppConfig.isNightTheme) PreferKey.panelBgScaleTypeN else PreferKey.panelBgScaleType
         ) ?: ThemeConfig.PANEL_BG_CROP
@@ -147,7 +166,28 @@ object UiCorner {
         )
     }
 
+    @Volatile
+    private var panelWarmInFlightKey: String? = null
+
+    private fun warmPanelBitmapAsync(path: String?) {
+        if (path.isNullOrBlank() || path.startsWith("http", ignoreCase = true)) return
+        val file = File(path)
+        if (!file.exists()) return
+        val key = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+        if (panelWarmInFlightKey == key) return
+        panelWarmInFlightKey = key
+        io.legado.app.help.coroutine.Coroutine.async {
+            loadPanelBitmap(path)
+        }.onSuccess {
+            if (panelWarmInFlightKey == key) panelWarmInFlightKey = null
+            io.legado.app.ui.theme.ThemeSync.bump()
+        }.onError {
+            if (panelWarmInFlightKey == key) panelWarmInFlightKey = null
+        }
+    }
+
     fun warmPanelBitmap(context: Context = appCtx) {
+        if (!panelImageEnabled(AppConfig.isEInkMode)) return
         val path = context.getPrefString(
             if (AppConfig.isNightTheme) PreferKey.panelBgImageN else PreferKey.panelBgImage
         )
@@ -229,7 +269,18 @@ object UiCorner {
         }
     }
 
+    /** R43.5：只读已缓存 Bitmap（不触发解码）。 */
+    private fun cachedPanelBitmap(path: String?): Bitmap? {
+        if (path.isNullOrBlank() || path.startsWith("http", ignoreCase = true)) return null
+        val file = File(path)
+        if (!file.exists()) return null
+        val key = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+        return panelBitmap?.takeIf { panelBitmapKey == key && !it.isRecycled }
+    }
+
     fun panelBorderColor(context: Context): Int? {
+        // E-Ink 为纯纸面观感：与本类 panelImageEnabled 同口径，不绘制面板描边
+        if (!panelImageEnabled(AppConfig.isEInkMode)) return null
         val key = if (AppConfig.isNightTheme) PreferKey.panelBorderColorN else PreferKey.panelBorderColor
         val value = context.getPrefString(key)?.takeIf { it.isNotBlank() } ?: return null
         return runCatching { applyPanelBorderAlpha(context, value.toColorInt()) }.getOrNull()

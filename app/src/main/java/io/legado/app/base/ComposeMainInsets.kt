@@ -11,6 +11,7 @@ import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
+import io.legado.app.help.config.AppConfig
 
 /**
  * 主壳底栏安全区「单源」（CP-1）。
@@ -62,7 +63,15 @@ fun Modifier.mainBottomBarPadding(extra: Dp = 0.dp): Modifier =
  */
 @Composable
 fun mainBottomBarActualHeight(): Dp {
-    val barHeight = dimensionResource(R.dimen.main_bottom_bar_height)
+    // 2026-12-13：底栏高度随「显示文字」开关变化（关闭 48dp / 开启 62dp），
+    // 悬浮元素（如书架续读条）必须按当前档位贴合上沿，否则会出现 14dp 空档或压住底栏。
+    val barHeight = dimensionResource(
+        if (AppConfig.bottomBarShowLabels) {
+            R.dimen.main_bottom_bar_height_labeled
+        } else {
+            R.dimen.main_bottom_bar_height
+        }
+    )
     val controlsBottomPadding = dimensionResource(R.dimen.main_bottom_controls_bottom_padding)
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     return barHeight + controlsBottomPadding + navBottom

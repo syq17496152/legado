@@ -142,7 +142,9 @@ internal class AndroidAlertBuilder(override val ctx: Context) : AlertBuilder<Ale
     }
 
     override fun build(): AlertDialog {
-        val dialog = builder.create()
+        // AD-07：build() 路径此前未走 applyTint ⇒ 弹窗底色/按钮色不随装扮主题；
+        // 与 show() 对齐（主题底 dialogSurfaceBackground + accent 按钮色）
+        val dialog = builder.create().applyTint()
         if (AppConfig.isEInkMode) {
             dialog.window?.run {
                 val attr = attributes

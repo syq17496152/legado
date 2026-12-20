@@ -14,6 +14,8 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import io.legado.app.R
 import io.legado.app.base.VMBaseFragment
 import io.legado.app.base.attachComposeContent
+import io.legado.app.lib.theme.accentColor
+import io.legado.app.ui.widget.refresh.applyAppRefreshStyle
 import io.legado.app.ui.widget.recycler.RecyclerViewAtPager2
 
 /**
@@ -46,6 +48,8 @@ abstract class RssArticlesShellFragment<VM : ViewModel> : VMBaseFragment<VM>(0) 
     protected val refreshLayout: SwipeRefreshLayout by lazy {
         SwipeRefreshLayout(requireContext()).apply {
             id = R.id.refresh_layout
+            // R11.5：订阅文章列表下拉指示器接入单源样式（与书架/发现/详情同一档）
+            applyAppRefreshStyle(requireContext().accentColor)
         }
     }
 
@@ -85,12 +89,20 @@ abstract class RssArticlesShellFragment<VM : ViewModel> : VMBaseFragment<VM>(0) 
      */
     protected fun installComposeList(content: @Composable () -> Unit) {
         refreshLayout.attachComposeContent(clearExistingChildren = false) { content() }
+        // ⚠️ 把刚追加的 ComposeView 移回 index 0：转圈（`mCircleView`）是 SwipeRefreshLayout 构造期的 0 号
+        // 子视图，追加在它后面的不透明 Compose 列表会**画在转圈之上**（R11.5 实测：指示器完全不可见）。
+        if (refreshLayout.childCount > 1) {
+            val composeView = refreshLayout.getChildAt(refreshLayout.childCount - 1)
+            refreshLayout.removeView(composeView)
+            refreshLayout.addView(composeView, 0)
+        }
     }
 
     /** View 路径（`articleStyle == 5` 自由布局）装配：列表 View 作为 `refreshLayout` 子级（与原 XML 同口径） */
     protected fun installRecyclerList() {
         if (recyclerView.parent == null) {
-            refreshLayout.addView(recyclerView)
+            // index 0 同 installComposeList：保证转圈画在列表之上（不透明背景的列表会盖住它）
+            refreshLayout.addView(recyclerView, 0)
         }
     }
 }

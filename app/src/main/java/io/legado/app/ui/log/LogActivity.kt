@@ -56,6 +56,9 @@ class LogActivity : BaseActivity<ViewBinding>() {
 
     private val state = LogManageState()
 
+    /** 管理页背景透明度消费链（R9）：与在册管理族宿主同口径，透出底图/按透明度叠底色 */
+    override fun manageBackgroundAlphaEnabled(): Boolean = true
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         state.tab = LogTab.entries[intent.getIntExtra(EXTRA_INITIAL_TAB, 0)
             .coerceIn(0, LogTab.entries.lastIndex)]
@@ -101,7 +104,9 @@ class LogActivity : BaseActivity<ViewBinding>() {
             state.logFiles = logs
             state.heapFiles = heap
             state.appLogs = AppLog.logs
+            state.loading = false
         }.onError {
+            state.loading = false
             AppLog.putDebugWithTag(
                 AppLog.TAG_DATA, "日志扫描失败: ${it.localizedMessage}", it, AppLog.Level.WARN
             )

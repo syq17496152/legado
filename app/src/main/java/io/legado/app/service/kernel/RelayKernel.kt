@@ -8,6 +8,7 @@ import io.legado.app.service.relay.RelayConnectionState
 import io.legado.app.service.relay.RelayControlClient
 import io.legado.app.service.relay.RelaySecretStore
 import io.legado.app.service.relay.RelayService
+import io.legado.app.service.relay.RelayShareStore
 import io.legado.app.service.relay.RelayStateRepository
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefString
@@ -32,8 +33,8 @@ import splitties.init.appCtx
  * 1. **设备级吊销端点未就绪**：`RelayControlClient` 只有 `provision` / `createReadShare` /
  *    `revokeShare`（`DELETE /v1/device/share/{id}`），**没有 `revokeDevice`**（无 `DELETE /v1/device`）
  *    ⇒ 按 tasks 2.1.5 降级：仅逐分享吊销 + 清本机句柄 + 置 [PreferKey.publicWebRelayRevokePending] 待补标记；
- * 2. **分享清单无本机持久化**：`RelaySettingsActivity` 的分享 id 仅存于界面态，Worker 亦无列举端点
- *    ⇒ 本机无法枚举历史分享，`revokeShare` 只能对**已知句柄**执行（当前恒为空，`shareIdsKnown = false`）；
+ * 2. **分享清单已本机持久化**（R28.5）：创建分享成功后写入 `RelayShareStore`（id/时间/链接/失效时间），
+ *    断电吊销与「我的分享」页均读取该清单；Worker 仍无列举端点 ⇒ 本机清单是唯一枚举来源；
  * 3. 中继控制面为同步 OkHttp 调用，本内核在 `withContext(IO)` 内执行（**不阻塞主线程，无 runBlocking**）；
  *    逐分享 / 逐设备吊销失败一律被 `runCatching` 吞掉并如实回告，**不阻断断电主链路**。
  */
@@ -117,9 +118,9 @@ object RelayKernel {
         "relay" to relayStateLabel(),
         "relayEnabled" to appCtx.getPrefBoolean(PreferKey.publicWebRelayEnabled, false),
         "relayPaired" to !appCtx.getPrefString(PreferKey.publicWebRelayDeviceHandle, null).isNullOrBlank(),
-        // 分享数无本机持久化 / 无 Worker 列举端点 ⇒ 无法给出确定值，如实回告 unknown
-        "shareCountKnown" to false,
-        "shareCount" to null,
+        // R28.5：分享清单已本机持久化 ⇒ 可给出确定的本机记录数（不代表 Worker 侧是否仍存活）
+        "shareCountKnown" to true,
+        "shareCount" to RelayShareStore.list(appCtx).size,
         "revokePending" to appCtx.getPrefBoolean(PreferKey.publicWebRelayRevokePending, false),
     )
 
@@ -163,14 +164,17 @@ object RelayKernel {
             )
         }
 
-        // 本机无持久化分享清单，Worker 亦无列举端点 ⇒ 只能对已知句柄吊销（当前恒为空）
-        val shareIds: List<String> = emptyList()
+        // R28.5：从本机持久化清单读取已知分享句柄逐条吊销；吊销成功的同步从本机清单移除
+        val shareIds: List<String> = RelayShareStore.list(appCtx).map { it.id }
         var sharesRevoked = 0
         runCatching {
             RelayControlClient(config).let { client ->
                 try {
                     shareIds.forEach { id ->
-                        runCatching { client.revokeShare(id) }.onSuccess { sharesRevoked++ }
+                        runCatching { client.revokeShare(id) }.onSuccess {
+                            sharesRevoked++
+                            RelayShareStore.remove(appCtx, id)
+                        }
                     }
                 } finally {
                     client.close() // 擦除本机身份秘钥

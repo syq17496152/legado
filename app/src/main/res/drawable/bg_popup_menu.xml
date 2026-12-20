@@ -1,9 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- P0 2.3：原 `<solid @color/background_menu>` + `corners 2dp` 是 R30 技术债
+     （静态灰 + 硬编码圆角，换主题/日夜后不跟随）。现改为：
+     ① 背景取主题窗口色（`?android:attr/colorBackground`，随日夜与主题包变化）；
+     ② 圆角走 `@dimen/ui_action_radius`（12dp，与按钮/菜单单源）。
+     取色豁免登记：`ai_tests/config/theme_token_allowlist.json`（ownerSetting=主题→菜单底色）。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
-       android:shape="rectangle">
+    android:shape="rectangle">
 
-    <solid android:color="@color/background_menu"/>
+    <solid android:color="?android:attr/colorBackground" />
 
-    <corners android:radius="2dp"/>
+    <corners android:radius="@dimen/ui_action_radius" />
 
 </shape>

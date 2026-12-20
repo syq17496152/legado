@@ -74,6 +74,9 @@ class ImageCanvasViewModel(application: Application) : BaseViewModel(application
     /** 当前加载协程（AD-07：新加载前取消上一个） */
     private var loadJob: Coroutine<*>? = null
 
+    /** 后台预解析下一篇图片 URL 的协程（UX-5 / AD-05：新加载时取消，避免堆积） */
+    private var prefetchJob: Coroutine<*>? = null
+
     /** 防重复触发标志（AD-04：快速滚动时连续触发 loadNextArticle 的保护） */
     @Volatile
     private var isLaunching = false
@@ -354,6 +357,8 @@ class ImageCanvasViewModel(application: Application) : BaseViewModel(application
             // 顺序：先插入新项（newItemsEvent）再更新 footer（loadState），避免 footer 位置越界。
             _newItemsEvent.setValue(startPos to itemCount)
             _loadState.setValue(ImageCanvasAdapter.LoadState.SUCCESS)
+            // UX-5 / AD-05：首篇成功后后台预解析下一篇图片 URL（写 ImageUrlCache），滚动到底秒出
+            prefetchNextArticle(articleIndex)
         }.onError { e ->
             isLaunching = false
             // Coroutine 内部已守卫 CancellationException（重新抛出不触发 onError）
@@ -405,6 +410,40 @@ class ImageCanvasViewModel(application: Application) : BaseViewModel(application
      * @param sourceOrigin 订阅源URL（用于 Referer 注入，解决 CDN 防盗链）
      * @param uri 目标目录 URI（用户选择的保存目录）
      */
+    /**
+     * UX-5 / AD-05：后台预解析「下一篇」的图片 URL 列表（仅 1 篇，结果由 [ImageUrlExtractor] 自动写入
+     * [io.legado.app.help.image.ImageUrlCache]）。
+     *
+     * 约束：
+     * - 单一可取消协程（新加载触发时取消上一个，避免快速翻页堆积）；
+     * - 仅当下一篇存在且尚未加载时执行；
+     * - **不**修改 `loadedArticleIndices`、不 append、不通知 UI；失败静默，不影响主链路。
+     */
+    private fun prefetchNextArticle(currentIndex: Int) {
+        val rssSource = ImagePlay.rssSource ?: return
+        val rssArticles = ImagePlay.rssArticles ?: return
+        val nextIndex = currentIndex + 1
+        if (nextIndex >= rssArticles.size) return
+        if (ImagePlay.loadedArticleIndices.contains(nextIndex)) return
+        prefetchJob?.cancel()
+        prefetchJob = Coroutine.async {
+            val article = rssArticles[nextIndex]
+            kotlin.runCatching {
+                ImageUrlExtractor.extractImageList(
+                    article = article,
+                    rssSource = rssSource,
+                    ruleContent = rssSource.ruleContent,
+                    ruleImage = rssSource.ruleImage
+                )
+            }
+            AppLog.putDebugWithTag(
+                AppLog.TAG_IMAGE_CANVAS,
+                "prefetchNextArticle: prefetch articleIndex=$nextIndex done",
+                level = AppLog.Level.INFO
+            )
+        }
+    }
+
     fun saveImage(imageUrl: String, sourceOrigin: String?, uri: Uri) {
         execute {
             // W5 6.5 / REQ-24：语义化命名（来源/文章/序号 + 去非法字符），并对目标目录已有名去重
@@ -443,6 +482,7 @@ class ImageCanvasViewModel(application: Application) : BaseViewModel(application
         super.onCleared()
         val jobActive = loadJob != null
         loadJob?.cancel()
+        prefetchJob?.cancel()
         // E2: 关闭协程池
         coroutineExecutor.shutdownNow()
         // 移除 LiveEventBus 观察者（防止内存泄漏）

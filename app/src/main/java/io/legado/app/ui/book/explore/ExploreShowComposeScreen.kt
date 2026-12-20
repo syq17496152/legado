@@ -285,7 +285,7 @@ private fun ExploreShowPreviewHintRow(
                 imageVector = Icons.Default.Close,
                 contentDescription = stringResource(R.string.cancel),
                 tint = palette.secondaryText,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
     }

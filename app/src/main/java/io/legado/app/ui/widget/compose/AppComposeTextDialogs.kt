@@ -246,6 +246,8 @@ class ComposeSuggestionTextInputDialog : ComposeDialogFragment() {
                     AppDialogFrame(
                         title = args.getString(ARG_TITLE).orEmpty(),
                         message = args.getString(ARG_MESSAGE),
+                        // 建议词列表是 LazyColumn：关闭框架外层 verticalScroll，避免无限高度约束崩溃
+                        scrollContent = false,
                         content = {
                             AppDialogTextField(
                                 value = text,

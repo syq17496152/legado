@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.ImageView
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -73,15 +74,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -117,11 +121,14 @@ import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.rememberThemeBookInfoBackground
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.ui.widget.components.contrastOn
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.text.TextStyle
 import io.legado.app.ui.association.OnLineImportActivity
+import io.legado.app.ui.book.info.BookInfoBackdropScrim
 import io.legado.app.ui.book.info.BookInfoUseWebHost
 import io.legado.app.ui.widget.image.CoverImageView
 import io.legado.app.utils.ColorUtils
@@ -140,6 +147,8 @@ import io.legado.app.ui.theme.bodyTertiary
 import io.legado.app.ui.theme.bodySecondary
 import io.legado.app.ui.theme.subtitleLarge
 import io.legado.app.ui.theme.subtitleLargeX
+import io.legado.app.ui.widget.components.AppMotion
+import io.legado.app.ui.widget.components.AppShapes
 
 @Immutable
 data class BookInfoChapterUi(
@@ -401,18 +410,67 @@ fun BookInfoComposeRoute(
             }
         }
     }
+    // 图主题包详情页背景（builtin-image-theme-package-20261209）：有则铺图 + 页色轻压层，
+    // 无则保持既有渐变底（零回归）。
+    val themeBg = rememberThemeBookInfoBackground()
+    // 4.23 封面揭幕（AD-11 路径 B）：跨 Activity 无法共用 composition 的共享元素 API，
+    // 故对新页 hero 区做「0.92→1 + 淡入」的揭幕（观感等价、零跨 composition 风险）；
+    // 开启「减弱视觉效果」/关闭动画时时长归零（AppMotion.ms 统一口径），直接呈现终态。
+    var revealed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { revealed = true }
+    val revealProgress by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = AppMotion.ms(AppMotion.SLOW_MS),
+            easing = AppMotion.Standard
+        ),
+        label = "bookInfoCoverReveal"
+    )
     Box(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { rootSize = it }
-            .background(
-                Brush.verticalGradient(
-                    0f to style.colors.contentTop,
-                    0.34f to style.colors.contentBackground,
-                    1f to style.colors.background
-                )
+            .then(
+                if (themeBg == null) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            0f to style.colors.contentTop,
+                            0.34f to style.colors.contentBackground,
+                            1f to style.colors.background
+                        )
+                    )
+                } else {
+                    Modifier
+                }
             )
     ) {
+        if (themeBg != null) {
+            Image(
+                bitmap = themeBg,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            // R2（AD-21）：与经典版共用 BookInfoBackdropScrim —— 轻量垂直渐变（顶 8% / 中 12% / 底 36%），
+            // 取代原来固定 0.22 平铺，让主题包底图主体可辨；底段保留压暗以护正文对比度（G-84）。
+            val scrimStrength = remember(themeBg) {
+                BookInfoBackdropScrim.currentStrength(context)
+            }
+            val stops = remember(themeBg, scrimStrength) {
+                BookInfoBackdropScrim.resolve(themeHasBackdrop = true, strength = scrimStrength)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to style.colors.background.copy(alpha = stops.top),
+                            0.55f to style.colors.background.copy(alpha = stops.mid),
+                            1f to style.colors.background.copy(alpha = stops.bottom)
+                        )
+                    )
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -423,11 +481,21 @@ fun BookInfoComposeRoute(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(548.dp)
+                    .graphicsLayer {
+                        // 揭幕：缩放 + 透明度同源推进（单位置计算，避免两处各算一遍漂移）
+                        val p = BookInfoRevealSpec.clamp(revealProgress)
+                        val s = BookInfoRevealSpec.scale(p)
+                        scaleX = s
+                        scaleY = s
+                        alpha = BookInfoRevealSpec.alpha(p)
+                        transformOrigin = TransformOrigin(0.5f, 0.35f)
+                    }
             ) {
                 BookInfoCoverBackdrop(
                     coverPath = state.coverPath,
                     style = style,
                     scrollOffset = pageScrollState.value,
+                    themeBackground = themeBg,
                     modifier = Modifier.fillMaxSize()
                 )
                 Column(
@@ -1230,7 +1298,7 @@ private fun BookInfoToggleActionItem(
         )
         Box(
             modifier = Modifier
-                .size(18.dp)
+                .size(20.dp)
                 .clip(CircleShape)
                 .then(
                     if (checked) {
@@ -1646,23 +1714,38 @@ private fun BookInfoCoverBackdrop(
     coverPath: String?,
     style: BookInfoComposeStyle,
     scrollOffset: Int,
+    themeBackground: ImageBitmap?,
     modifier: Modifier = Modifier
 ) {
     val blurRadius = (scrollOffset / 72f).coerceIn(0f, 10f).dp
     val imageDarkenAlpha = (0.15f + scrollOffset / 1800f).coerceIn(0.15f, 0.34f)
     val parallaxOffset = scrollOffset * 0.22f
-    Box(modifier = modifier.background(style.colors.contentTop)) {
-        BookInfoBackdropImage(
-            path = coverPath,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    translationY = parallaxOffset
-                    scaleX = 1.06f
-                    scaleY = 1.06f
-                }
-                .blur(blurRadius)
+    // 主题包详情页背景优先：直接作为 hero 底图（不透明 contentTop 会让根层背景不可见）。
+    Box(
+        modifier = modifier.background(
+            if (themeBackground != null) Color.Transparent else style.colors.contentTop
         )
+    ) {
+        if (themeBackground != null) {
+            Image(
+                bitmap = themeBackground,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            BookInfoBackdropImage(
+                path = coverPath,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = parallaxOffset
+                        scaleX = 1.06f
+                        scaleY = 1.06f
+                    }
+                    .blur(blurRadius)
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1777,7 +1860,7 @@ private fun BookInfoPosterHero(
                     if (newChapterCount > 0) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(AppShapes.Capsule)
                                 .background(AppSemanticColors.Danger)
                                 .padding(horizontal = 6.dp, vertical = 1.dp)
                         ) {
@@ -2655,4 +2738,27 @@ private fun String.cleanBookInfoValue(): String {
 private fun String.extractWrappedIntro(prefixLength: Int): String {
     val endIndex = lastIndexOf("<").takeIf { it > prefixLength } ?: length
     return substring(prefixLength.coerceAtMost(length), endIndex.coerceAtLeast(prefixLength).coerceAtMost(length))
+}
+
+/**
+ * 4.23 封面揭幕判据（AD-11 **路径 B**，纯函数，JVM 可断言）。
+ *
+ * 为什么走路径 B 而不是 Activity 级共享元素：书架是 View 体系、详情是 Compose，跨 Activity
+ * 无法共用同一 composition 的 `SharedTransitionLayout`；`makeSceneTransitionAnimation` 以整页
+ * ComposeView 作 shared element 时只得到「整块淡入」，形不成「封面从书架长到详情」的连续感。
+ * 路径 B 对**新页 hero 区**做 0.92→1 + 淡入，观感等价且零跨体系风险（AD-11 已预授权该降级）。
+ */
+internal object BookInfoRevealSpec {
+
+    /** 揭幕起始缩放（0.92 ⇒ 1.0，幅度 8%：低于 5% 看不出来，高于 12% 会像「弹一下」）。 */
+    const val START_SCALE = 0.92f
+
+    /** 进度钳位（动画插值可能因回弹越界）。 */
+    fun clamp(value: Float): Float = value.coerceIn(0f, 1f)
+
+    /** 缩放：0 → 0.92，1 → 1.0。 */
+    fun scale(progress: Float): Float = START_SCALE + (1f - START_SCALE) * clamp(progress)
+
+    /** 透明度：与缩放同源（同一进度驱动，避免「先清晰后变大」的错位）。 */
+    fun alpha(progress: Float): Float = clamp(progress)
 }

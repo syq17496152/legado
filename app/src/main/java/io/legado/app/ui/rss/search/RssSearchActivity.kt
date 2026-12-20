@@ -6,9 +6,7 @@ import android.os.Bundle
 import android.view.View
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -46,6 +43,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.data.entities.SearchRssArticle
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.search.SearchHistoryRepository
 
 import io.legado.app.lib.theme.Selector
 import io.legado.app.lib.theme.accentColor
@@ -56,7 +54,7 @@ import io.legado.app.ui.rss.source.manage.RssSourceActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.anima.RefreshProgressBar
 import io.legado.app.ui.widget.components.AppDropdownMenu
-import io.legado.app.ui.widget.components.AppFilterChip
+import io.legado.app.ui.widget.components.AppTagNavRow
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.components.InlineTaskBar
 import io.legado.app.ui.widget.components.InlineTaskState
@@ -192,7 +190,7 @@ class RssSearchActivity :
                         // 切换需 3 步；「搜视频/图集」是订阅域高频意图 ⇒ 上浮为搜索框下一行 chips
                         // AD-09 / 5.1：分组布局下改为「全部来源 / 未分组 / 各分组」，与所见布局一致
                         if (searchLayoutMode == LAYOUT_GROUP) {
-                            RssSearchGroupChipsRow(
+                            RssSearchGroupFilterRow(
                                 groups = composeGroups,
                                 isAll = viewModel.searchScope.isAll(),
                                 isNoGroup = viewModel.searchScope.isNoGroup,
@@ -211,7 +209,7 @@ class RssSearchActivity :
                                 }
                             )
                         } else {
-                            RssSearchTypeChipsRow(
+                            RssSearchTypeFilterRow(
                                 selectedType = composeTypeChecked,
                                 onSelect = { updateSearchType(it) }
                             )
@@ -479,6 +477,8 @@ class RssSearchActivity :
         val searchScope = intent?.getStringExtra("searchScope")
         searchScope?.let {
             viewModel.searchScope.update(searchScope, postValue = false, save = false)
+            // 范围携带 @type:N 时同步类型筛选芯片选中态（避免入口按类型文件夹进入仍显示「全部类型」）
+            composeTypeChecked = viewModel.searchScope.selectedType
         }
         val key = intent?.getStringExtra("key")
         // 无 key 分支：原实现 `binding.composeTopBar.requestFocus()` 落在 **XML 的 ComposeView 外壳**上，
@@ -501,14 +501,18 @@ class RssSearchActivity :
     }
 
     /**
-     * 更新搜索历史（仅订阅源搜索历史 type=1，无书架搜索）
+     * 更新搜索历史（仅订阅源搜索历史 scene=RSS，无书架搜索）
      */
     private fun upHistory(key: String? = null) {
         historyFlowJob?.cancel()
         historyFlowJob = lifecycleScope.launch {
             when {
-                key.isNullOrBlank() -> appDb.searchKeywordDao.flowByTime(1)
-                else -> appDb.searchKeywordDao.flowSearch(1, key)
+                // R23.1：历史读写统一走 SearchHistoryRepository（页面不再写 type 字面量）
+                key.isNullOrBlank() ->
+                    SearchHistoryRepository.flowByTime(SearchHistoryRepository.Scene.RSS)
+
+                else ->
+                    SearchHistoryRepository.flowSearch(SearchHistoryRepository.Scene.RSS, key)
             }.catch {
                 AppLog.put("订阅源搜索界面获取搜索历史数据失败\n${it.localizedMessage}", it)
             }.flowOn(IO).conflate().collect {
@@ -546,6 +550,8 @@ class RssSearchActivity :
                 negativeText = getString(R.string.no),
                 onPositive = {
                     viewModel.searchScope.update("")
+                    // 切回全部来源时同步类型芯片选中态
+                    composeTypeChecked = viewModel.searchScope.selectedType
                 }
             )
         }
@@ -643,11 +649,11 @@ class RssSearchActivity :
 /**
  * F200（M4）：搜索结果类型筛选 chips 行（搜索框正下方，与菜单里的分组筛选叠加生效）。
  *
- * 取色/形状全部走共享 [AppFilterChip]（与书源搜索页 `createSourceGroupChip` 同口径）——
- * 同一「范围/筛选 chip」语义不允许多套视觉，见 NORM-FEEDBACK F286 单源原则。
+ * R16 / tasks 16.6：筛选语义 = **小药丸轨**（[AppTagNavRow]，30dp/12dp/14sp，与顶栏分类导航同一套几何），
+ * 不再用大药丸 `AppFilterChip`（那是「管理页子页 Tab / 选择」语义）。
  */
 @Composable
-private fun RssSearchTypeChipsRow(
+private fun RssSearchTypeFilterRow(
     selectedType: Int,
     onSelect: (Int) -> Unit
 ) {
@@ -657,22 +663,14 @@ private fun RssSearchTypeChipsRow(
         1 to stringResource(R.string.rss_article_type_image),
         2 to stringResource(R.string.rss_article_type_video)
     )
-    Row(
+    AppTagNavRow(
+        items = options.map { it.second },
+        selectedIndices = setOf(options.indexOfFirst { it.first == selectedType }),
+        onSelected = { index -> options.getOrNull(index)?.let { onSelect(it.first) } },
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        options.forEach { (type, label) ->
-            AppFilterChip(
-                text = label,
-                selected = selectedType == type,
-                onClick = { onSelect(type) }
-            )
-        }
-    }
+            .padding(horizontal = 16.dp, vertical = 2.dp)
+    )
 }
 
 /**
@@ -680,9 +678,10 @@ private fun RssSearchTypeChipsRow(
  *
  * 与类型 chips 互斥展示：由宿主按 `searchLayoutMode` 二选一，避免「所见布局」与「搜索范围」错位。
  * 「未分组」走 [RssSearchScope.updateNoGroup] 的 token，绝不把本地化文案当分组名。
+ * R16 / tasks 16.6：筛选语义走小药丸轨 [AppTagNavRow]（多选）。
  */
 @Composable
-private fun RssSearchGroupChipsRow(
+private fun RssSearchGroupFilterRow(
     groups: List<String>,
     isAll: Boolean,
     isNoGroup: Boolean,
@@ -691,30 +690,28 @@ private fun RssSearchGroupChipsRow(
     onSelectNoGroup: () -> Unit,
     onSelectGroup: (String) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        AppFilterChip(
-            text = stringResource(R.string.uiux_b_all_sources),
-            selected = isAll,
-            onClick = onSelectAll
-        )
-        AppFilterChip(
-            text = stringResource(R.string.no_group),
-            selected = isNoGroup,
-            onClick = onSelectNoGroup
-        )
-        groups.forEach { group ->
-            AppFilterChip(
-                text = group,
-                selected = selectedGroups.contains(group),
-                onClick = { onSelectGroup(group) }
-            )
+    val allLabel = stringResource(R.string.uiux_b_all_sources)
+    val noGroupLabel = stringResource(R.string.no_group)
+    val items = listOf(allLabel, noGroupLabel) + groups
+    val selectedIndices = buildSet {
+        if (isAll) add(0)
+        if (isNoGroup) add(1)
+        groups.forEachIndexed { index, group ->
+            if (selectedGroups.contains(group)) add(index + 2)
         }
     }
+    AppTagNavRow(
+        items = items,
+        selectedIndices = selectedIndices,
+        onSelected = { index ->
+            when (index) {
+                0 -> onSelectAll()
+                1 -> onSelectNoGroup()
+                else -> groups.getOrNull(index - 2)?.let(onSelectGroup)
+            }
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp)
+    )
 }

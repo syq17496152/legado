@@ -1,12 +1,14 @@
 package io.legado.app.ui.config
 
 import android.content.Context
+import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.AppearanceKitManager
 import io.legado.app.help.config.BubblePackageManager
 import io.legado.app.help.config.CoverCollectionManager
 import io.legado.app.help.config.EpubLoadingTemplateManager
+import io.legado.app.help.config.FolderCoverManager
 import io.legado.app.help.config.MainLayoutPresetConfig
 import io.legado.app.help.config.NavigationBarIconConfig
 import io.legado.app.help.config.ReaderTemplateManager
@@ -34,6 +36,10 @@ internal data class DecorationSummaries(
     val navBarName: String,
     val coverName: String,
     val bubbleName: String,
+    /** R47：当前生效主题套件的文件夹封面摘要（合集名 · 模式 / 跟随全局 / 不使用）。 */
+    val folderCoverName: String = "",
+    /** R48：当前生效套件的文件夹封面短摘要（仅合集名 / 跟随全局 / 不使用，不含模式）。 */
+    val folderCoverShortName: String = "",
     val readerName: String,
     val loadingName: String,
     val previewBackgroundPath: String?
@@ -66,10 +72,17 @@ internal suspend fun loadDecorationSummaries(context: Context): DecorationSummar
         )
         val currentKitId = AppearanceKitManager.currentKitId()
         val kitName = runCatching {
-            (AppearanceKitManager.builtinKits() + AppearanceKitManager.importedThemeKits())
-                .firstOrNull { it.id == currentKitId }
-                ?.name
-                .orEmpty()
+            // R44：与 Hub 使用中判定同源（含内置「默认」主题套装卡）
+            val kits = AppearanceKitManager.builtinThemeKits() + AppearanceKitManager.importedThemeKits()
+            val appliedDir = prefsString(
+                context,
+                if (isNight) PreferKey.dNThemeDirName else PreferKey.dThemeDirName
+            )
+            // R43：与 Hub 使用中判定同源——按当前已应用主题匹配，手动切到非套件主题时不显示过期套件名
+            val activeKitId = AppearanceKitManager.resolveActiveThemeKitId(
+                kits, currentKitId, appliedDir, themeName, isNight
+            )
+            kits.firstOrNull { it.id == activeKitId }?.name.orEmpty()
         }.getOrElse { "" }
 
         val themeConfig = runCatching {
@@ -108,6 +121,37 @@ internal suspend fun loadDecorationSummaries(context: Context): DecorationSummar
             EpubLoadingTemplateManager.selected(context).name
         }.getOrElse { "" }
 
+        // R47：当前生效套件的文件夹封面摘要
+        val folderCoverName = runCatching {
+            val eff = FolderCoverManager.effectiveConfig(isNight)
+            val cover = eff.cover
+            when {
+                cover != null -> {
+                    val modeLabel = context.getString(
+                        when (eff.mode) {
+                            FolderCoverManager.MODE_RANDOM -> R.string.folder_cover_mode_random
+                            FolderCoverManager.MODE_SPECIFIED -> R.string.folder_cover_mode_specified
+                            else -> R.string.folder_cover_mode_sequence
+                        }
+                    )
+                    "${cover.name} · $modeLabel"
+                }
+                else -> ""
+            }
+        }.getOrElse { "" }
+
+        // R48：Hub 九宫格「封面」格的短摘要（只看合集名 / 跟随全局 / 不使用，不含模式）
+        val folderCoverShortName = runCatching {
+            val eff = FolderCoverManager.effectiveConfig(isNight)
+            val cover = eff.cover
+            when {
+                cover != null -> cover.name
+                FolderCoverManager.kitConfig(FolderCoverManager.activeKitId(), isNight)?.dirName ==
+                    FolderCoverManager.DIR_NONE -> context.getString(R.string.folder_cover_unused)
+                else -> context.getString(R.string.folder_cover_follow_global)
+            }
+        }.getOrElse { "" }
+
         DecorationSummaries(
             isNight = isNight,
             themeMode = prefsString(context, PreferKey.themeMode, "0"),
@@ -118,6 +162,8 @@ internal suspend fun loadDecorationSummaries(context: Context): DecorationSummar
             navBarName = navBarName,
             coverName = coverName,
             bubbleName = bubbleName,
+            folderCoverName = folderCoverName,
+            folderCoverShortName = folderCoverShortName,
             readerName = readerName,
             loadingName = loadingName,
             previewBackgroundPath = themeConfig?.backgroundImgPath?.takeIf { it.isNotBlank() }
@@ -126,3 +172,15 @@ internal suspend fun loadDecorationSummaries(context: Context): DecorationSummar
 
 private fun prefsString(context: Context, key: String, default: String = ""): String =
     context.getPrefString(key, default) ?: default
+
+/**
+ * R48：装扮中心九宫格「封面」格摘要合并（纯函数，可单测）。
+ * 去空白后以「 · 」连接；全空返回「—」。
+ */
+internal fun coverSummary(coverName: String?, folderCoverName: String?): String {
+    val parts = listOfNotNull(
+        coverName?.trim()?.takeIf { it.isNotEmpty() },
+        folderCoverName?.trim()?.takeIf { it.isNotEmpty() }
+    )
+    return if (parts.isEmpty()) "—" else parts.joinToString(" · ")
+}

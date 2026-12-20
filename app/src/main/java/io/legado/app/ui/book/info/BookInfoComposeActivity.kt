@@ -70,6 +70,8 @@ import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.main.ai.AiImageGalleryActivity
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.lib.theme.accentColor
+import io.legado.app.ui.widget.refresh.applyAppRefreshStyle
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.dialog.PhotoDialog
@@ -101,8 +103,13 @@ class BookInfoComposeActivity :
     override val binding: ViewBinding by lazy {
         composeView = ComposeView(this)
         refreshLayout = SwipeRefreshLayout(this).apply {
+            // R11.5：详情页下拉指示器接入单源样式（此前未取色/未抬升，与其他页不一致）
+            applyAppRefreshStyle(accentColor)
+            // 子视图必须插到 index 0：转圈是 SwipeRefreshLayout 构造期加入的 0 号子视图，
+            // 追加进来的不透明 Compose 内容会把它整块盖住（详见 BookshelfScreen 同处注释）。
             addView(
                 composeView,
+                0,
                 ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT

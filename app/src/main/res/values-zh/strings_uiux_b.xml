@@ -40,7 +40,7 @@
     <string name="folder_mosaic_size">文件夹拼图</string>
     <string name="folder_auto_name_prefix">文件夹</string>
     <string name="folder_drag_hint">长按可编辑，拖动图标可合并</string>
-    <string name="folder_delete">删除文件夹</string>
+    <string name="folder_delete">解散文件夹</string>
     <string name="folder_tile_fallback">源</string>
     <string name="folder_drop_done">已更新文件夹</string>
     <string name="folder_undo">撤销</string>

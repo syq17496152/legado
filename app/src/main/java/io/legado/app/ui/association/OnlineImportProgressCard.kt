@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -145,7 +144,7 @@ fun OnlineImportProgressCard(
                     style = MaterialTheme.typography.labelLarge,
                     color = palette.secondaryText,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(AppShapes.Capsule)
                         .background(Color(palette.rowPressed))
                         .clickable(onClick = onCancel)
                         .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -184,7 +183,7 @@ private fun ProgressTrack(
     fillColor: Color,
     trackColor: Color
 ) {
-    val shape = RoundedCornerShape(999.dp)
+    val shape = AppShapes.Capsule
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -244,7 +243,7 @@ private fun StageChip(text: String, done: Boolean, current: Boolean, accent: Col
         style = MaterialTheme.typography.labelSmall,
         color = foreground,
         modifier = Modifier
-            .background(color = background, shape = RoundedCornerShape(999.dp))
+            .background(color = background, shape = AppShapes.Capsule)
             .padding(horizontal = 8.dp, vertical = 2.dp)
     )
 }

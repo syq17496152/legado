@@ -7,11 +7,16 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.text.TextUtils
+import android.text.InputType
 import android.util.AttributeSet
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -39,6 +44,8 @@ import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.titleTextColor
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.widget.components.AppSearchBarSpec
+import io.legado.app.ui.widget.components.AppTopBarCollapseSpec
 import io.legado.app.ui.widget.compose.ComposeThemeImageLayer
 import io.legado.app.ui.widget.compose.ComposeThemeImageCrop
 import io.legado.app.ui.widget.compose.ComposeThemeImageState
@@ -60,6 +67,22 @@ class MainTopBarView @JvmOverloads constructor(
     val searchEntry = LinearLayout(context)
     private val searchEntryText = TextView(context)
     private val searchEntryIcon = AppCompatImageView(context)
+    /**
+     * R18.2：入口胶囊展开后的真实输入框（三态：收起 / 展开·空 / 展开·有词）。
+     * 收起态仍显示 [searchEntryText] 的占位文案（零回归），展开后换成可编辑输入框。
+     */
+    private val searchInput = EditText(context)
+    /** 展开态的「取消」按钮（收起胶囊并清空查询）。 */
+    private val searchCancel = TextView(context)
+    /** 入口是否支持就地输入（未开启时行为 = 原「点击回调 / 打开搜索页」）。 */
+    private var searchExpandable = false
+    private var searchExpanded = false
+    /** 就地过滤回调（输入即回调，宿主自己决定防抖与过滤范围）。 */
+    var onSearchQueryChanged: ((String) -> Unit)? = null
+    /** 回车/键盘搜索键回调（宿主通常打开全量搜索页）。 */
+    var onSearchSubmit: ((String) -> Unit)? = null
+    /** 收起回调（取消 / 返回键），参数为收起前的查询词。 */
+    var onSearchCollapsed: ((String) -> Unit)? = null
     val moreButton = actionButton(TopBarConfig.Icons.more, R.string.menu)
     /** subpage-topbar-unify: 子页动态图标菜单插槽（S3容器切换/排序/同步史等），宿主经 addActionButton 添加，样式统一走 TopBarConfig+主题 token。 */
     val actionsBar = LinearLayout(context).apply {
@@ -107,7 +130,11 @@ class MainTopBarView @JvmOverloads constructor(
     private var selectsBarRequested = false
     private var tagsBarRequested = false
     private var filtersExpanded = false
-    private var searchEntryRequested = true
+    // 默认不显示搜索胶囊：由宿主显式 setSearchEntryVisible(true) 请求（发现页 folder/classic 形态的 pageTopBar
+    // 是唯一请求方；书架/订阅/我的/main topBar 都显式关掉）。此前默认 true 会让未显式关闭的宿主意外显示胶囊。
+    private var searchEntryRequested = false
+    /** R6.4（T5）：大标题收起进度 0（展开 20sp）～1（收起 18sp），宿主按列表滚动传入。 */
+    private var titleCollapseFraction = 0f
     private var onHeightChanged: (() -> Unit)? = null
     private var onFilterExpandedChanged: ((Boolean) -> Unit)? = null
     private var statusBarInsetTop: Int = 0
@@ -232,9 +259,29 @@ class MainTopBarView @JvmOverloads constructor(
         // 2.1（bookshelf-refresh-and-title-fix）：去除书架 24sp 特判，全主 Tab 统一 20sp
         // （基线 = titleLarge 20sp/Medium，对齐 View ToolbarTitle，主题统一 AD-19）
         titleText.textSize = 20f
+        // R6.4（T5）：setMode 会重置字号 ⇒ 已处于收起态时必须按当前进度重放，否则滚动后再切模式字号跳回 20sp
+        applyTitleCollapse()
         titleArrow.setImageResource(TopBarConfig.Icons.titleArrow)
         titleText.applyUiTitleTypeface(context)
         applyTopBarStyle(force = true)
+    }
+
+    /**
+     * R6.4（T5 大标题滚动收起）：0 = 完全展开（20sp），1 = 完全收起（18sp）。
+     *
+     * 判据与 Compose 顶栏**同一份**（[AppTopBarCollapseSpec]），View 侧只改字号、不动返回位/动作位——
+     * 动作位是真实入口，滚动中淡出会变成「滚一下就没入口」。宿主按列表滚动进度算好后传入。
+     */
+    fun setTitleCollapseFraction(fraction: Float) {
+        val f = fraction.coerceIn(0f, 1f)
+        if (f == titleCollapseFraction) return
+        titleCollapseFraction = f
+        applyTitleCollapse()
+    }
+
+    private fun applyTitleCollapse() {
+        val size = AppTopBarCollapseSpec.titleSp(titleCollapseFraction)
+        if (titleText.textSize != size) titleText.textSize = size
     }
 
     fun setTitle(text: CharSequence) {
@@ -249,6 +296,51 @@ class MainTopBarView @JvmOverloads constructor(
         if (searchEntryRequested == visible) return
         searchEntryRequested = visible
         applyTopBarStyle(force = true)
+    }
+
+    /** R18.2：开启入口胶囊的就地输入能力（关闭时保持原「点击即跳搜索页」行为）。 */
+    fun setSearchEntryExpandable(expandable: Boolean) {
+        if (searchExpandable == expandable) return
+        searchExpandable = expandable
+        if (!expandable) setSearchExpanded(false)
+    }
+
+    /** 入口胶囊是否处于展开输入态。 */
+    val isSearchExpanded: Boolean
+        get() = searchExpanded
+
+    /**
+     * R18.2：展开 / 收起入口胶囊（三态：收起=占位文案 / 展开·空=空输入框 / 展开·有词=显示取消）。
+     *
+     * 展开时清空旧词并请求焦点弹出输入法；收起时清空并回调 [onSearchCollapsed]（宿主据此恢复全量）。
+     */
+    fun setSearchExpanded(expanded: Boolean) {
+        if (searchExpanded == expanded) return
+        searchExpanded = expanded
+        searchEntryText.isVisible = !expanded
+        searchInput.isVisible = expanded
+        searchCancel.isVisible = expanded && !searchInput.text.isNullOrBlank()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        if (expanded) {
+            searchInput.hint = searchEntryText.text
+            searchInput.setText("")
+            searchInput.requestFocus()
+            imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
+            onSearchQueryChanged?.invoke("")
+        } else {
+            val last = searchInput.text?.toString().orEmpty()
+            searchInput.setText("")
+            searchInput.clearFocus()
+            imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+            onSearchCollapsed?.invoke(last)
+        }
+    }
+
+    /** R18.2：返回键先收搜索；返回 true 表示已消费（宿主不要再退出页面）。 */
+    fun consumeSearchBack(): Boolean {
+        if (!searchExpanded) return false
+        setSearchExpanded(false)
+        return true
     }
 
     fun setPrimaryItems(items: List<RoundedTagBarView.Item>, selectedIndex: Int) {
@@ -445,11 +537,20 @@ class MainTopBarView @JvmOverloads constructor(
         // 顶栏搜索按钮：由**顶栏包自身**配置决定（原「悬浮底栏隐藏搜索时自动顶上来」的补偿联动
         // 已随底栏悬浮搜索按钮的删除而失效 —— 用户裁决 2026-09-27）。为保证「书架 / 我的」两模式
         // 的搜索始终可达，`defaultTopBarShowSearch` 的默认值已同步改为 true（用户仍可在顶栏包里关掉）。
-        searchEntry.isVisible = false
-        titleSelect.isVisible = true
-        titleSpacer.isVisible = true
+        // R18.5/B10：与 applyRegularStyle 同口径 —— 按宿主请求切换「搜索胶囊 / 标题选择器」。
+        // 此前写死 searchEntry GONE / titleSelect 可见，导致发现页 folder/classic 形态
+        // 调 setSearchEntryVisible(true) 后搜索胶囊永远不出现，还残留一行「发现 ▾」。
+        searchEntry.isVisible = searchEntryRequested
+        titleSelect.isVisible = !searchEntryRequested
+        titleSpacer.isVisible = !searchEntryRequested
+        if (searchEntryRequested) {
+            searchEntry.background = TopBarSearchStyle.actionBackground(context)
+            searchEntry.setPadding(14.dp, 0, 14.dp, 0)
+        }
         if (mode == Mode.BOOKSHELF || mode == Mode.MY) {
-            searchButton.isVisible = config.showSearchInDefaultStyle
+            // 搜索胶囊（searchEntryRequested）已提供搜索入口时，右侧独立搜索按钮属重复入口必须隐藏
+            // （2026-12-16 用户反馈：书架胶囊后仍残留搜索图标）
+            searchButton.isVisible = !searchEntryRequested && config.showSearchInDefaultStyle
         }
         titleSelect.background = ContextCompat.getDrawable(context, R.drawable.bg_discover_embedded_action)
         listOf(moreButton, searchButton, filterButton, starButton, refreshButton, loginButton, filterToggleButton).forEach {
@@ -502,6 +603,8 @@ class MainTopBarView @JvmOverloads constructor(
         titleSelect.isVisible = !searchEntryRequested
         searchEntry.isVisible = searchEntryRequested
         titleSpacer.isVisible = !searchEntryRequested
+        // 胶囊已提供搜索入口时隐藏独立搜索按钮，避免重复入口（与默认样式同口径）
+        if (searchEntryRequested) searchButton.isVisible = false
         titleSelect.background = null
         searchEntry.background = TopBarSearchStyle.actionBackground(context)
         searchEntry.setPadding(14.dp, 0, 14.dp, 0)
@@ -572,12 +675,14 @@ class MainTopBarView @JvmOverloads constructor(
                 isClickable = true
                 isFocusable = true
                 visibility = View.GONE
-                val height = resources.getDimensionPixelSize(R.dimen.bookshelf_title_select_height)
-                layoutParams = LayoutParams(0, height, 1f)
+                // R18.2：入口胶囊高度走 AppSearchBarSpec.EntryHeight（36dp），与 Tab 胶囊同档
+                layoutParams = LayoutParams(0, AppTagNavSpec.dpPx(context, AppSearchBarSpec.EntryHeight.value), 1f)
                 setPadding(14.dp, 0, 14.dp, 0)
                 addView(searchEntryIcon.apply {
                     setImageResource(TopBarConfig.Icons.search)
-                    layoutParams = LayoutParams(17.dp, 17.dp)
+                    // R18.2：搜索图标统一 20dp 档（AppSearchBarSpec.IconSize）
+                    val iconPx = AppTagNavSpec.dpPx(context, AppSearchBarSpec.IconSize.value)
+                    layoutParams = LayoutParams(iconPx, iconPx)
                 })
                 addView(searchEntryText.apply {
                     includeFontPadding = false
@@ -589,6 +694,50 @@ class MainTopBarView @JvmOverloads constructor(
                     layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                         marginStart = 8.dp
                     }
+                })
+                // R18.2：展开态输入框（默认隐藏；规格来自 AppSearchBarSpec）
+                addView(searchInput.apply {
+                    includeFontPadding = false
+                    maxLines = 1
+                    isSingleLine = true
+                    background = null
+                    textSize = AppSearchBarSpec.TextSize.value
+                    imeOptions = EditorInfo.IME_ACTION_SEARCH
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    visibility = View.GONE
+                    layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = 8.dp
+                    }
+                    addTextChangedListener(object : android.text.TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) = Unit
+                        override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) = Unit
+                        override fun afterTextChanged(s: android.text.Editable?) {
+                            if (!searchExpanded) return
+                            searchCancel.isVisible = !s.isNullOrBlank()
+                            onSearchQueryChanged?.invoke(s?.toString().orEmpty())
+                        }
+                    })
+                    setOnEditorActionListener { _, actionId, event ->
+                        if (actionId == EditorInfo.IME_ACTION_SEARCH ||
+                            (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                        ) {
+                            onSearchSubmit?.invoke(text?.toString().orEmpty())
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                })
+                // R18.2：取消（收起 + 清空）
+                addView(searchCancel.apply {
+                    text = context.getString(R.string.cancel)
+                    textSize = 13f
+                    includeFontPadding = false
+                    isClickable = true
+                    visibility = View.GONE
+                    setPadding(8.dp, 4.dp, 0, 4.dp)
+                    layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+                    setOnClickListener { setSearchExpanded(false) }
                 })
             })
             addView(titleSelect.apply {
@@ -653,7 +802,8 @@ class MainTopBarView @JvmOverloads constructor(
     private fun tagLayoutParams(): LayoutParams {
         return LayoutParams(
             LayoutParams.MATCH_PARENT,
-            resources.getDimensionPixelSize(R.dimen.bookshelf_tag_bar_height)
+            // R16 单源：标签栏高度走小药丸轨规格（38dp），不再读已删除的 bookshelf_tag_bar_height
+            AppTagNavSpec.barHeightPx(context)
         )
     }
 

@@ -34,6 +34,8 @@ class AllBookmarkActivity : VMBaseActivity<ViewBinding, AllBookmarkViewModel>() 
 
     // Compose 桥接状态（列表/顶栏/分组在 Compose 侧渲染）
     private var composeBookmarks by mutableStateOf(listOf<Bookmark>())
+    /** Rev3：首次加载中 → 骨架占位，空态后置。 */
+    private val loading = mutableStateOf(true)
 
     private val exportDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
@@ -49,6 +51,7 @@ class AllBookmarkActivity : VMBaseActivity<ViewBinding, AllBookmarkViewModel>() 
             LegadoTheme {
                 AllBookmarkScreen(
                     bookmarks = composeBookmarks,
+                    loading = loading.value,
                     onBack = { finish() },
                     onExportJson = {
                         exportDir.launch {
@@ -71,9 +74,11 @@ class AllBookmarkActivity : VMBaseActivity<ViewBinding, AllBookmarkViewModel>() 
     private fun observeData() {
         lifecycleScope.launch {
             appDb.bookmarkDao.flowAll().catch {
+                loading.value = false
                 AppLog.put("所有书签界面获取数据失败\n${it.localizedMessage}", it)
             }.flowOn(IO).collect {
                 composeBookmarks = it
+                loading.value = false
             }
         }
     }

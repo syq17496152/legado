@@ -137,10 +137,9 @@ class RssFolderEditDialog() : ComposeDialogFragment() {
                         onDelete = {
                             this@RssFolderEditDialog.showComposeConfirmDialog(
                                 title = getString(R.string.folder_delete),
-                                message = getString(R.string.sure_del),
+                                message = getString(R.string.folder_dissolve_edit_msg, groupLabel),
                                 positiveText = getString(R.string.yes),
                                 negativeText = getString(R.string.no),
-                                dangerPositive = true,
                                 onPositive = {
                                     onDelete?.invoke()
                                     dismiss()

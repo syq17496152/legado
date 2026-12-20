@@ -47,6 +47,7 @@ import io.legado.app.help.book.isVideo
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.book.audio.AudioPlayActivity
 import io.legado.app.ui.video.VideoPlayerActivity
+import io.legado.app.ui.widget.components.ActivityMotion
 import io.legado.app.ui.book.manga.ReadMangaActivity
 import io.legado.app.ui.book.read.ReadBookActivity
 import splitties.systemservices.clipboardManager
@@ -61,6 +62,8 @@ inline fun <reified A : Activity> Context.startActivity(configIntent: Intent.() 
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     intent.apply(configIntent)
     startActivity(intent)
+    // R3（AD-22）：全站转场统一入口（降级判断在 ActivityMotion 内）
+    ActivityMotion.apply(this)
 }
 
 fun Context.startActivityForBook(
@@ -78,6 +81,8 @@ fun Context.startActivityForBook(
     intent.putExtra("bookUrl", book.bookUrl)
     intent.apply(configIntent)
     startActivity(intent)
+    // R3（AD-22）：进阅读页同样走统一转场
+    ActivityMotion.apply(this)
 }
 
 
@@ -282,22 +287,29 @@ fun Context.share(text: String, title: String = getString(R.string.share)) {
         intent.putExtra(Intent.EXTRA_TEXT, text)
         intent.type = "text/plain"
         startActivity(Intent.createChooser(intent, title))
+    }.onFailure {
+        // R28.7 失败反馈：无可用接收应用时给出可读原因，不静默
+        toastOnUi(R.string.share_failed_no_app)
     }
 }
 
 fun Context.share(file: File, type: String = "text/*") {
-    val fileUri = FileProvider.getUriForFile(this, AppConst.authority, file)
-    val intent = Intent(Intent.ACTION_SEND)
-    intent.type = type
-    intent.putExtra(Intent.EXTRA_STREAM, fileUri)
-    intent.flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    startActivity(
-        Intent.createChooser(
-            intent,
-            getString(R.string.share_selected_source)
+    kotlin.runCatching {
+        val fileUri = FileProvider.getUriForFile(this, AppConst.authority, file)
+        val intent = Intent(Intent.ACTION_SEND)
+        intent.type = type
+        intent.putExtra(Intent.EXTRA_STREAM, fileUri)
+        intent.flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(
+            Intent.createChooser(
+                intent,
+                getString(R.string.share_selected_source)
+            )
         )
-    )
+    }.onFailure {
+        toastOnUi(R.string.share_failed_no_app)
+    }
 }
 
 @SuppressLint("SetWorldReadable")
@@ -324,7 +336,8 @@ fun Context.shareWithQr(
             intent.type = "image/png"
             startActivity(Intent.createChooser(intent, title))
         } catch (e: Exception) {
-            toastOnUi(e.localizedMessage ?: "ERROR")
+            // R28.7 失败反馈：生成/分享二维码失败给可读原因（不静默、不吐原始异常串）
+            toastOnUi(R.string.share_failed_no_app)
         }
     }
 }

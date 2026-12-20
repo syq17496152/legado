@@ -59,7 +59,7 @@ internal val helpIndexEntries: List<HelpIndexEntry> = listOf(
     HelpIndexEntry("书源规则", "ruleHelp"),
     HelpIndexEntry("书源说明", "SourceMBookHelp"),
     HelpIndexEntry("订阅源说明", "SourceMRssHelp"),
-    HelpIndexEntry("规则回收站", "SourceRecycleBinHelp"),
+    HelpIndexEntry("回收站", "SourceRecycleBinHelp"),
     HelpIndexEntry("TXT 目录规则", "txtTocRuleHelp"),
     HelpIndexEntry("WebDAV 书籍", "webDavBookHelp"),
     HelpIndexEntry("WebDAV 备份", "webDavHelp"),

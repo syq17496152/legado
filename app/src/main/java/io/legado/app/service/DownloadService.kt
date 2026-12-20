@@ -1,11 +1,14 @@
 package io.legado.app.service
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.legado.app.R
@@ -22,10 +25,16 @@ import io.legado.app.help.download.DownloadPathReservoir
 import io.legado.app.help.download.HlsDownloader
 import io.legado.app.help.download.HlsResult
 import io.legado.app.help.download.MIME_VIDEO_EXT
+import io.legado.app.help.download.TargetDirPolicy
+import io.legado.app.help.download.TargetDirStatus
+import io.legado.app.help.notification.NotificationBehavior
+import io.legado.app.help.notification.NotificationCategory
+import io.legado.app.help.notification.NotificationPermissionPrompt
 import io.legado.app.help.video.engine.HeaderResolver
 import io.legado.app.utils.IntentType
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.openFileUri
+import io.legado.app.ui.download.DownloadManageActivity
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
@@ -103,7 +112,7 @@ class DownloadService : BaseService() {
 
         /** 目标基础目录（静态版，实例 resolveTargetDir 与 UI 清理共用）：权限回退逻辑一致 */
         fun resolveBaseDir(ctx: android.content.Context): File {
-            val base = if (targetDirNeedsPermission() && !storageWriteGranted()) {
+            val base = if (TargetDirPolicy.mustFallback(targetDirStatus())) {
                 File(
                     ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir,
                     "Legado"
@@ -112,6 +121,16 @@ class DownloadService : BaseService() {
                 configuredTargetDir()
             }
             return base
+        }
+
+        /** 当前目录授权状态（R21.5：下载管理页提示条与 Service 回退共用同一判据） */
+        fun targetDirStatus(): TargetDirStatus {
+            val publicRoot = Environment.getExternalStorageDirectory().absolutePath
+            return TargetDirPolicy.evaluate(
+                configured = appCtx.getPrefString(KEY_TARGET_DIR),
+                granted = storageWriteGranted(),
+                isPublicPath = { it.startsWith(publicRoot) }
+            )
         }
 
         /** B5 磁盘空间预检：可用空间不足返回 false（探测失败视为通过，不误伤） */
@@ -161,7 +180,11 @@ class DownloadService : BaseService() {
         }
     }
 
-    private val groupKey = "${appCtx.packageName}.download"
+    private val groupKey =
+        NotificationBehavior.groupKey(appCtx.packageName, NotificationCategory.DOWNLOAD_UPDATE)
+    /** R29.4 进度节流状态（按任务 id，完成/失败/删除时清空） */
+    private val progressStates =
+        java.util.concurrent.ConcurrentHashMap<Long, NotificationBehavior.ProgressState>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(MAX_CONCURRENT)
     private val runJobs = DownloadJobRegistry()
@@ -202,7 +225,8 @@ class DownloadService : BaseService() {
                     intent.getStringExtra("taskType"),
                     intent.getStringExtra("headers"),
                     intent.getBooleanExtra("autoStart", true),
-                    intent.getIntExtra("retry", MAX_AUTO_RETRY)
+                    intent.getIntExtra("retry", MAX_AUTO_RETRY),
+                    DownloadScene.ofName(intent.getStringExtra("scene"))
                 )
             }
 
@@ -291,7 +315,8 @@ class DownloadService : BaseService() {
         taskTypeStr: String?,
         headersJson: String?,
         autoStart: Boolean = true,
-        maxRetry: Int = MAX_AUTO_RETRY
+        maxRetry: Int = MAX_AUTO_RETRY,
+        scene: DownloadScene = DownloadScene.OTHER
     ) {
         // 防重复：同一 url 且未完成的任务已存在则提示
         val exists = DownloadState.queryAllTaskStatus().any {
@@ -307,7 +332,10 @@ class DownloadService : BaseService() {
         val fileName = resolveFileName(rawFileName, url, taskType)
         // id 由 Room 主键生成：进程被杀后可恢复续传，且作为通知 id 稳定映射
         // Phase 3 头持久化收口：任务创建时以 toJsonHeaders 落库最终解析头（恢复/续传直接还原完整头，不再依赖播放现场遗留头）
-        val id = DownloadState.addTask(url, fileName, taskType = taskType, headersJson = HeaderResolver.toJsonHeaders(headers))
+        val id = DownloadState.addTask(
+            url, fileName, taskType = taskType,
+            headersJson = HeaderResolver.toJsonHeaders(headers), scene = scene
+        )
         downloadInfos[id] = DownloadInfo(
             url, fileName, taskType, headers, maxRetry = maxRetry.coerceAtLeast(0)
         )
@@ -584,10 +612,12 @@ class DownloadService : BaseService() {
             id, DownloadStatus.COMPLETED, progress = 100, totalSize = size,
             downloadedSize = size, localPath = localPath, clearError = true
         )
+        progressStates.remove(id)
         upDownloadNotification(
             id, "${info.fileName} ${getString(R.string.download_success)}",
             size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-            size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            completedPath = localPath
         )
         maybeInstallApk(localPath)
         maybeStopSelf()
@@ -603,6 +633,27 @@ class DownloadService : BaseService() {
     private fun maybeInstallApk(localPath: String) {
         if (!localPath.endsWith(".apk", ignoreCase = true)) return
         scope.launch(Dispatchers.Main) {
+            val apk = File(localPath)
+            // R21.6 安装前校验：空文件/不可读直接给明确提示，不再把坏包丢给安装器
+            if (!apk.isFile || apk.length() <= 0L || !apk.canRead()) {
+                AppLog.put("DownloadDiag 安装前校验失败: 文件不可读或为空")
+                toastOnUi(getString(R.string.download_file_missing))
+                return@launch
+            }
+            // R21.6 未知来源安装：未开启时引导去设置，避免只看到安装器一闪而过
+            if (!canRequestPackageInstalls()) {
+                AppLog.put("DownloadDiag 未授予「安装未知应用」权限，跳设置引导")
+                toastOnUi(getString(R.string.app_update_need_install_permission))
+                kotlin.runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+                return@launch
+            }
             kotlin.runCatching {
                 openFileUri(
                     Uri.fromFile(File(localPath)),
@@ -615,10 +666,27 @@ class DownloadService : BaseService() {
         }
     }
 
+    /** Android 8+ 需用户显式允许「安装未知应用」；低版本视为已允许。 */
+    private fun canRequestPackageInstalls(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+        } else {
+            true
+        }
+
     private fun handleFail(id: Long, info: DownloadInfo, error: DownloadError) {
         DownloadState.updateTask(id, DownloadStatus.FAILED, errorCode = error.name)
+        progressStates.remove(id)
+        val failure = NotificationBehavior.downloadFailure(error.name)
         upDownloadNotification(
-            id, "${info.fileName} ${getString(R.string.download_error)}", 1, 0
+            id,
+            NotificationBehavior.withErrorCode(
+                "${info.fileName} ${getString(R.string.download_error)}",
+                failure.errorCode
+            ),
+            1,
+            0,
+            retryable = failure.retryable
         )
         toastOnUi(getString(R.string.download_fail_tip))
         maybeStopSelf()
@@ -660,6 +728,7 @@ class DownloadService : BaseService() {
         }
         // 记录/通知先消失（用户侧立即生效），文件清理按协程是否真的退出分流
         DownloadState.removeTask(downloadId)
+        progressStates.remove(downloadId)
         notificationManager.cancel(downloadId.toInt())
         val job = runJobs.removeAndCancel(downloadId)
         if (job != null) {
@@ -736,8 +805,15 @@ class DownloadService : BaseService() {
             id, status = DownloadStatus.RUNNING, progress = pct,
             totalSize = total, downloadedSize = done
         )
-        // 通知进度节流：仅整 5% 更新，降低省电（通知进度条仍为 Int 口径）
-        if (pct % 5 == 0 || (done >= total && total > 0)) {
+        // R29.4 通知进度节流：≥1% 或 ≥1s 才通知，完成态恒发（通知进度条仍为 Int 口径）
+        val decision = NotificationBehavior.progressDecision(
+            progressStates[id] ?: NotificationBehavior.ProgressState(),
+            pct,
+            SystemClock.elapsedRealtime(),
+            done = total > 0 && done >= total
+        )
+        if (decision.emit) {
+            progressStates[id] = decision.state
             upDownloadNotification(
                 id, "${fileName} ${getString(R.string.downloading)}",
                 total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
@@ -755,13 +831,13 @@ class DownloadService : BaseService() {
     /** 分版本存储权限判定：Android 11+ 需 MANAGE_EXTERNAL_STORAGE；8-9 需 WRITE_EXTERNAL_STORAGE；Android 10 无 File 公有写能力 */
     private fun storageWriteGranted(): Boolean = DownloadService.storageWriteGranted()
 
-    /** 无存储权限时按去重逻辑提示，引导用户在管理页授权 */
+    /** 无存储权限时按去重逻辑提示；明确告知「已改存应用私有目录」，禁止静默换路径 */
     private var lastPermWarnTs = 0L
     private fun maybeWarnStoragePermission() {
         val now = System.currentTimeMillis()
         if (now - lastPermWarnTs < 30_000) return
         lastPermWarnTs = now
-        toastOnUi(getString(R.string.download_need_storage_permission))
+        toastOnUi(getString(R.string.download_fallback_private_dir))
     }
 
     private fun resolveTargetDir(taskType: DownloadTaskType): File {
@@ -796,19 +872,28 @@ class DownloadService : BaseService() {
         startForeground(NotificationId.DownloadService, notification)
     }
 
-    /** 通知 id 与任务 id 稳定映射：notificationId = id.toInt() */
-    private fun upDownloadNotification(taskId: Long, content: String, max: Int, progress: Int) {
+    /**
+     * 通知 id 与任务 id 稳定映射：notificationId = id.toInt()（单任务单通知，同 id 原地更新）。
+     *
+     * @param retryable 失败态且错误可重试时追加「重试」动作（R29.4）
+     * @param completedPath 完成态产物路径：apk 追加「安装」动作，其余追加「打开」动作
+     */
+    private fun upDownloadNotification(
+        taskId: Long,
+        content: String,
+        max: Int,
+        progress: Int,
+        retryable: Boolean = false,
+        completedPath: String? = null,
+    ) {
+        // R29.6：首次真正产生通知时才置位权限引导（下次回前台请求一次）
+        NotificationPermissionPrompt.markPendingIfNeeded(this)
         val notificationId = taskId.toInt()
         val builder = NotificationCompat.Builder(this, AppConst.channelIdDownload)
             .setSmallIcon(R.drawable.ic_download)
             .setSubText(getString(R.string.action_download))
             .setContentTitle(content)
             .setOnlyAlertOnce(true)
-            .setContentIntent(
-                servicePendingIntent<DownloadService>(IntentAction.play, notificationId) {
-                    putExtra("downloadId", taskId)
-                }
-            )
             .setDeleteIntent(
                 servicePendingIntent<DownloadService>(IntentAction.stop, notificationId) {
                     putExtra("downloadId", taskId)
@@ -819,7 +904,50 @@ class DownloadService : BaseService() {
         if (max > 0 && progress < max) {
             builder.setProgress(max, progress, false)
         }
+        if (retryable) {
+            builder.addAction(
+                R.drawable.ic_refresh_black_24dp,
+                getString(R.string.retry),
+                servicePendingIntent<DownloadService>(IntentAction.resume, notificationId) {
+                    putExtra("downloadId", taskId)
+                }
+            )
+        }
+        if (!completedPath.isNullOrBlank()) {
+            builder.setAutoCancel(true)
+            val isApk = completedPath.endsWith(".apk", ignoreCase = true)
+            builder.addAction(
+                if (isApk) R.drawable.ic_download else R.drawable.ic_refresh_black_24dp,
+                getString(if (isApk) R.string.app_update_install else R.string.open),
+                servicePendingIntent<DownloadService>(IntentAction.play, notificationId) {
+                    putExtra("downloadId", taskId)
+                }
+            )
+        }
+        contentIntentFor(taskId)?.let { builder.setContentIntent(it) }
         notificationManager.notify(notificationId, builder.build())
+    }
+
+    /**
+     * R21.3：进行中的任务点通知 → 进下载管理并定位高亮；已完成仍直接打开产物（保留原便捷性）。
+     * 两种意图都用任务 id 作为 requestCode，保证同一任务的通知意图可原地更新、不堆叠。
+     */
+    private fun contentIntentFor(taskId: Long): PendingIntent? {
+        if (DownloadState.tasks.value[taskId]?.status == DownloadStatus.COMPLETED) {
+            return servicePendingIntent<DownloadService>(IntentAction.play, taskId.toInt()) {
+                putExtra("downloadId", taskId)
+            }
+        }
+        val intent = Intent(this, DownloadManageActivity::class.java).apply {
+            putExtra(DownloadManageActivity.EXTRA_HIGHLIGHT_TASK_ID, taskId)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        return PendingIntent.getActivity(
+            this,
+            taskId.toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     /** B9：产物体积改 Long（>2GB 正确） */

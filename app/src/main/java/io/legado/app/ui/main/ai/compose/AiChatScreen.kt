@@ -918,7 +918,7 @@ private fun AiCompanionDrawer(
                             painter = painterResource(R.drawable.ic_close_x),
                             contentDescription = null,
                             tint = style.colors.secondaryText,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

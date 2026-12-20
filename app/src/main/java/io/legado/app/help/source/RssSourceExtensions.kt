@@ -4,6 +4,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.RssSource
 import io.legado.app.utils.ACache
 import io.legado.app.utils.MD5Utils
+import io.legado.app.utils.NetworkUtils
 import com.script.rhino.runScriptWithContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -125,6 +126,22 @@ internal fun parseRssSortUrlEntries(raw: String?): List<Pair<String, String>> {
             val url = entry.substringAfter("::", "").trim()
             url.takeIf { it.isNotEmpty() }?.let { name to it }
         }
+}
+
+/**
+ * 源图标绝对化（相对路径兼容）：sourceIcon 常见为 `/favicon.ico` 这类相对地址，
+ * 加载前按 sourceUrl 补全，避免 ImageLoader 把非绝对路径当成本地文件（File(path)）。
+ * 空图标直接返回空（否则 `URL(base, "")` 会返回 sourceUrl 本身，导致拿网页当图片加载）。
+ */
+fun RssSource.getAbsoluteIcon(): String {
+    if (sourceIcon.isBlank()) return ""
+    return NetworkUtils.getAbsoluteURL(sourceUrl, sourceIcon)
+}
+
+/** 文件夹轻量投影的图标绝对化（ADR-09，口径同 [RssSource.getAbsoluteIcon]）。 */
+fun io.legado.app.data.entities.RssSourceFolderItem.getAbsoluteIcon(): String {
+    if (sourceIcon.isBlank()) return ""
+    return NetworkUtils.getAbsoluteURL(sourceUrl, sourceIcon)
 }
 
 suspend fun RssSource.removeSortCache() {

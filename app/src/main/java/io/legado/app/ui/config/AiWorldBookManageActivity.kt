@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import androidx.viewbinding.ViewBinding
+import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
@@ -63,14 +64,14 @@ class AiWorldBookManageActivity : BaseActivity<ViewBinding>(
     private fun launchImportFile() {
         importWorldBook.launch {
             mode = HandleFileContract.FILE
-            title = "导入世界书"
+            title = getString(R.string.uiux_b4_worldbook_import_title)
             allowExtensions = arrayOf("json")
         }
     }
 
     private fun showImportUrlDialog() {
         showComposeTextInputDialog(
-            title = "网络导入世界书",
+            title = getString(R.string.uiux_b4_worldbook_net_import_title),
             hint = "https://...",
             onPositive = { value ->
                 val url = value.trim()

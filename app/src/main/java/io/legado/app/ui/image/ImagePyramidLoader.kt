@@ -25,6 +25,58 @@ import java.io.File
  */
 object ImagePyramidLoader {
 
+    /** EXIF 感知的显示尺寸（rss-image-distortion-fix 迭代2）。 */
+    data class DisplayBounds(
+        val width: Int,
+        val height: Int,
+        /** EXIF 方向是否为"正常/未定义"（true 才允许走区域分片解码）。 */
+        val exifNormal: Boolean
+    )
+
+    /**
+     * EXIF 方向是否导致宽高互换（旋转 90°/270° 或对应镜像）。
+     * 纯函数（JVM 可测）：Orientation 5/6/7/8 需交换宽高才是显示方向的尺寸。
+     */
+    fun isExifSwapped(orientation: Int): Boolean =
+        orientation == 5 || orientation == 6 || orientation == 7 || orientation == 8
+
+    /**
+     * EXIF 方向是否为正常/未定义（仅此时 BitmapRegionDecoder 区域解码的方向与显示方向一致）。
+     * 纯函数（JVM 可测）。
+     */
+    fun isExifNormal(orientation: Int): Boolean = orientation == 0 || orientation == 1
+
+    /**
+     * 读取文件内容（路径版；API 23 无 File 构造器，用 String 路径构造）。
+     */
+    @Suppress("DEPRECATION")
+    fun readExifOrientation(file: File): Int = kotlin.runCatching {
+        android.media.ExifInterface(file.absolutePath).getAttributeInt(
+            android.media.ExifInterface.TAG_ORIENTATION,
+            android.media.ExifInterface.ORIENTATION_NORMAL
+        )
+    }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+
+    /**
+     * EXIF 感知的显示尺寸：在 [decodeBounds] 的原始尺寸基础上，按 EXIF 方向交换宽高，
+     * 与 Glide 渲染（会应用 EXIF 旋转）后的显示方向一致。
+     *
+     * 为什么需要：`BitmapFactory` 只读原始像素尺寸，不应用 EXIF；带旋转 EXIF 的图
+     * 若用原始尺寸算宽高比，行高会与真实显示比例不符 → fitCenter 下出现上下空白。
+     *
+     * @return 显示方向尺寸 + 方向是否正常；bounds 解析失败返回 null
+     */
+    fun decodeDisplayBounds(file: File): DisplayBounds? {
+        val raw = decodeBounds(file) ?: return null
+        val orientation = readExifOrientation(file)
+        val normal = isExifNormal(orientation)
+        return if (isExifSwapped(orientation)) {
+            DisplayBounds(raw[1], raw[0], normal)
+        } else {
+            DisplayBounds(raw[0], raw[1], normal)
+        }
+    }
+
     /** 长图判定：高宽比阈值（条漫典型 3:1 以上） */
     const val LONG_ASPECT_RATIO = 3f
 

@@ -80,7 +80,8 @@ import io.legado.app.help.eink.EinkVisualPolicy
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.ui.config.appearance.AppearanceKitSection
 import io.legado.app.ui.config.appearance.KitPreviewData
-import io.legado.app.ui.config.appearance.buildKitPreview
+import io.legado.app.ui.config.appearance.buildKitPreviews
+import io.legado.app.ui.config.appearance.kitTagLabelRes
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.AppShapes
 import io.legado.app.ui.widget.compose.AppManagementPalette
@@ -140,6 +141,7 @@ class DecorationCenterFragment : Fragment() {
                             currentKitId = currentKitId,
                             onModeClick = ::showModeDialog,
                             onApplyKit = ::applyKit,
+                            onOpenKitSwitch = ::showKitSwitchDialog,
                             onSelectLayout = ::selectLayout,
                             onOpenActivity = ::openActivity,
                             onOpenAppearance = ::openAppearance,
@@ -166,16 +168,27 @@ class DecorationCenterFragment : Fragment() {
     private fun refresh() {
         viewLifecycleOwner.lifecycleScope.launch {
             loading = true
+            // R43：Hub 只展示「主题套装」（剔除 3 个内置布局伪套件——它们会重置主题且与布局胶囊重复）
             val loadedKits = runCatching {
-                AppearanceKitManager.builtinKits() + AppearanceKitManager.importedThemeKits()
+                // R44：内置「默认」主题卡排最前，与四套导入主题套装并列五张卡
+                (AppearanceKitManager.builtinThemeKits() + AppearanceKitManager.importedThemeKits())
+                    .filter { AppearanceKitManager.kitComponentTags(it.binding).contains(AppearanceKitManager.TAG_THEME) }
             }.getOrDefault(emptyList())
             val kitPreviews = withContext(Dispatchers.IO) {
-                loadedKits.associate { it.id to buildKitPreview(it) }
+                buildKitPreviews(loadedKits)
             }
+            val context = requireContext()
+            val isNight = AppConfig.isNightTheme
+            val appliedDir = context.getPrefString(if (isNight) PreferKey.dNThemeDirName else PreferKey.dThemeDirName)
+            val appliedName = context.getPrefString(if (isNight) PreferKey.dNThemeName else PreferKey.dThemeName)
+            val prefKitId = runCatching { AppearanceKitManager.currentKitId() }.getOrDefault("")
             kits = loadedKits
             previews = kitPreviews
-            currentKitId = runCatching { AppearanceKitManager.currentKitId() }.getOrDefault("")
-            summaries = runCatching { loadDecorationSummaries(requireContext()) }
+            // 使用中判定按当前已应用主题命中：手动切到非套件主题时不误高亮过期 pref 套件
+            currentKitId = AppearanceKitManager.resolveActiveThemeKitId(
+                loadedKits, prefKitId, appliedDir, appliedName, isNight
+            ) ?: ""
+            summaries = runCatching { loadDecorationSummaries(context) }
                 .getOrDefault(DecorationSummaries.empty())
             loading = false
         }
@@ -186,13 +199,31 @@ class DecorationCenterFragment : Fragment() {
             runCatching { AppearanceKitManager.apply(requireContext(), kit) }
                 .onSuccess {
                     currentKitId = kit.id
-                    requireContext().toastOnUi(R.string.success)
+                    requireContext().toastOnUi(requireContext().getString(R.string.decoration_kit_applied, kit.name))
                     refresh()
                 }
                 .onFailure {
                     requireContext().toastOnUi(it.localizedMessage ?: getString(R.string.error))
                 }
         }
+    }
+
+    /** R43：当前装扮卡「切换套装」→ 统一快选弹层，点选即整套应用。 */
+    private fun showKitSwitchDialog() {
+        if (kits.isEmpty()) return
+        val labels = kits.map { it.name }
+        val descriptions = kits.map { kit ->
+            val tags = AppearanceKitManager.kitComponentTags(kit.binding)
+            if (tags.isEmpty()) kit.summary
+            else tags.joinToString(" · ") { getString(kitTagLabelRes(it)) }
+        }
+        showComposeChoiceListDialog(
+            title = getString(R.string.decoration_kit_switch_title),
+            labels = labels,
+            descriptions = descriptions,
+            selectedIndex = kits.indexOfFirst { it.id == currentKitId },
+            onSelected = { index -> kits.getOrNull(index)?.let(::applyKit) }
+        )
     }
 
     private fun showModeDialog() {
@@ -261,8 +292,14 @@ class DecorationCenterFragment : Fragment() {
             DecorationActivityTarget.NAV_BAR -> startActivity<NavigationBarManageActivity>()
             DecorationActivityTarget.COVER -> startActivity<CoverCollectionManageActivity>()
             DecorationActivityTarget.BUBBLE -> startActivity<BubbleManageActivity>()
+            DecorationActivityTarget.FOLDER_COVER -> startActivity<CoverCollectionManageActivity> {
+                putExtra(CoverCollectionManageActivity.EXTRA_COVER_TAB, CoverCollectionManageActivity.COVER_TAB_FOLDER)
+            }
             DecorationActivityTarget.READER_TEMPLATE -> startActivity<ReaderTemplateManageActivity>()
             DecorationActivityTarget.EPUB_LOADING -> startActivity<EpubLoadingTemplateManageActivity>()
+            DecorationActivityTarget.WELCOME -> startActivity<ConfigActivity> {
+                putExtra("configTag", ConfigTag.WELCOME_CONFIG)
+            }
         }
     }
 
@@ -301,11 +338,12 @@ internal fun DecorationCenterScreen(
     currentKitId: String,
     onModeClick: () -> Unit,
     onApplyKit: (AppearanceKit) -> Unit,
+    onOpenKitSwitch: () -> Unit,
     onSelectLayout: (String) -> Unit,
     onOpenActivity: (DecorationActivityTarget) -> Unit,
     onOpenAppearance: (String) -> Unit,
     onOpenKitManager: () -> Unit,
-    onOpenResource: (String) -> Unit
+    onOpenResource: (String) -> Unit,
 ) {
     val palette = rememberAppManagementPalette()
     val listState = rememberLazyListState()
@@ -329,12 +367,13 @@ internal fun DecorationCenterScreen(
                 loading = loading,
                 palette = palette,
                 onModeClick = onModeClick,
+                onSwitchKit = if (kits.isEmpty()) null else onOpenKitSwitch,
                 onSelectLayout = onSelectLayout
             )
         }
         item(key = DecorationAnchor.KITS) {
             AppearanceKitSection(
-                title = stringResource(R.string.decoration_section_kits),
+                title = stringResource(R.string.decoration_section_theme_kits),
                 palette = palette,
                 kits = kits,
                 previews = previews,
@@ -344,7 +383,7 @@ internal fun DecorationCenterScreen(
                 onDelete = { },
                 manageLabel = stringResource(R.string.decoration_kit_manage),
                 onManageClick = onOpenKitManager,
-                compact = true
+                compact = false
             )
         }
         item(key = DecorationAnchor.GRID) {
@@ -356,12 +395,8 @@ internal fun DecorationCenterScreen(
                 onOpenResource = onOpenResource
             )
         }
-        item(key = DecorationAnchor.RESOURCES) {
-            DecorationResourceSection(
-                palette = palette,
-                onOpenResource = onOpenResource
-            )
-        }
+        // R39.3：资源区已收编到对应三级页
+        // R48：删除宫格下方独立「文件夹封面」入口卡（收口到九宫格「封面」双 Tab 统一页）
     }
 }
 
@@ -371,7 +406,8 @@ private fun DecorationCurrentDressCard(
     loading: Boolean,
     palette: AppManagementPalette,
     onModeClick: () -> Unit,
-    onSelectLayout: (String) -> Unit
+    onSwitchKit: (() -> Unit)?,
+    onSelectLayout: (String) -> Unit,
 ) {
     // Delta v2.1（方案 B）：预览卡 + 布局卡合并；E-Ink 下涟漪由统一策略关闭
     val visual = EinkVisualPolicy.of(AppConfig.isEInkMode)
@@ -423,11 +459,29 @@ private fun DecorationCurrentDressCard(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Text(
-                    text = stringResource(R.string.decoration_current_label),
-                    color = palette.settings.secondaryText,
-                    fontSize = 10.5.sp
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.decoration_current_label),
+                        color = palette.settings.secondaryText,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onSwitchKit != null) {
+                        Text(
+                            text = stringResource(R.string.decoration_kit_switch),
+                            color = palette.settings.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(AppShapes.Capsule)
+                                .clickable(onClick = onSwitchKit)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = name,
@@ -524,7 +578,7 @@ private fun PreviewPlaceholder() {
             modifier = Modifier
                 .fillMaxWidth(0.62f)
                 .height(6.dp)
-                .clip(RoundedCornerShape(3.dp))
+                .clip(AppShapes.rounded(3))
                 .background(palette.settings.secondaryText.copy(alpha = 0.35f))
         )
         repeat(3) { index ->
@@ -532,7 +586,7 @@ private fun PreviewPlaceholder() {
                 modifier = Modifier
                     .fillMaxWidth(if (index == 2) 0.7f else 1f)
                     .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .clip(AppShapes.rounded(2))
                     .background(palette.settings.secondaryText.copy(alpha = 0.18f))
             )
         }
@@ -628,62 +682,82 @@ private fun DecorationCategoryGrid(
     onOpenAppearance: (String) -> Unit,
     onOpenResource: (String) -> Unit
 ) {
-    val cards = listOf(
-        CategoryCard(
-            anchor = DecorationAnchor.GRID_THEME,
-            titleRes = R.string.decoration_category_theme,
-            icon = Icons.Default.Palette,
-            summary = DecorationSummaryFormatter.orDash(summaries.themeName)
-        ) { onOpenActivity(DecorationActivityTarget.THEME_MANAGE) },
-        CategoryCard(
-            anchor = DecorationAnchor.GRID_TOPBAR,
-            titleRes = R.string.decoration_category_topbar,
-            icon = Icons.Default.ViewAgenda,
-            summary = DecorationSummaryFormatter.orDash(summaries.topBarName)
-        ) { onOpenActivity(DecorationActivityTarget.TOP_BAR) },
-        CategoryCard(
-            anchor = DecorationAnchor.GRID_NAVBAR,
-            titleRes = R.string.decoration_category_navbar,
-            icon = Icons.Default.Navigation,
-            summary = DecorationSummaryFormatter.orDash(summaries.navBarName)
-        ) { onOpenActivity(DecorationActivityTarget.NAV_BAR) },
-        CategoryCard(
-            anchor = DecorationAnchor.GRID_COVER,
-            titleRes = R.string.decoration_category_cover,
-            icon = Icons.Default.Image,
-            summary = DecorationSummaryFormatter.orDash(summaries.coverName)
-        ) { onOpenActivity(DecorationActivityTarget.COVER) },
-        CategoryCard(
-            anchor = DecorationAnchor.GRID_BUBBLE,
-            titleRes = R.string.decoration_category_bubble,
-            icon = Icons.Default.ChatBubbleOutline,
-            summary = DecorationSummaryFormatter.orDash(summaries.bubbleName)
-        ) { onOpenActivity(DecorationActivityTarget.BUBBLE) },
-        CategoryCard(
-            anchor = DecorationAnchor.GRID_READER,
-            titleRes = R.string.decoration_category_reader,
-            icon = Icons.Default.MenuBook,
-            summary = DecorationSummaryFormatter.orDash(summaries.readerName)
-        ) { onOpenActivity(DecorationActivityTarget.READER_TEMPLATE) },
-        CategoryCard(
-            anchor = DecorationAnchor.GRID_LOADING,
-            titleRes = R.string.decoration_category_loading,
-            icon = Icons.Default.HourglassEmpty,
-            summary = DecorationSummaryFormatter.orDash(summaries.loadingName)
-        ) { onOpenActivity(DecorationActivityTarget.EPUB_LOADING) },
-        CategoryCard(
-            anchor = DecorationAnchor.GRID_APPEARANCE,
-            titleRes = R.string.decoration_category_appearance,
-            icon = Icons.Default.Tune,
-            summary = stringResource(R.string.decoration_summary_icon_immersive_alpha)
-        ) { onOpenAppearance(DecorationAnchor.APPEARANCE_UI) },
-        CategoryCard(
-            anchor = DecorationAnchor.GRID_DISCOVERY,
-            titleRes = R.string.discovery_subscription_settings_title,
-            icon = Icons.Default.RssFeed,
-            summary = stringResource(R.string.discovery_subscription_settings_summary)
-        ) { onOpenResource("discoverySubscription") }
-    )
+    // R39.1：顺序由 DecorationGridOrder 单源驱动（从大到小：主题 → 顶栏 → 导航 → 发现订阅 →
+    // 阅读主题 → 外观细节 → 首屏与欢迎 → 封面 → 气泡）；此处按单源顺序逐格构建。
+    val cards = DecorationGridOrder.anchors.map { anchor ->
+        when (anchor) {
+            DecorationAnchor.GRID_THEME -> CategoryCard(
+                anchor = DecorationAnchor.GRID_THEME,
+                titleRes = R.string.decoration_category_theme,
+                icon = Icons.Default.Palette,
+                summary = DecorationSummaryFormatter.orDash(summaries.themeName)
+            ) { onOpenActivity(DecorationActivityTarget.THEME_MANAGE) }
+
+            DecorationAnchor.GRID_TOPBAR -> CategoryCard(
+                anchor = DecorationAnchor.GRID_TOPBAR,
+                titleRes = R.string.decoration_category_topbar,
+                icon = Icons.Default.ViewAgenda,
+                summary = DecorationSummaryFormatter.orDash(summaries.topBarName)
+            ) { onOpenActivity(DecorationActivityTarget.TOP_BAR) }
+
+            DecorationAnchor.GRID_NAVBAR -> CategoryCard(
+                anchor = DecorationAnchor.GRID_NAVBAR,
+                titleRes = R.string.decoration_category_navbar,
+                icon = Icons.Default.Navigation,
+                summary = DecorationSummaryFormatter.orDash(summaries.navBarName)
+            ) { onOpenActivity(DecorationActivityTarget.NAV_BAR) }
+
+            DecorationAnchor.GRID_DISCOVERY -> CategoryCard(
+                anchor = DecorationAnchor.GRID_DISCOVERY,
+                titleRes = R.string.discovery_subscription_settings_title,
+                icon = Icons.Default.RssFeed,
+                summary = stringResource(R.string.discovery_subscription_settings_summary)
+            ) { onOpenResource("discoverySubscription") }
+
+            DecorationAnchor.GRID_READER -> CategoryCard(
+                anchor = DecorationAnchor.GRID_READER,
+                titleRes = R.string.decoration_category_reader,
+                icon = Icons.Default.MenuBook,
+                summary = DecorationSummaryFormatter.orDash(summaries.readerName)
+            ) { onOpenActivity(DecorationActivityTarget.READER_TEMPLATE) }
+
+            DecorationAnchor.GRID_APPEARANCE -> CategoryCard(
+                anchor = DecorationAnchor.GRID_APPEARANCE,
+                titleRes = R.string.decoration_category_appearance,
+                icon = Icons.Default.Tune,
+                summary = stringResource(R.string.decoration_summary_icon_immersive_alpha)
+            ) { onOpenAppearance(DecorationAnchor.APPEARANCE_UI) }
+
+            // R39.2：格名改为「首屏与欢迎」，格内统一承载 首屏开关 + 首屏加载模板 + 欢迎页
+            DecorationAnchor.GRID_LOADING -> CategoryCard(
+                anchor = DecorationAnchor.GRID_LOADING,
+                titleRes = R.string.decoration_category_launch,
+                icon = Icons.Default.HourglassEmpty,
+                summary = DecorationSummaryFormatter.orDash(summaries.loadingName)
+            ) { onOpenActivity(DecorationActivityTarget.EPUB_LOADING) }
+
+            DecorationAnchor.GRID_COVER -> CategoryCard(
+                anchor = DecorationAnchor.GRID_COVER,
+                titleRes = R.string.decoration_category_cover,
+                icon = Icons.Default.Image,
+                summary = coverSummary(summaries.coverName, summaries.folderCoverShortName)
+            ) { onOpenActivity(DecorationActivityTarget.COVER) }
+
+            DecorationAnchor.GRID_BUBBLE -> CategoryCard(
+                anchor = DecorationAnchor.GRID_BUBBLE,
+                titleRes = R.string.decoration_category_bubble,
+                icon = Icons.Default.ChatBubbleOutline,
+                summary = DecorationSummaryFormatter.orDash(summaries.bubbleName)
+            ) { onOpenActivity(DecorationActivityTarget.BUBBLE) }
+
+            else -> CategoryCard(
+                anchor = anchor,
+                titleRes = R.string.decoration_category_appearance,
+                icon = Icons.Default.Tune,
+                summary = stringResource(R.string.decoration_summary_icon_immersive_alpha)
+            ) {}
+        }
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = stringResource(R.string.decoration_section_categories),
@@ -692,7 +766,7 @@ private fun DecorationCategoryGrid(
             fontWeight = FontWeight.Medium
         )
         Spacer(modifier = Modifier.height(10.dp))
-        // 用户裁定（2026-12-04）：固定 3 列 × 3 行九宫格（9 类：主题/顶栏/导航/封面/气泡/阅读/首屏/外观/发现订阅）
+        // 用户裁定（2026-12-04）：固定 3 列 × 3 行九宫格；R39.1 顺序由 DecorationGridOrder 单源驱动
         val columns = 3
         val rows = cards.chunked(columns)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -777,77 +851,5 @@ internal fun DecorationCategoryCard(
     }
 }
 
-@Composable
-private fun DecorationResourceSection(
-    palette: AppManagementPalette,
-    onOpenResource: (String) -> Unit
-) {
-    val radius = palette.miuix.panelRadius ?: 14.dp
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = stringResource(R.string.decoration_section_resources),
-            color = palette.settings.accent,
-            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-            fontWeight = FontWeight.Medium
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(radius))
-                .background(Color(palette.settings.row))
-        ) {
-            ResourceRow(
-                title = stringResource(R.string.decoration_resource_center),
-                summary = stringResource(R.string.decoration_resource_center_summary),
-                palette = palette,
-                onClick = { onOpenResource(DecorationAnchor.DECORATION_RESOURCE_REGISTRY_KEY) }
-            )
-            ResourceRow(
-                title = stringResource(R.string.decoration_share_note_template),
-                summary = stringResource(R.string.decoration_share_note_template_summary),
-                palette = palette,
-                onClick = { onOpenResource("shareNoteTemplate") }
-            )
-            ResourceRow(
-                title = stringResource(R.string.book_info_manage),
-                summary = stringResource(R.string.book_info_manage_summary),
-                palette = palette,
-                onClick = { onOpenResource("bookInfoManage") }
-            )
-        }
-    }
-}
-
-@Composable
-private fun ResourceRow(
-    title: String,
-    summary: String,
-    palette: AppManagementPalette,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = palette.settings.primaryText,
-                fontSize = MaterialTheme.typography.bodyLarge.fontSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = summary,
-                color = palette.settings.secondaryText,
-                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
+// R39.3：DecorationResourceSection / ResourceRow 已删除（资源中心/摘录分享模板/详情页管理
+// 收编进「外观细节」三级页的「模板与资源」分组，宫格下方不再保留独立入口）。

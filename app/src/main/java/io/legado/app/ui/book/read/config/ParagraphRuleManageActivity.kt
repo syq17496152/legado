@@ -195,7 +195,8 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>(), ItemTouchCallba
     }
 
     private fun initView() = shell.run {
-        tabBar.visibility = View.GONE
+        // R14：本页无日/夜切换，隐藏唯一 Tab 宿主（原 tabBar 同语义）
+        tabStrip.visibility = View.GONE
         btnAdd.text = getString(R.string.add)
         btnAdd.background = UiCorner.actionSelector(
             themeCardColorOrDefault(),

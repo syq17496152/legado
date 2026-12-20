@@ -24,6 +24,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -129,6 +130,7 @@ import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.lib.theme.accentColor
+import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.ImageProvider
@@ -226,6 +228,7 @@ import io.legado.app.ui.replace.ReplaceRuleActivity
 import io.legado.app.ui.replace.edit.ReplaceEditActivity
 import io.legado.app.ui.widget.ModernActionPopup
 import io.legado.app.ui.widget.PopupAction
+import io.legado.app.ui.widget.ThemedOverflowMenu
 import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.ui.widget.dialog.BottomWebViewDialog
 import io.legado.app.ui.widget.dialog.CommentWebViewSession
@@ -489,6 +492,11 @@ class ReadBookActivity : BaseReadBookActivity(),
     private val renderGovernor = BookRenderGovernor()
 
     private var epubCoreActive = false
+    /** R25.5：TalkBack 悬浮翻页 overlay（仅在读屏开启且用户未关闭时注入） */
+    private var a11yNavOverlay: ReaderA11yOverlay? = null
+    private var a11yManager: AccessibilityManager? = null
+    private val touchExplorationListener =
+        AccessibilityManager.TouchExplorationStateChangeListener { syncA11yFloatingNav() }
     /**
      * R-01：段落阅读模式是否激活。
      *
@@ -518,6 +526,8 @@ class ReadBookActivity : BaseReadBookActivity(),
     @SuppressLint("ClickableViewAccessibility")
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         super.onActivityCreated(savedInstanceState)
+        // AD-12：阅读页底部导航占位条跟随主题底栏色（原 XML @color/background_menu 为静态面）
+        binding.navigationBar.setBackgroundColor(bottomBackground)
         volumeControlStream = AudioManager.STREAM_MUSIC
         binding.cursorLeft.setColorFilter(accentColor)
         binding.cursorRight.setColorFilter(accentColor)
@@ -836,6 +846,27 @@ class ReadBookActivity : BaseReadBookActivity(),
         templateBackend?.setMotionPaused(false)
         // 「设置完立刻看到变化」：从模板管理页/主题设置返回时按契约键比对，变化即重载当前章
         refreshReadSurfaceIfContractChanged()
+        // R25.5：读屏开启时挂载悬浮翻页按钮，并监听读屏开关变化
+        a11yManager = getSystemService(AccessibilityManager::class.java)
+        a11yManager?.addTouchExplorationStateChangeListener(touchExplorationListener)
+        syncA11yFloatingNav()
+    }
+
+    /** R25.5：根据读屏开关与用户偏好同步悬浮翻页 overlay（不改 activity_book_read 层级） */
+    private fun syncA11yFloatingNav() {
+        val touchExplorationEnabled =
+            a11yManager?.isTouchExplorationEnabled == true ||
+                getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
+        val overlay = a11yNavOverlay ?: ReaderA11yOverlay(
+            activity = this,
+            root = binding.root,
+            onPrev = { keyPage(PageDirection.PREV) },
+            onNext = { keyPage(PageDirection.NEXT) },
+        ).also { a11yNavOverlay = it }
+        overlay.update(
+            touchExplorationEnabled = touchExplorationEnabled,
+            userEnabled = getPrefBoolean(PreferKey.readerA11yFloatingNavEnabled, true),
+        )
     }
 
     /**
@@ -857,6 +888,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun onPause() {
         super.onPause()
+        a11yManager?.removeTouchExplorationStateChangeListener(touchExplorationListener)
         binding.readAloudPlayerPanel.setForegroundActive(false)
         autoPageStop()
         backupJob?.cancel()
@@ -929,6 +961,8 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     private fun upMenu() {
         val menu = menu ?: return
+        // AD-06：先恢复上轮被主题化桥接收起的项，让下面的可见性判定照常生效
+        ThemedOverflowMenu.reset(menu)
         val book = ReadBook.book ?: return
         val onLine = !book.isLocal
         // AD-26：「正文处理」改为子菜单后需递归遍历，否则子项可见性/勾选态不会刷新
@@ -991,12 +1025,16 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         walk(menu)
+        // AD-06：框架 Toolbar 溢出用静态色（不随装扮主题/日夜），收口到 ModernActionPopup
+        ThemedOverflowMenu.sync(this, menu, ::onMenuItemClick)
         lifecycleScope.launch {
             val show = ReadBook.inBookshelf && withContext(IO) {
                 AppWebDav.isOk
             }
             menu.findItem(R.id.menu_get_progress)?.isVisible = show
             menu.findItem(R.id.menu_cover_progress)?.isVisible = show
+            // 异步可见性落定后再同步一次，避免漏项回落到框架溢出
+            ThemedOverflowMenu.sync(this@ReadBookActivity, menu, ::onMenuItemClick)
         }
     }
 
@@ -1813,14 +1851,14 @@ class ReadBookActivity : BaseReadBookActivity(),
             toastOnUi(R.string.highlight_clear_chapter_empty)
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.highlight_clear_chapter)
-            .setMessage(getString(R.string.highlight_clear_chapter_confirm, count))
-            .setPositiveButton(R.string.ok) { _, _ ->
-                ReadBook.clearChapterHighlights(chapterIndex)
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        // R10.3：原生 AlertDialog → Compose 弹层（只换弹层实现，不动阅读页 XML 层级）
+        showComposeConfirmDialog(
+            title = getString(R.string.highlight_clear_chapter),
+            message = getString(R.string.highlight_clear_chapter_confirm, count),
+            positiveText = getString(R.string.ok),
+            negativeText = getString(R.string.cancel),
+            onPositive = { ReadBook.clearChapterHighlights(chapterIndex) }
+        )
     }
 
     private fun handleSelectedTextReadAloud() {
@@ -2877,8 +2915,14 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (!textLoadingRoundOpened) {
             textLoadingRoundOpened = true
             textLoadingRoundAt = SystemClock.elapsedRealtime()
+            // R39.2：用户关闭「首屏效果」开关（默认 true）时传 null ⇒ 回落无模板首屏，不播放模板
+            val loadingTemplate = if (AppConfig.epubLoadingEnabled) {
+                runCatching { EpubLoadingTemplateManager.selected(this) }.getOrNull()
+            } else {
+                null
+            }
             binding.loadingTemplateOverlay.show(
-                runCatching { EpubLoadingTemplateManager.selected(this) }.getOrNull(),
+                loadingTemplate,
                 AppConfig.isNightTheme,
                 ReadBook.msg ?: getString(R.string.loading)
             )
@@ -3837,8 +3881,13 @@ class ReadBookActivity : BaseReadBookActivity(),
         // 首屏加载模板（reader-theme-family 3.12）：**只在整章切换**这条路径注入 ——
         // 边界加载（章末续取）不注入 ⇒ 保持既有底部徽标（见 EpubReadView.setLoadingTemplate 的说明）。
         // 读取失败/未选 ⇒ 传 null ⇒ 回落既有遮罩（模板机制**永不阻断**开书）。
+        // R39.2：关闭「首屏效果」开关时传 null ⇒ 回落既有遮罩（与文本面同口径）
         binding.epubReadView.setLoadingTemplate(
-            runCatching { EpubLoadingTemplateManager.selected(this) }.getOrNull(),
+            if (AppConfig.epubLoadingEnabled) {
+                runCatching { EpubLoadingTemplateManager.selected(this) }.getOrNull()
+            } else {
+                null
+            },
             AppConfig.isNightTheme
         )
         binding.epubReadView.showLoading(chapterIndex, getString(R.string.loading))

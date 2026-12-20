@@ -293,7 +293,7 @@ private fun GroupManageRow(
                             imageVector = Icons.Filled.MoreVert,
                             contentDescription = stringResource(R.string.more),
                             tint = style.secondaryText,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     AppDropdownMenu(

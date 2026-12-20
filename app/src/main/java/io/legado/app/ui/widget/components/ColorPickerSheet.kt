@@ -162,7 +162,7 @@ fun ColorPickerSheet(
                                 // R31（2026-09-23）：预设色上的对勾字色改走对比度兜底单源 contrastOn
                                 // （原为内联 isColorLight 推导 ⇒ 三套并存之一）
                                 tint = contrastOn(androidx.compose.ui.graphics.Color(preset)),
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }

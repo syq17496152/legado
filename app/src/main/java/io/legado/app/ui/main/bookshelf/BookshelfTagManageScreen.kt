@@ -62,6 +62,7 @@ import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.widget.compose.toMiuixPalette
+import io.legado.app.ui.widget.components.AppTagNavChip
 import androidx.compose.material3.MaterialTheme
 import io.legado.app.ui.theme.bodyTertiary
 import io.legado.app.ui.theme.subtitleLarge
@@ -664,24 +665,22 @@ private fun BookTagAssignmentDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SelectionFilterChip(
+                // R16 / tasks 16.6：三态筛选 = 小药丸轨（AppTagNavChip），等宽布局保持不变
+                AppTagNavChip(
                     text = stringResource(R.string.bookshelf_tag_filter_all),
                     selected = filter == BookSelectionFilter.All,
-                    palette = palette,
                     modifier = Modifier.weight(1f),
                     onClick = { filter = BookSelectionFilter.All }
                 )
-                SelectionFilterChip(
+                AppTagNavChip(
                     text = stringResource(R.string.bookshelf_tag_filter_selected),
                     selected = filter == BookSelectionFilter.Selected,
-                    palette = palette,
                     modifier = Modifier.weight(1f),
                     onClick = { filter = BookSelectionFilter.Selected }
                 )
-                SelectionFilterChip(
+                AppTagNavChip(
                     text = stringResource(R.string.bookshelf_tag_filter_unselected),
                     selected = filter == BookSelectionFilter.Unselected,
-                    palette = palette,
                     modifier = Modifier.weight(1f),
                     onClick = { filter = BookSelectionFilter.Unselected }
                 )
@@ -784,22 +783,3 @@ private fun BookTagAssignmentDialog(
     }
 }
 
-@Composable
-private fun SelectionFilterChip(
-    text: String,
-    selected: Boolean,
-    palette: io.legado.app.ui.widget.compose.LegadoMiuixPalette,
-    modifier: Modifier,
-    onClick: () -> Unit
-) {
-    LegadoMiuixChoiceRow(
-        text = text,
-        selected = selected,
-        palette = palette,
-        onClick = onClick,
-        modifier = modifier,
-        minHeight = 36.dp,
-        compact = true,
-        showSelectedMark = false
-    )
-}

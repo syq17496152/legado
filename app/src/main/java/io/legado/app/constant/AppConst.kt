@@ -22,6 +22,10 @@ object AppConst {
     const val channelIdAiTask = "channel_ai_task"
     // add-dlna-cast：投屏会话通知渠道（前台服务保活）
     const val channelIdCast = "channel_cast"
+    // R29.1：备份/订阅刷新/自动任务各自独立渠道（用户可单独关闭，不允许各专题私建 ID）
+    const val channelIdRssUpdate = "channel_rss_update"
+    const val channelIdBackup = "channel_backup"
+    const val channelIdAutoTask = "channel_auto_task"
 
     const val UA_NAME = "User-Agent"
 

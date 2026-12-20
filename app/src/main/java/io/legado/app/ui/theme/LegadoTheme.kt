@@ -10,12 +10,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.eink.EinkVisual
 import io.legado.app.help.eink.EinkVisualPolicy
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.rememberThemeFontFamilies
+import io.legado.app.lib.theme.themeUiPalette
 import io.legado.app.lib.theme.withThemeFontFamilies
 import io.legado.app.ui.widget.components.ThemeSpec
 import io.legado.app.ui.widget.components.toM3Scheme
@@ -77,6 +79,55 @@ val Typography.headlineSmallX: TextStyle get() = TextStyle(fontSize = 21.sp)
 val Typography.titleLargeX: TextStyle get() = TextStyle(fontSize = 22.sp)
 
 /**
+ * 语义字级扩展（P2 4.1 · 依据 `ui-standards/type-scale.md`）。
+ *
+ * 改前问题：页面大标题 / 区块标题 / 行标题 / 行副标题四处各自挑字号（24/18/15/12 与 20/13/16/13 并存），
+ * 同一屏内「设置页标题比书架页小」之类的不一致由此而来。这里给出 4 个语义级 + 1 个数字级，
+ * **不改动 `titleLarge`**（顶栏仍 20sp，避免影响存量 View/Compose 同屏对齐）。
+ *
+ * 行高一律用 em 比例（字体缩放时行高同步放大，不裁切）；数字级挂 `tnum` 等宽，
+ * 避免「阅读时长 12:03 → 11:59」跳动时宽度抖动。
+ */
+val Typography.pageTitle: TextStyle
+    get() = TextStyle(
+        fontSize = 24.sp,
+        lineHeight = 1.33.em,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.3).sp
+    )
+
+val Typography.sectionTitle: TextStyle
+    get() = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 1.54.em,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.2.sp
+    )
+
+val Typography.rowTitle: TextStyle
+    get() = TextStyle(
+        fontSize = 16.sp,
+        lineHeight = 1.375.em,
+        fontWeight = FontWeight.Medium
+    )
+
+val Typography.rowSubtitle: TextStyle
+    get() = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 1.38.em,
+        fontWeight = FontWeight.Normal
+    )
+
+/** 数字（计数/时长/进度）：等宽 + 中等字重，防止数值变化时布局抖动（C3） */
+val Typography.numeric: TextStyle
+    get() = TextStyle(
+        fontSize = 15.sp,
+        lineHeight = 1.33.em,
+        fontWeight = FontWeight.Medium,
+        fontFeatureSettings = "tnum"
+    )
+
+/**
  * CT-F-03 / 8F.3.2：墨水屏视觉降级参数的下发通道。
  *
  * 默认值 = 常态（与改前一致），因此**未接入**的宿主零行为变化。
@@ -104,12 +155,16 @@ fun LegadoTheme(
     val bgColor = ThemeStore.backgroundColor(context)
     val textPrimaryColor = ThemeStore.textColorPrimary(context)
     val textSecondaryColor = ThemeStore.textColorSecondary(context)
+    // R40.5：主题包中性面锚点（显式配置了卡片面时，M3 弹层容器跟随主题包而非仅由 backgroundColor 推导）
+    val uiPalette = context.themeUiPalette()
+    val surfaceAnchor = uiPalette.cardColor.takeIf { uiPalette.hasCustomCardColor }
+    val surfaceVariantAnchor = uiPalette.tabBackgroundColor.takeIf { uiPalette.hasCustomCardColor }
 
     val isLight = !isNightTheme && ColorUtils.isColorLight(bgColor)
 
     val colorScheme = remember(
         themeVersion, isNightTheme, primaryColorValue, accentColor, bgColor,
-        textPrimaryColor, textSecondaryColor
+        textPrimaryColor, textSecondaryColor, surfaceAnchor, surfaceVariantAnchor
     ) {
         ThemeSpec(
             primary = Color(accentColor),
@@ -118,7 +173,9 @@ fun LegadoTheme(
             background = Color(bgColor),
             textPrimary = Color(textPrimaryColor),
             textSecondary = Color(textSecondaryColor),
-            isLight = isLight
+            isLight = isLight,
+            surfaceAnchor = surfaceAnchor?.let { Color(it) },
+            surfaceVariantAnchor = surfaceVariantAnchor?.let { Color(it) }
         ).toM3Scheme()
     }
 

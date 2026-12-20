@@ -50,8 +50,9 @@ import io.legado.app.ui.widget.compose.rememberAppManagementPalette
  * 书库存储管理页 Compose 受控组件（L-B15 枝叶页，S2 列表族）。
  *
  * 顶部 MetricGrid 统计卡（总量 + 分项数）+ 分项存储行（名称/大小/路径 + 清除按钮），
- * 弹窗全部在组件内管理：详情（AppTextDialog）、清除确认（ConfirmDialog）、
- * 清空全部确认（ConfirmDialog）；确认动作上抛宿主执行。
+ * 弹窗全部在组件内管理：详情（AppTextDialog）、清除确认（ConfirmDialog）；
+ * R24.3：一键清理改为宿主先做 dry-run（[clearPlanText] 非空时展示「类别 + 总大小」确认弹窗），
+ * 确认动作上抛宿主执行。
  */
 data class StorageManageDisplayItem(
     val name: String,
@@ -67,16 +68,19 @@ fun StorageManageScreen(
     totalSize: String,
     isLoading: Boolean,
     loadError: String?,
+    /** R24.3：dry-run 预估文案；非空即展示一键清理确认弹窗 */
+    clearPlanText: String?,
     onBack: () -> Unit,
     onItemClick: (Int) -> Unit,
     onDeleteConfirm: (Int) -> Unit,
+    onClearAllRequest: () -> Unit,
     onClearAllConfirm: () -> Unit,
+    onDismissClearPlan: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var detailIndex by remember { mutableStateOf<Int?>(null) }
     var deleteIndex by remember { mutableStateOf<Int?>(null) }
-    var clearAllVisible by remember { mutableStateOf(false) }
 
     // followup F5：统一管理族壳（AppManagementScaffold 平移，删页内自绘 GlassTopAppBar）
     val palette = rememberAppManagementPalette()
@@ -89,7 +93,8 @@ fun StorageManageScreen(
         MenuAction(
             icon = Icons.Default.DeleteSweep,
             title = stringResource(R.string.clear_all_cache),
-            onClick = { clearAllVisible = true }
+            // R24.3：先向宿主请求 dry-run 预估，不直接删（确认弹窗由 clearPlanText 驱动）
+            onClick = onClearAllRequest
         )
     )
 
@@ -215,19 +220,16 @@ fun StorageManageScreen(
         )
     }
 
-    // 清空全部确认
-    if (clearAllVisible) {
+    // 一键清理 dry-run 确认（R24.3：列出将清理的类别与总大小，确认后才执行）
+    clearPlanText?.let { planText ->
         ConfirmDialog(
             title = stringResource(R.string.clear_all_cache),
-            text = stringResource(R.string.clear_all_cache_confirm),
+            text = planText,
             confirmText = stringResource(R.string.ok),
             cancelText = stringResource(R.string.cancel),
             destructive = true,
-            onConfirm = {
-                clearAllVisible = false
-                onClearAllConfirm()
-            },
-            onDismiss = { clearAllVisible = false }
+            onConfirm = onClearAllConfirm,
+            onDismiss = onDismissClearPlan
         )
     }
 }

@@ -46,7 +46,7 @@
     <string name="folder_mosaic_size">Folder mosaic</string>
     <string name="folder_auto_name_prefix">Folder</string>
     <string name="folder_drag_hint">Long press to edit, drag icons to merge</string>
-    <string name="folder_delete">Delete folder</string>
+    <string name="folder_delete">Dissolve folder</string>
     <string name="folder_tile_fallback">S</string>
     <string name="folder_drop_done">Folder updated</string>
     <string name="folder_undo">Undo</string>

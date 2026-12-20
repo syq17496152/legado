@@ -50,6 +50,10 @@ class LegadoGlideModule : AppGlideModule() {
                 .setArrayPoolSize(1024 * 1024)
                 .setMaxSizeMultiplier(0.18f)
                 .setLowMemoryMaxSizeMultiplier(0.12f)
+        } else {
+            // 图片画布 / 大图模式提速（rss-image-distortion-fix 迭代2）：内存缓存屏数 2 → 4，
+            // 减少滚动/切页时已解码位图被挤出缓存而反复重解码；小内存设备维持上方 1 屏保守配置。
+            calculatorBuilder.setMemoryCacheScreens(4f)
         }
         val calculator = calculatorBuilder.build()
         val bitmapPoolSize = if (MemoryPressure.isSmallHeap) {

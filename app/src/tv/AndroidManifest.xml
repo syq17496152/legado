@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  TV 变体 Manifest（tv-client-20261207 Phase 1）
+  - 声明 TV 特性（touchscreen=false / leanback=false），MiTV4 等无触摸设备可安装
+  - 移除手机主入口 WelcomeActivity 的 LAUNCHER 过滤器，改由 TvMainActivity 承担
+  - 同时注册 LEANBACK_LAUNCHER（TV 桌面）与 LAUNCHER（部分盒子仅识别后者）
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.faketouch"
+        android:required="false" />
+
+    <application android:banner="@drawable/tv_banner">
+
+        <!-- 移除手机主入口的桌面过滤器（activity 本身保留，避免类引用缺失） -->
+        <activity android:name=".ui.welcome.WelcomeActivity">
+            <intent-filter tools:node="remove">
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- TV 唯一入口 -->
+        <activity
+            android:name=".tv.ui.TvMainActivity"
+            android:configChanges="locale|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

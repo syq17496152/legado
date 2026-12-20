@@ -84,6 +84,7 @@ import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.components.TopBarActionRow
 import io.legado.app.constant.EventBus
+import io.legado.app.service.kernel.AppSettingsKernel
 import io.legado.app.help.AppCloudStorage
 import io.legado.app.help.config.AppearanceKitManager
 import io.legado.app.help.config.AppConfig
@@ -121,6 +122,7 @@ import io.legado.app.utils.postEvent
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import io.legado.app.ui.widget.components.AppShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -461,6 +463,22 @@ class NavigationBarManageActivity : BaseActivity<ViewBinding>(), ColorPickerDial
     private fun loadPackages() {
         val version = ++loadVersion
         lifecycleScope.launch {
+            // R43.5 两段式：先展示本地快照（本地包 + 远端缓存，不联网），首屏不等远端 4s 超时
+            val snapshot = kotlin.runCatching {
+                withContext(Dispatchers.IO) {
+                    NavigationBarIconConfig.loadSnapshot(isNightMode, cloudContainerId, CLOUD_SCOPE)
+                }
+            }.getOrNull()
+            if (snapshot != null && version == loadVersion && !isFinishing && !isDestroyed) {
+                entriesState = snapshot
+                activeDirNameState = NavigationBarIconConfig.activeDirName(isNightMode)
+                summaryTextState = if (snapshot.size <= 1) {
+                    getString(R.string.navigation_bar_package_empty)
+                } else {
+                    getString(R.string.navigation_bar_package_summary)
+                }
+            }
+            // 后台刷新远端并合并
             kotlin.runCatching {
                 withContext(Dispatchers.IO) {
                     NavigationBarIconConfig.loadEntries(isNightMode, includeRemote = true, cloudContainerId, CLOUD_SCOPE)
@@ -476,7 +494,9 @@ class NavigationBarManageActivity : BaseActivity<ViewBinding>(), ColorPickerDial
                 }
             }.onFailure {
                 if (version != loadVersion || isFinishing || isDestroyed) return@onFailure
-                summaryTextState = it.localizedMessage.orEmpty()
+                if (entriesState.isEmpty()) {
+                    summaryTextState = it.localizedMessage.orEmpty()
+                }
             }
         }
     }
@@ -587,6 +607,22 @@ class NavigationBarManageActivity : BaseActivity<ViewBinding>(), ColorPickerDial
                 }
             )
             if (config.layoutMode != "sidebar") {
+                // 2026-12-13 用户裁定：图标下文字改为**开关**，默认关闭（保持改造前 icon-only 观感）。
+                add(
+                    NavBarEditRow(
+                        getString(R.string.bottom_bar_show_labels),
+                        if (AppConfig.bottomBarShowLabels) {
+                            getString(R.string.enable)
+                        } else {
+                            getString(R.string.disable)
+                        }
+                    ) {
+                        // G-77：UI 只经内核写偏好；开关切换后通知主壳重建底栏（高度/字标/玻璃一并重算）
+                        AppSettingsKernel.bottomBarShowLabelsSave(!AppConfig.bottomBarShowLabels)
+                        postEvent(EventBus.NAVIGATION_BAR_CHANGED, AppConfig.isNightTheme)
+                        refreshEditDialog()
+                    }
+                )
                 if (config.layoutMode == "floating") {
                     add(
                         NavBarEditRow(getString(R.string.bottom_bar_material_mode), effectModeLabel(config.effectMode)) {
@@ -1373,7 +1409,7 @@ private fun NavBarMiniPreview(state: NavBarPreviewState, palette: AppManagementP
             .fillMaxWidth()
             .height(84.dp)
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(AppShapes.rounded(10))
             .background(palette.settings.page)
             .semantics { contentDescription = previewLabel }
     ) {
@@ -1389,7 +1425,7 @@ private fun NavBarMiniPreview(state: NavBarPreviewState, palette: AppManagementP
                     )
                     .width(50.dp)
                     .fillMaxHeight(),
-                shape = RoundedCornerShape(16.dp),
+                shape = AppShapes.rounded(16),
                 baseColor = baseColor,
                 highlight = highlight,
                 stroke = stroke,
@@ -1420,7 +1456,7 @@ private fun NavBarMiniPreview(state: NavBarPreviewState, palette: AppManagementP
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
                     .height(52.dp),
-                shape = RoundedCornerShape(26.dp),
+                shape = AppShapes.rounded(26),
                 baseColor = baseColor,
                 highlight = highlight,
                 stroke = stroke,
@@ -1599,8 +1635,9 @@ class NavigationBarEditDialog : ComposeDialogFragment() {
                                                         iv.setImageDrawable(preview.drawable)
                                                     },
                                                     modifier = Modifier
-                                                        .size(44.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
+                                                        // R19.1：可点预览位 44dp -> 48dp（达标最小交互热区）
+                                                        .size(48.dp)
+                                                        .clip(AppShapes.Chip)
                                                         .clickable(onClick = preview.onClick)
                                                 )
                                                 Spacer(modifier = Modifier.width(8.dp))

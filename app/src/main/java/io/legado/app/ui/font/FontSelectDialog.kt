@@ -480,7 +480,8 @@ private fun FontItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        color = palette.surfaceVariant,
+        // AD-08：行底走「次级表面」rowSurface（主题包 tabBackgroundColor），不挪用 mutedColor
+        color = palette.rowSurface,
         contentColor = palette.primaryText,
         cornerRadius = palette.actionRadius ?: 9.dp,
         insidePadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
@@ -518,7 +519,7 @@ private fun FontItemRow(
                     imageVector = Icons.Filled.Check,
                     contentDescription = null,
                     tint = palette.accent,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

@@ -29,6 +29,9 @@ import io.legado.app.constant.AppConst.channelIdReadAloud
 import io.legado.app.constant.AppConst.channelIdWeb
 import io.legado.app.constant.AppConst.channelIdAiTask
 import io.legado.app.constant.AppConst.channelIdCast
+import io.legado.app.constant.AppConst.channelIdRssUpdate
+import io.legado.app.constant.AppConst.channelIdBackup
+import io.legado.app.constant.AppConst.channelIdAutoTask
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
@@ -57,9 +60,11 @@ import io.legado.app.help.RuleBigDataHelp
 import io.legado.app.help.http.HttpTempFileStore
 import io.legado.app.help.memory.MemoryGovernor
 import io.legado.app.help.memory.PixelBudget
+import io.legado.app.help.perf.StartupTrace
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppearanceKitManager
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.config.ThemeConfig.applyDayNight
@@ -227,6 +232,9 @@ class App : Application(), WorkConfiguration.Provider {
             // 子进程（quickjs 沙箱 / 网页登录）只承载单一职责：不初始化 DB/通知/网络/CrashHandler
             return
         }
+        // R20.1 冷启动打点（debug 变体输出 logcat/Trace，release 空实现）
+        StartupTrace.mark("app.onCreate.enter")
+        StartupTrace.begin("app.onCreate")
         // 预取闸门（review P0-1）：维护进程前后台状态，后台/锁屏时停止分片预取
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
@@ -256,7 +264,49 @@ class App : Application(), WorkConfiguration.Provider {
         // 的存量用户**误判为首装，进而强制切夜间 + 改顶栏样式（灾难性覆盖用户主题）。
         // 标志位由 ThemeRuntimeKeys.migrateThemeFirstInstallFlag 在 attachBaseContext 幂等迁移。
         val firstInstallDarkPurple = getPrefBoolean(PreferKey.themeFirstInstallDone, false)
-        if (firstInstallDarkPurple) {
+        // set-fresh-install-defaults-20261220：全新安装（versionCode==0 且未写首装默认）默认主题改为
+        // 「流光幻境」夜间模式，由 IO 阶段套件预置后一次性自动套用；此处跳过暗夜紫同步配色预设，
+        // 避免首帧闪暗夜紫与脏写入。存量未自定义默认外观用户由下方 R2 一次性迁移接管；
+        // 已自选主题/套件/外观结构的存量用户原样保留（仍走原暗夜紫/自定义路径）。
+        val freshInstallNow = LocalConfig.versionCode == 0L &&
+            !getPrefBoolean(PreferKey.uiFreshDefaultsApplied, false)
+        // set-fresh-install-defaults-20261220 R2：存量安装（versionCode>0）若仍处于未自定义的默认外观
+        // （旧默认暗夜紫或从未配置主题/套件/顶栏/底栏/导航栏），本次升级一次性迁移为「流光幻境 + 夜间」：
+        // 写夜间模式 + 待套用流光套件标记并清掉一次性自动套用保护，由 IO 阶段执行一次套用；记迁移标记防重入。
+        // 已自选主题/套件/外观结构的用户不满足判据，原样保留其配置。
+        val legacyFlowMigrate = !freshInstallNow &&
+            LocalConfig.versionCode != 0L &&
+            AppearanceKitManager.shouldMigrateLegacyDefaultsToFlowImage(
+                alreadyMigrated = getPrefBoolean(PreferKey.uiLegacyFlowDefaultMigrated, false),
+                signals = AppearanceKitManager.LegacyFlowDefaultSignals(
+                    currentKitId = getPrefString(PreferKey.currentAppearanceKitId),
+                    dayThemeName = getPrefString(PreferKey.dThemeName),
+                    nightThemeName = getPrefString(PreferKey.dNThemeName),
+                    themeMode = getPrefString(PreferKey.themeMode),
+                    mainLayoutPreset = getPrefString(PreferKey.mainLayoutPreset),
+                    bottomBarLayoutMode = getPrefString(PreferKey.bottomBarLayoutMode),
+                    bottomBarEffectMode = getPrefString(PreferKey.bottomBarEffectMode),
+                    bottomBarShowLabels = if (appCtx.defaultSharedPreferences.contains(PreferKey.bottomBarShowLabels)) {
+                        getPrefBoolean(PreferKey.bottomBarShowLabels, true)
+                    } else {
+                        null
+                    },
+                    dayTopBarPackage = getPrefString(PreferKey.topBarPackageDay),
+                    nightTopBarPackage = getPrefString(PreferKey.topBarPackageNight),
+                    dayNavigationBarPackage = getPrefString(PreferKey.navigationBarPackageDay),
+                    nightNavigationBarPackage = getPrefString(PreferKey.navigationBarPackageNight)
+                )
+            )
+        if (legacyFlowMigrate) {
+            // 注意：必须显式 .apply() 提交 Editor；`.edit().apply { ... }` 会命中 Kotlin 作用域函数而不落盘。
+            appCtx.defaultSharedPreferences.edit()
+                .putString(PreferKey.themeMode, "2")
+                .putBoolean(PreferKey.uiFreshFlowKitPending, true)
+                .putBoolean(PreferKey.appearanceKitAutoApplyDone, false)
+                .putBoolean(PreferKey.uiLegacyFlowDefaultMigrated, true)
+                .apply()
+        }
+        if (firstInstallDarkPurple && !freshInstallNow && !legacyFlowMigrate) {
             // T12（theme-arch-gap）：字面量换 DARK_PURPLE_THEME_NAME 常量
             // theme-fontscale-daynight AD-03：改读代码内置配置（历史 themeConfig.json 资产已移除）
             val purple = AppearanceKitManager.darkPurpleNightConfig()
@@ -281,6 +331,7 @@ class App : Application(), WorkConfiguration.Provider {
         }
         io.legado.app.help.config.FreshInstallDefaults.ensureApplied(this) // AD-06/3.3+4.1 首装默认（须在 applyDayNightInit 前）
         applyDayNightInit(this)
+        StartupTrace.mark("app.afterDayNight")
         registerActivityLifecycleCallbacks(LifecycleHelp)
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(AppConfig)
         // P0-S4 类导入策略灰度：注册类访问观察者（modules 层回调解耦 AppLog，D13）
@@ -298,16 +349,20 @@ class App : Application(), WorkConfiguration.Provider {
         // B13 内存压力监控：注册降级回调 + 启动定时轮询
         MemoryPressure.setTrimCallback(::trimAppMemory)
         startMemoryPressureMonitor()
+        StartupTrace.end("app.onCreate")
         Coroutine.async(executeContext = IO) {
+            StartupTrace.mark("app.io.enter")
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")
             LogUtils.logDeviceInfo()
             //预下载Cronet so
             Cronet.preDownload()
+            StartupTrace.mark("app.io.cronetPreDownload")
             // P0-ANR-fix(2026-07-31): 后台预初始化 cronetEngine，避免主线程 lazy 触发导致 ANR
             // 铁证: cronetEngine lazy 在主线程触发 syncEnsureSoFile+manualLoad+build 耗时>5s 导致 ANR
             // 修复: App启动时在IO线程预触发 cronetEngine lazy，后续主线程访问直接返回已初始化实例
             io.legado.app.lib.cronet.preInitCronetEngine()
+            StartupTrace.mark("app.io.cronetInit")
             // FR-2: 启动时预热 DoH 服务器（探测延迟+选择更优为主），提前初始化 dohClients
             io.legado.app.help.http.DohDns.preheatDohServers()
             createNotificationChannels()
@@ -328,6 +383,7 @@ class App : Application(), WorkConfiguration.Provider {
             URL.setURLStreamHandlerFactory(ObsoleteUrlFactory(okHttpClient))
             launch { installGmsTlsProvider(appCtx) }
             initRhino()
+            StartupTrace.mark("app.io.rhino")
             //初始化封面
             BookCover.toString()
             //清除过期数据
@@ -336,17 +392,23 @@ class App : Application(), WorkConfiguration.Provider {
                 val clearTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
                 appDb.searchBookDao.clearExpired(clearTime)
             }
-            // W4-5.10：启动清理各步独立降级 —— 单步失败（如本地文件/偏好损坏）不得拖垮整个启动
-            runStartupCleanups(
-                ruleBigData = { RuleBigDataHelp.clearInvalid() },
-                bookCache = { BookHelp.clearInvalidCache() },
-                ttsSweep = { sweepTtsCacheOnStartup() },
-                backupCache = { Backup.clearCache() },
-                readConfigBg = { ReadBookConfig.clearBgAndCache() }
-            )
-            // N-09：书架搜索索引回填（升级/首次安装后，按字切分重建 book_search_fts）
-            kotlin.runCatching {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            // R20.2⑥：清理类任务与首帧争抢 CPU/IO —— 延后 STARTUP_CLEANUP_DEFER_MS 再执行（仍在 IO 协程内）。
+            // 护栏：Cronet/Rhino/DoH 等首屏前置项保留在原位（禁止移回主线程，见上方 ANR 铁证注释），
+            // 此处只后置「启动清理」与「书架搜索索引回填」。
+            launch {
+                kotlinx.coroutines.delay(STARTUP_CLEANUP_DEFER_MS)
+                // W4-5.10：启动清理各步独立降级 —— 单步失败（如本地文件/偏好损坏）不得拖垮整个启动
+                StartupTrace.mark("app.io.cleanups.begin")
+                runStartupCleanups(
+                    ruleBigData = { RuleBigDataHelp.clearInvalid() },
+                    bookCache = { BookHelp.clearInvalidCache() },
+                    ttsSweep = { sweepTtsCacheOnStartup() },
+                    backupCache = { Backup.clearCache() },
+                    readConfigBg = { ReadBookConfig.clearBgAndCache() }
+                )
+                StartupTrace.mark("app.io.cleanups.end")
+                // N-09：书架搜索索引回填（升级/首次安装后，按字切分重建 book_search_fts）
+                kotlin.runCatching {
                     io.legado.app.help.book.BookSearchIndexer.ensureIndexed()
                 }
             }
@@ -378,17 +440,46 @@ class App : Application(), WorkConfiguration.Provider {
             }.onFailure {
                 AppLog.put("注册暗夜紫主题包失败\n${it.localizedMessage}", it)
             }
+            // builtin-image-theme-package-20261209 / set-fresh-install-defaults-20261220：
+            // 专属「流光幻境」图主题套装首启幂等预置；全新安装由首装待套用标记驱动一次性自动套用。
+            // 必须先于暗夜紫自动套用块执行，避免全新安装被暗夜紫抢占。
+            runCatching {
+                val flowKit = AppearanceKitManager.ensureFlowImageThemeKitSeeded()
+                    ?: AppearanceKitManager.findStoredKitById(AppearanceKitManager.FLOW_IMAGE_KIT_ID)
+                val autoApplied = getPrefBoolean(PreferKey.appearanceKitAutoApplyDone, false)
+                val pending = getPrefBoolean(PreferKey.uiFreshFlowKitPending, false)
+                if (flowKit != null &&
+                    AppearanceKitManager.shouldAutoApplyFlowImageKitOnce(pending, autoApplied)
+                ) {
+                    AppearanceKitManager.apply(appCtx, flowKit.toAppearanceKit())
+                    appCtx.putPrefBoolean(PreferKey.uiFreshFlowKitPending, false)
+                    appCtx.putPrefBoolean(PreferKey.appearanceKitAutoApplyDone, true)
+                } else if (flowKit == null && pending &&
+                    getPrefBoolean(PreferKey.uiLegacyFlowDefaultMigrated, false)
+                ) {
+                    // 存量默认外观迁移但流光套件不可用：清待套用；未配置主题的存量用户回退暗夜紫首装路径，
+                    // 其余已套用旧默认套件的用户保持现状（置一次性标记避免暗夜紫重复处理）。
+                    appCtx.putPrefBoolean(PreferKey.uiFreshFlowKitPending, false)
+                    if (!firstInstallDarkPurple) {
+                        appCtx.putPrefBoolean(PreferKey.appearanceKitAutoApplyDone, true)
+                    }
+                }
+            }.onFailure {
+                AppLog.put("预置/套用流光幻境图主题套件失败\n${it.localizedMessage}", it)
+            }
             // F-暗夜紫外观套件：确保「主题包+专属紫调顶栏包+外观套件索引」就绪；首装**一次性**自动套用整套。
             // 2026-09-24 主题设置体系失守修复：原判据仅 `firstInstallDarkPurple`，而该值语义是
             // 「本机为全新安装」（迁移后**长期为 true**，并非「已完成首装」）⇒ 每次启动都重复
             // `apply(kit)`，把用户此后选择的主题 / 外观套件 / 主页布局 preset / 顶栏包**静默还原**
             // （实测：注入的面 token 重启后被改回套件值、`mainLayoutPreset` 与 `defaultTopBarStyle`
             // 被改回 regular）。故追加一次性标记 `appearanceKitAutoApplyDone`。
+            // set-fresh-install-defaults-20261220：全新安装待套用流光幻境期间不触发暗夜紫自动套用。
             runCatching {
+                val flowPending = getPrefBoolean(PreferKey.uiFreshFlowKitPending, false)
                 AppearanceKitManager.ensureDarkPurpleKit()?.let { kit ->
                     val autoApplied = getPrefBoolean(PreferKey.appearanceKitAutoApplyDone, false)
                     val shouldApply = AppearanceKitManager.shouldAutoApplyDarkPurpleKitOnce(
-                        isFreshInstall = firstInstallDarkPurple,
+                        isFreshInstall = firstInstallDarkPurple && !flowPending,
                         alreadyAutoApplied = autoApplied
                     )
                     if (shouldApply) {
@@ -405,6 +496,49 @@ class App : Application(), WorkConfiguration.Provider {
             }.onFailure {
                 AppLog.put("预置磨砂玻璃晨昏套件失败\n${it.localizedMessage}", it)
             }
+            // R41.4：「新春纳福」新年主题套件（日/夜主题+底图+4栏图标+封面合集）首启幂等预置（仅注入列表，不自动套用）
+            runCatching {
+                AppearanceKitManager.ensureNewYearKitSeeded()
+            }.onFailure {
+                AppLog.put("预置新春纳福主题套件失败\n${it.localizedMessage}", it)
+            }
+            // ui-micro-defect-audit-202610：存量流光幻境包清理亮描边（一次性；必须在上面的预置之后）
+            runCatching {
+                AppearanceKitManager.migrateFlowImageBorderOnce()
+            }.onFailure {
+                AppLog.put("迁移流光幻境描边失败\n${it.localizedMessage}", it)
+            }
+            // R40：存量流光幻境套件补写默认悬浮底栏预设（一次性；必须在上面的预置之后）
+            runCatching {
+                AppearanceKitManager.migrateFlowImagePresetOnce()
+            }.onFailure {
+                AppLog.put("迁移流光幻境套件预设失败\n${it.localizedMessage}", it)
+            }
+            // R40：存量流光幻境配色按底图重配（一次性、精确签名匹配）
+            runCatching {
+                AppearanceKitManager.migrateFlowImagePaletteOnce()
+            }.onFailure {
+                AppLog.put("迁移流光幻境配色失败\n${it.localizedMessage}", it)
+            }
+            // R41.1：存量暗夜紫 mutedColor 语义/对比度修复（一次性、精确签名匹配）
+            runCatching {
+                AppearanceKitManager.migrateDarkPurplePaletteOnce()
+            }.onFailure {
+                AppLog.put("迁移暗夜紫配色失败\n${it.localizedMessage}", it)
+            }
+            // R41.3：存量磨砂晨昏套件配色/底图组精修（一次性、旧签名匹配）
+            runCatching {
+                AppearanceKitManager.migrateFrostedThemeOnce()
+            }.onFailure {
+                AppLog.put("迁移磨砂主题配色失败\n${it.localizedMessage}", it)
+            }
+            // R44：五套内置主题底栏身份一次性迁移（按当前生效主题同步底栏规范，幂等）
+            runCatching {
+                AppearanceKitManager.ensureThemeBottomBarSpecsMigrated()
+            }.onFailure {
+                AppLog.put("迁移内置主题底栏规范失败\n${it.localizedMessage}", it)
+            }
+            StartupTrace.mark("app.io.done")
         }
     }
 
@@ -423,6 +557,7 @@ class App : Application(), WorkConfiguration.Provider {
             super.attachBaseContext(base)
             return
         }
+        StartupTrace.mark("app.attachBase.enter")
         runCatching {
             ThemeRuntimeKeys.migrateLegacyNightValues(base)
             ThemeRuntimeKeys.migrateThemeFirstInstallFlag(base)
@@ -431,6 +566,7 @@ class App : Application(), WorkConfiguration.Provider {
             ThemeRuntimeKeys.migrateAppearanceKitAutoApplyFlag(base)
         }
         super.attachBaseContext(AppContextWrapper.wrap(base))
+        StartupTrace.mark("app.attachBase.exit")
     }
 
     /**
@@ -718,6 +854,40 @@ class App : Application(), WorkConfiguration.Provider {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
 
+        // R29.1：订阅更新（默认重要度，用户可关）/ 备份恢复（低打扰）/ 自动任务（默认重要度）
+        val rssUpdateChannel = NotificationChannel(
+            channelIdRssUpdate,
+            getString(R.string.notification_channel_rss_update),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            enableLights(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
+        val backupChannel = NotificationChannel(
+            channelIdBackup,
+            getString(R.string.notification_channel_backup),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            enableLights(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
+        val autoTaskChannel = NotificationChannel(
+            channelIdAutoTask,
+            getString(R.string.notification_channel_auto_task),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            enableLights(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
         //向notification manager 提交channel
         notificationManager.createNotificationChannels(
             listOf(
@@ -725,7 +895,10 @@ class App : Application(), WorkConfiguration.Provider {
                 readAloudChannel,
                 webChannel,
                 aiTaskChannel,
-                castChannel
+                castChannel,
+                rssUpdateChannel,
+                backupChannel,
+                autoTaskChannel
             )
         )
     }
@@ -810,6 +983,9 @@ class App : Application(), WorkConfiguration.Provider {
     }
 
     companion object {
+        /** R20.2⑥：启动清理类任务延后时长（等首屏绘制完成，避免与首帧争抢 CPU/IO）。 */
+        private const val STARTUP_CLEANUP_DEFER_MS = 2_000L
+
         init {
             if (BuildConfig.BUILD_DEBUG) {
                 System.setProperty("kotlinx.coroutines.debug", "on")

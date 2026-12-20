@@ -53,6 +53,9 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.IntentData
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.search.SearchHistoryRepository
+import io.legado.app.data.entities.SearchKeyword
+import io.legado.app.ui.book.search.SearchInputHelpScreen
 import io.legado.app.lib.theme.Selector
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.bottomBackground
@@ -75,6 +78,8 @@ import io.legado.app.utils.postEvent
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -121,6 +126,9 @@ class SearchContentActivity :
     private var initJob: Job? = null
     // search-content-compose 壳层化：Compose 顶栏状态（搜索词/菜单）
     private var composeSearchQuery by mutableStateOf("")
+    /** R23.3：正文搜索历史（scene=CONTENT，唯一读写口 SearchHistoryRepository） */
+    private var historyKeywords by mutableStateOf<List<SearchKeyword>>(emptyList())
+    private var historyFlowJob: Job? = null
     private var menuExpanded by mutableStateOf(false)
     private val searchFocusRequester = FocusRequester()
     // F77：命中分布（≥2 章时顶栏出现「分布」入口 → 按章直达）
@@ -147,6 +155,7 @@ class SearchContentActivity :
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         initComposeContent()
+        observeSearchHistory()
         val searchResultList = IntentData.get<List<SearchResult>>("searchResultList")
         val position = intent.getIntExtra("searchResultIndex", 0)
         val noSearchResult = searchResultList == null
@@ -260,23 +269,50 @@ class SearchContentActivity :
                                 scrollRequest = -1
                             }
                         }
-                        SearchContentResultList(
-                            items = resultItems,
-                            listState = listState,
-                            textColorHex = textColorHex,
-                            accentColorHex = accentColorHex,
-                            durChapterIndex = durChapterIndex,
-                            onItemClick = { index ->
-                                resultItems.getOrNull(index)?.let { result ->
-                                    if (result.query.isNotBlank()) openSearchResult(result, index)
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        ComposeLazyListFastScroller(
-                            state = listState,
-                            modifier = Modifier.align(Alignment.CenterEnd)
-                        )
+                        // R23.3：未输入且无结果时展示正文搜索历史（与书源/订阅共用同一数据源与交互）
+                        if (composeSearchQuery.isBlank() && resultItems.isEmpty() && !progressLoading) {
+                            SearchInputHelpScreen(
+                                bookshelfBooks = emptyList(),
+                                historyKeywords = historyKeywords,
+                                onBookClick = {},
+                                onHistoryClick = { word ->
+                                    composeSearchQuery = word
+                                    startContentSearch(word)
+                                },
+                                onHistoryDelete = { keyword ->
+                                    lifecycleScope.launch(IO) {
+                                        SearchHistoryRepository.delete(
+                                            SearchHistoryRepository.Scene.CONTENT,
+                                            keyword
+                                        )
+                                    }
+                                },
+                                onClearHistory = {
+                                    lifecycleScope.launch(IO) {
+                                        SearchHistoryRepository.clear(SearchHistoryRepository.Scene.CONTENT)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            SearchContentResultList(
+                                items = resultItems,
+                                listState = listState,
+                                textColorHex = textColorHex,
+                                accentColorHex = accentColorHex,
+                                durChapterIndex = durChapterIndex,
+                                onItemClick = { index ->
+                                    resultItems.getOrNull(index)?.let { result ->
+                                        if (result.query.isNotBlank()) openSearchResult(result, index)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            ComposeLazyListFastScroller(
+                                state = listState,
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
+                        }
                         AndroidView(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -504,9 +540,26 @@ class SearchContentActivity :
         }
     }
 
+    /** R23.3：订阅正文搜索历史（scene=CONTENT），与书源/订阅历史共用同一仓库，互不串场景。 */
+    private fun observeSearchHistory() {
+        historyFlowJob?.cancel()
+        historyFlowJob = lifecycleScope.launch {
+            SearchHistoryRepository.flowByTime(SearchHistoryRepository.Scene.CONTENT)
+                .catch {
+                    AppLog.put("正文搜索界面获取搜索历史失败\n${it.localizedMessage}", it)
+                }
+                .flowOn(IO)
+                .collect { historyKeywords = it }
+        }
+    }
+
     fun startContentSearch(query: String) {
         // 按章节搜索内容
         if (query.isBlank()) return
+        // R23.3：记录正文搜索历史（磁盘 IO 不占主线程）
+        lifecycleScope.launch(IO) {
+            SearchHistoryRepository.record(SearchHistoryRepository.Scene.CONTENT, query)
+        }
         searchJob?.cancel()
         val gen = ++searchGeneration
         resultItems = emptyList()

@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +28,7 @@ import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -56,6 +59,7 @@ import io.legado.app.help.glide.ImageLoader
 import io.legado.app.ui.theme.ResponsiveColumns
 import io.legado.app.ui.theme.labelXSmall
 import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.widget.compose.appStaggerEnter
 import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.AppSettingSectionTitle
 import io.legado.app.ui.widget.compose.releaseComposeImage
@@ -69,11 +73,42 @@ import java.io.File
  * （门禁 G-02：禁止硬编码颜色，色值全部来自主题配置或 palette）。
  */
 
+/** 套件卡高度（R43：2 列完整卡网格；同时用于网格总高计算公式，避免卡片被截断）。 */
+internal const val KIT_CARD_HEIGHT_DP = 210
+private const val KIT_GRID_SPACING_DP = 8
+
 /** 套件网格行数（向上取整；空列表=0，列数非法按 1 列兜底）。 */
 internal fun kitGridRowCount(itemCount: Int, columns: Int): Int {
     if (itemCount <= 0) return 0
     val safeColumns = if (columns <= 0) 1 else columns
     return (itemCount + safeColumns - 1) / safeColumns
+}
+
+/** R43：套件网格总高度（dp）；空列表为 0。 */
+internal fun kitGridHeightDp(itemCount: Int, columns: Int): Int {
+    val rows = kitGridRowCount(itemCount, columns)
+    if (rows <= 0) return 0
+    return rows * (KIT_CARD_HEIGHT_DP + KIT_GRID_SPACING_DP) - KIT_GRID_SPACING_DP
+}
+
+/**
+ * R43：套件网格列数。手机竖屏（~360dp）也走 2 列以全景展示五套内置套装；
+ * 极窄屏（<300dp，分屏/折叠外屏）或大字号（>1.3，沿用 ResponsiveColumns 阈值防截断）退回 1 列。
+ */
+internal fun kitGridColumns(maxWidthDp: Float, fontScale: Float): Int {
+    if (maxWidthDp < 300f) return 1
+    if (fontScale > ResponsiveColumns.MAX_FONT_SCALE_FOR_TWO) return 1
+    return 2
+}
+
+/** R43：组件标签 key → 文案资源（纯函数，供卡片 chips 与测试）。 */
+internal fun kitTagLabelRes(tag: String): Int = when (tag) {
+    AppearanceKitManager.TAG_THEME -> R.string.decoration_kit_tag_theme
+    AppearanceKitManager.TAG_TOP_BAR -> R.string.decoration_kit_tag_top_bar
+    AppearanceKitManager.TAG_BOTTOM_BAR -> R.string.decoration_kit_tag_bottom_bar
+    AppearanceKitManager.TAG_COVER -> R.string.decoration_kit_tag_cover
+    AppearanceKitManager.TAG_FOLDER -> R.string.decoration_kit_tag_folder
+    else -> R.string.decoration_kit_tag_theme
 }
 
 internal data class KitPreviewData(
@@ -102,11 +137,30 @@ internal data class KitPreviewData(
 
 /** 读取套装预览数据（主题包配置 + 背景图签名 `path:length:lastModified`）。 */
 internal suspend fun buildKitPreview(kit: AppearanceKit): KitPreviewData {
+    return buildKitPreviews(listOf(kit))[kit.id] ?: KitPreviewData.default()
+}
+
+/**
+ * R43.5：批量构造套装预览（IO 内只扫描一次日/夜主题索引并复用，避免 N 套件 × 全目录扫描）。
+ */
+internal suspend fun buildKitPreviews(kits: List<AppearanceKit>): Map<String, KitPreviewData> {
+    if (kits.isEmpty()) return emptyMap()
+    val dayEntries = runCatching { ThemePackageManager.loadLocalOnly(false) }.getOrDefault(emptyList())
+    val nightEntries = runCatching { ThemePackageManager.loadLocalOnly(true) }.getOrDefault(emptyList())
+    return kits.associate { it.id to buildKitPreviewFromEntries(it, dayEntries, nightEntries) }
+}
+
+private fun buildKitPreviewFromEntries(
+    kit: AppearanceKit,
+    dayEntries: List<ThemePackageManager.Entry>,
+    nightEntries: List<ThemePackageManager.Entry>
+): KitPreviewData {
     val binding = kit.binding
     val themeRef = binding?.dayTheme ?: binding?.nightTheme
     val isNight = binding?.dayTheme == null && binding?.nightTheme != null
+    val entries = if (isNight) nightEntries else dayEntries
     val entry = themeRef?.let { ref ->
-        ThemePackageManager.loadLocalOnly(isNight).firstOrNull {
+        entries.firstOrNull {
             it.dirName == ref.dirName || it.packageInfo.name == ref.name
         }
     }
@@ -241,23 +295,23 @@ internal fun AppearanceKitSection(
             }
             return@Column
         }
-        // 8F.7.2 响应式列数：宽屏且字号未放大时 2 列，其余单列；行高按实际列数折算
+        // R43：默认 2 列全景网格（极窄屏/大字号退回 1 列）；网格总高与卡片高度常量单源，避免卡片被截断
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val gridColumns = ResponsiveColumns.columns(
-                maxWidth = maxWidth,
+            val gridColumns = kitGridColumns(
+                maxWidthDp = maxWidth.value,
                 fontScale = LocalDensity.current.fontScale
             )
             LazyVerticalGrid(
                 columns = GridCells.Fixed(gridColumns),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height((kitGridRowCount(kits.size, gridColumns) * 214).dp),
+                    .height(kitGridHeightDp(kits.size, gridColumns).dp),
                 contentPadding = PaddingValues(0.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(KIT_GRID_SPACING_DP.dp),
                 userScrollEnabled = false
             ) {
-                items(kits, key = { it.id }) { kit ->
+                itemsIndexed(kits, key = { _, kit -> kit.id }) { index, kit ->
                     AppearanceKitCard(
                         kit = kit,
                         preview = previews[kit.id] ?: KitPreviewData.default(),
@@ -268,7 +322,9 @@ internal fun AppearanceKitSection(
                             { onEdit(kit) }
                         } else {
                             null
-                        }
+                        },
+                        // T3：卡片按 60ms 递进进场（减弱视觉效果开启时由 AppMotion 归零）
+                        modifier = Modifier.appStaggerEnter(index)
                     )
                 }
             }
@@ -276,7 +332,7 @@ internal fun AppearanceKitSection(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AppearanceKitCard(
     kit: AppearanceKit,
@@ -293,7 +349,7 @@ private fun AppearanceKitCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(if (compact) 150.dp else 206.dp)
+            .height(if (compact) 150.dp else KIT_CARD_HEIGHT_DP.dp)
             .clip(RoundedCornerShape(palette.miuix.panelRadius ?: 14.dp))
             .background(if (pressed) Color(palette.settings.rowPressed) else Color(palette.settings.row))
             .combinedClickable(
@@ -310,9 +366,9 @@ private fun AppearanceKitCard(
             palette = palette,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (compact) 70.dp else 104.dp)
+                .height(if (compact) 70.dp else 88.dp)
         )
-        Spacer(modifier = Modifier.height(if (compact) 5.dp else 8.dp))
+        Spacer(modifier = Modifier.height(if (compact) 5.dp else 7.dp))
         Text(
             text = kit.name,
             color = palette.settings.primaryText,
@@ -326,27 +382,45 @@ private fun AppearanceKitCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(modifier = Modifier.height(if (compact) 2.dp else 4.dp))
+        Spacer(modifier = Modifier.height(if (compact) 2.dp else 3.dp))
         Text(
             text = kit.summary,
             color = palette.settings.secondaryText,
             fontSize = MaterialTheme.typography.labelSmall.fontSize,
             lineHeight = if (compact) 13.sp else 15.sp,
-            maxLines = if (compact) 1 else 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.weight(1f))
         if (!compact) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(preview.primaryColor, preview.accentColor, preview.cardColor, preview.bottomColor)
-                    .forEach {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 18.dp, height = 8.dp)
-                                .clip(AppShapes.rounded(4))
-                                .background(Color(it))
-                        )
+            // R43：组件标签行（主题/顶栏/底栏/封面/文件夹），一眼看懂套装包含什么
+            val tags = remember(kit.binding) { AppearanceKitManager.kitComponentTags(kit.binding) }
+            if (tags.isNotEmpty()) {
+                // 2 列窄卡下标签自动换行（FlowRow），不再横向滚动截断
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    tags.forEach { tag ->
+                        Surface(
+                            shape = AppShapes.Capsule,
+                            color = palette.settings.accent.copy(alpha = 0.13f),
+                            contentColor = palette.settings.accent,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp
+                        ) {
+                            Text(
+                                text = stringResource(kitTagLabelRes(tag)),
+                                color = palette.settings.accent,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
                     }
+                }
             }
         }
     }
@@ -382,6 +456,7 @@ private fun AppearanceKitPreview(
                         val appContext = imageView.context.applicationContext ?: imageView.context
                         val request = ImageLoader.load(appContext, path)
                             .centerCrop()
+                            .override(360, 240)
                             .error(ColorDrawable(preview.backgroundColor))
                         preview.signature?.let { request.signature(it) }
                         request.into(imageView)

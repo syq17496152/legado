@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +39,11 @@ import io.legado.app.ui.widget.compose.AppManagementAction
 import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.AppManagementScaffold
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.components.AppEmptyState
+import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.widget.components.AppTagNavChip
+import io.legado.app.ui.widget.components.EmptyKind
+import io.legado.app.ui.widget.components.ShelfGridSkeleton
 
 /**
  * AI 图库 Compose 实现（my-compose-full W6.2，替代原 View 网格+动态 chips）。
@@ -68,7 +72,9 @@ fun AiImageGalleryScreen(
     onBatchDelete: () -> Unit,
     onBatchCancel: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Rev3：首次加载中且无数据 → 网格骨架，空态仅在加载完成后显示。 */
+    loading: Boolean = false
 ) {
     val palette = rememberAppManagementPalette()
     AppManagementScaffold(
@@ -100,14 +106,24 @@ fun AiImageGalleryScreen(
             )
         )
     ) { _ ->
-        if (images.isEmpty()) {
+        if (images.isEmpty() && loading) {
+            ShelfGridSkeleton(
+                columns = 2,
+                itemCount = 8,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (images.isEmpty()) {
+            // R22.4：图库无内容 → SOURCE；搜索无匹配 → RESULT（语义分开，禁止共用一个文案）
             Box(modifier = Modifier.fillMaxSize()) {
-                Text(
-                    text = stringResource(R.string.ai_image_gallery_empty),
-                    color = palette.settings.secondaryText,
-                    fontSize = 14.sp,
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                if (searchQuery.isNotBlank()) {
+                    AppEmptyState(kind = EmptyKind.RESULT)
+                } else {
+                    AppEmptyState(
+                        kind = EmptyKind.SOURCE,
+                        title = stringResource(R.string.ai_image_gallery_empty),
+                        description = null
+                    )
+                }
             }
         } else {
             Column(modifier = modifier.fillMaxSize()) {
@@ -118,10 +134,10 @@ fun AiImageGalleryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     chips.forEach { chip ->
-                        GalleryChip(
-                            label = chip.label,
+                        // R16 / tasks 16.6：图库分类筛选 = 小药丸轨（AppTagNavChip），替代自绘 GalleryChip
+                        AppTagNavChip(
+                            text = chip.label,
                             selected = chip.selected,
-                            palette = palette,
                             onClick = { onChipClick(chip.tag) }
                         )
                     }
@@ -148,34 +164,6 @@ fun AiImageGalleryScreen(
     }
 }
 
-@Composable
-private fun GalleryChip(
-    label: String,
-    selected: Boolean,
-    palette: AppManagementPalette,
-    onClick: () -> Unit
-) {
-    Text(
-        text = label,
-        color = if (selected) palette.settings.accent else palette.settings.secondaryText,
-        fontSize = 13.sp,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .clip(RoundedCornerShape(17.dp))
-            .background(
-                if (selected) Color(palette.settings.row) else palette.settings.divider
-            )
-            .border(
-                width = 1.dp,
-                color = if (selected) palette.settings.accent else Color.Transparent,
-                shape = RoundedCornerShape(17.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-    )
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryImageCell(
@@ -185,7 +173,7 @@ private fun GalleryImageCell(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = AppShapes.rounded(14)
     Column(
         modifier = Modifier
             .clip(shape)
@@ -204,8 +192,12 @@ private fun GalleryImageCell(
                     }
                 },
                 update = { iv ->
+                    // R22.6：网格固定 2 列，按半屏宽显式 override 降采样，禁止原图尺寸解码；
+                    // 背景行色充当占位，失败统一显示 image_loading_error。
+                    val targetPx = (iv.resources.displayMetrics.widthPixels / 2).coerceAtLeast(256)
                     Glide.with(iv)
                         .load(image.localPath)
+                        .override(targetPx, targetPx)
                         .error(R.drawable.image_loading_error)
                         .centerCrop()
                         .into(iv)

@@ -61,7 +61,7 @@ class RoundedTagBarView @JvmOverloads constructor(
         isHorizontalFadingEdgeEnabled = false
         isVerticalFadingEdgeEnabled = false
         setFadingEdgeLength(0)
-        val verticalPadding = resources.getDimensionPixelSize(R.dimen.bookshelf_tag_recycler_padding_vertical)
+        val verticalPadding = AppTagNavSpec.itemPaddingVerticalPx(context)
         setPadding(0, verticalPadding, 0, verticalPadding)
     }
     private var items = emptyList<Item>()
@@ -80,14 +80,14 @@ class RoundedTagBarView @JvmOverloads constructor(
     private var fadeLeftActive = false
     private var fadeRightActive = false
     private val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    /** 渐隐遮罩宽度（F3）：取 30dp，与设计稿「右缘 30px 渐隐」一致 */
-    private val fadeWidth: Float get() = 30.dp.toFloat()
+    /** 渐隐遮罩宽度（R16 单源：小药丸轨规格 [AppTagNavSpec.FADE_WIDTH_DP]） */
+    private val fadeWidth: Float get() = AppTagNavSpec.fadeWidthPx(context)
 
     init {
         clipToOutline = true
         applyTopBarStyle(force = true)
-        val horizontalPadding = resources.getDimensionPixelSize(R.dimen.bookshelf_tag_bar_padding_horizontal)
-        val verticalPadding = resources.getDimensionPixelSize(R.dimen.bookshelf_tag_bar_padding_vertical)
+        val horizontalPadding = AppTagNavSpec.barPaddingHorizontalPx(context)
+        val verticalPadding = AppTagNavSpec.barPaddingVerticalPx(context)
         setPadding(horizontalPadding, verticalPadding, horizontalPadding, verticalPadding)
         addView(
             recyclerView,
@@ -200,7 +200,7 @@ class RoundedTagBarView @JvmOverloads constructor(
         val barColor = backgroundOverrideColor ?: TopBarConfig.withOpacity(tagBarColor, config.tagBarAlpha)
         background = when (displayMode) {
             DisplayMode.TEXT -> null
-            else -> UiCorner.opaqueRounded(barColor, UiCorner.panelRadius(context))
+            else -> UiCorner.opaqueRounded(barColor, AppTagNavSpec.barRadiusPx(context))
         }
         // F3：渐隐收敛色必须等于"肉眼可见的栏底"——regular 风格 tagBarAlpha=0（栏底完全透明、标签浮在
         // 顶栏底色/壁纸上），若仍按透明色渐隐则整条渐隐不可见（真机实测 delta≈0）⇒ 回落到该顶栏的
@@ -210,8 +210,8 @@ class RoundedTagBarView @JvmOverloads constructor(
             Color.alpha(barColor) >= FADE_MIN_BAR_ALPHA -> barColor
             else -> TopBarConfig.resolvePageBarColorWithAlpha(context, config)
         }
-        val horizontalPadding = resources.getDimensionPixelSize(R.dimen.bookshelf_tag_bar_padding_horizontal)
-        val verticalPadding = resources.getDimensionPixelSize(R.dimen.bookshelf_tag_bar_padding_vertical)
+        val horizontalPadding = AppTagNavSpec.barPaddingHorizontalPx(context)
+        val verticalPadding = AppTagNavSpec.barPaddingVerticalPx(context)
         setPadding(
             if (displayMode == DisplayMode.TEXT) 0 else horizontalPadding,
             if (displayMode == DisplayMode.TEXT) 0 else verticalPadding,
@@ -354,10 +354,13 @@ class RoundedTagBarView @JvmOverloads constructor(
         override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): TagViewHolder {
             val textView = LayoutInflater.from(parent.context)
                 .inflate(R.layout.item_bookshelf_group_tag, parent, false) as TextView
+            // R16 单源：项的尺寸/字号由 AppTagNavSpec 决定（XML 仅作 inflate 壳，单测锁两者同值防漂移）
+            textView.minHeight = AppTagNavSpec.itemMinHeightPx(parent.context)
+            textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, AppTagNavSpec.ITEM_TEXT_SIZE_SP)
             textView.background = UiCorner.actionSelector(
                 android.graphics.Color.TRANSPARENT,
                 selectedBackgroundColor,
-                UiCorner.actionRadius(parent.context)
+                AppTagNavSpec.itemRadiusPx(parent.context)
             )
             textView.setTextColor(
                 ColorStateList(
@@ -377,10 +380,10 @@ class RoundedTagBarView @JvmOverloads constructor(
             holder.textView.background = if (secondary) {
                 UiCorner.actionStrokeSelector(
                     android.graphics.Color.TRANSPARENT,
-                    ColorUtils.adjustAlpha(accent, SECONDARY_SELECTED_FILL_ALPHA),
-                    UiCorner.actionRadius(tagContext),
+                    ColorUtils.adjustAlpha(accent, AppTagNavSpec.SECONDARY_SELECTED_FILL_ALPHA),
+                    AppTagNavSpec.itemRadiusPx(tagContext),
                     1.dp,
-                    ColorUtils.adjustAlpha(accent, SECONDARY_STROKE_ALPHA)
+                    ColorUtils.adjustAlpha(accent, AppTagNavSpec.SECONDARY_STROKE_ALPHA)
                 )
             } else {
                 UiCorner.actionSelector(
@@ -390,11 +393,19 @@ class RoundedTagBarView @JvmOverloads constructor(
                         displayMode == DisplayMode.TEXT -> android.graphics.Color.TRANSPARENT
                         else -> selectedBackgroundColor
                     },
-                    UiCorner.actionRadius(tagContext)
+                    AppTagNavSpec.itemRadiusPx(tagContext)
                 )
             }
-            val verticalPadding = if (displayMode == DisplayMode.TEXT) 0 else resources.getDimensionPixelSize(R.dimen.bookshelf_tag_recycler_padding_vertical)
-            val horizontalPadding = if (displayMode == DisplayMode.TEXT) 8.dp else resources.getDimensionPixelSize(R.dimen.bookshelf_tag_item_padding_horizontal)
+            val verticalPadding = if (displayMode == DisplayMode.TEXT) {
+                0
+            } else {
+                AppTagNavSpec.itemPaddingVerticalPx(tagContext)
+            }
+            val horizontalPadding = if (displayMode == DisplayMode.TEXT) {
+                AppTagNavSpec.itemTextModePaddingHorizontalPx(tagContext)
+            } else {
+                AppTagNavSpec.itemPaddingHorizontalPx(tagContext)
+            }
             holder.textView.setPadding(horizontalPadding, verticalPadding, horizontalPadding, verticalPadding)
             holder.textView.setTextColor(
                 ColorStateList(
@@ -408,10 +419,10 @@ class RoundedTagBarView @JvmOverloads constructor(
                 )
             )
             if (secondary) {
-                // 二级字号单源：以 XML 默认字号为一级基准，二级按其比例缩一档（避免双处硬编码字号）
+                // 二级字号单源：一级基准来自 AppTagNavSpec，二级按比例缩一档
                 holder.textView.setTextSize(
                     TypedValue.COMPLEX_UNIT_PX,
-                    holder.defaultTextSizePx * SECONDARY_TEXT_SCALE
+                    holder.defaultTextSizePx * AppTagNavSpec.SECONDARY_TEXT_SCALE
                 )
             } else {
                 holder.textView.setTextSize(TypedValue.COMPLEX_UNIT_PX, holder.defaultTextSizePx)
@@ -445,13 +456,7 @@ class RoundedTagBarView @JvmOverloads constructor(
     private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
 
     private companion object {
-        /** 二级层级相对一级的字号比例（一级字号取自 XML，见 TagViewHolder.defaultTextSizePx） */
-        const val SECONDARY_TEXT_SCALE = 0.86f
-        /** 二级描边透明度 */
-        const val SECONDARY_STROKE_ALPHA = 0.45f
-        /** 二级选中弱底透明度 */
-        const val SECONDARY_SELECTED_FILL_ALPHA = 0.18f
         /** F3：栏底透明度低于此值视为"无可见底色"，渐隐收敛色回落到顶栏页面底色 */
-        const val FADE_MIN_BAR_ALPHA = 40
+        const val FADE_MIN_BAR_ALPHA = AppTagNavSpec.FADE_MIN_BAR_ALPHA
     }
 }

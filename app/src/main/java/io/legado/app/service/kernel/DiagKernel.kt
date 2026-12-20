@@ -1,13 +1,9 @@
 package io.legado.app.service.kernel
 
-import com.shuyu.gsyvideoplayer.GSYVideoManager
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.UrlRecord
 import io.legado.app.help.CrashHandler
-import io.legado.app.help.book.BookHelp
-import io.legado.app.service.AudioPlayService
-import io.legado.app.service.BaseReadAloudService
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.externalCache
 import kotlinx.coroutines.Dispatchers.IO
@@ -20,8 +16,9 @@ import java.io.File
  *
  * 契约同 [BookKernel]：只返回结构化 Map、全链挂起、零 `runBlocking`、失败抛异常。
  *
- * 缓存类别与路径**与 `ui/book/cache/CacheManageViewModel` 一字不差**（同源）：
- * 书籍文本 / 视频（exoplayer）/ 音频（httpTTS）/ WebView（webview + hws_webview）。
+ * 缓存统计/清理（`cache_stats` / `cache_clear`）自 R24 起统一委托 [StorageKernel]：
+ * 8 类分项（书籍/视频/音频/WebView/TTS/图片/下载/临时）单一数据源，本类只保留旧四类口径投影
+ * （旧 `audio` 曾指 `cacheDir/httpTTS`，现归 TTS；投影时把 `audio + tts` 合并回旧 `audio`）。
  * 删除保护同款口径：视频播放中拒删视频目录、朗读/有声书运行中拒删音频目录。
  *
  * 输出安全：URL / 错误文本里的敏感 query 参数（token/key/secret/…）一律打码为 `***`
@@ -61,78 +58,23 @@ object DiagKernel {
     /** 打码 URL 中敏感 query 参数（保留路径与结构，便于 AI 判断请求走向）。 */
     fun maskUrl(raw: String?): String? = raw?.replace(SENSITIVE_QUERY, "$1***")
 
-    private fun directorySize(file: File): Long {
-        if (!file.exists()) return 0L
-        if (file.isFile) return file.length().coerceAtLeast(0L)
-        return runCatching { file.listFiles()?.sumOf { directorySize(it) } ?: 0L }.getOrDefault(0L)
-    }
-
-    /** 某缓存类别的删除路径（与 `CacheManageViewModel.buildStorageBreakdown` 同源）。 */
-    private fun cachePaths(kind: String): List<String> = when (kind) {
-        KIND_BOOKS -> listOf(BookHelp.cachePath)
-        KIND_VIDEO -> listOf(File(appCtx.externalCache, "exoplayer").absolutePath)
-        KIND_AUDIO -> listOf(File(appCtx.cacheDir, "httpTTS").absolutePath)
-        KIND_WEBVIEW -> listOf(
-            appCtx.getDir("webview", android.content.Context.MODE_PRIVATE).absolutePath,
-            appCtx.getDir("hws_webview", android.content.Context.MODE_PRIVATE).absolutePath,
-        )
-        else -> throw IllegalArgumentException("未知缓存类别：$kind（支持 books/video/audio/webview/all）")
-    }
-
-    /** 视频播放中（与 App 同判据）。 */
-    private fun isVideoPlaying(): Boolean =
-        runCatching { GSYVideoManager.instance()?.isPlaying() == true }.getOrDefault(false)
-
-    /** 朗读 / 有声书运行中（音频维度删除保护）。 */
-    private fun isAudioBusy(): Boolean = runCatching {
-        BaseReadAloudService.isRun || AudioPlayService.isRun
-    }.getOrDefault(false)
-
-    /** `cache_stats` 的底层数据（⑯ 存储域复用；此处供 ⑬ 的 `cache_clear` 结果对照）。 */
-    suspend fun cacheStats(): Map<String, Any?> = withContext(IO) {
-        val kinds = listOf(KIND_BOOKS, KIND_VIDEO, KIND_AUDIO, KIND_WEBVIEW)
-        val items = kinds.map { kind ->
-            val bytes = cachePaths(kind).sumOf { directorySize(File(it)) }
-            mapOf("kind" to kind, "bytes" to bytes, "paths" to cachePaths(kind))
-        }
-        mapOf("total" to items.sumOf { it["bytes"] as Long }, "items" to items)
-    }
+    /**
+     * `cache_stats` 的底层数据（⑯ 存储域复用；此处供 ⑬ 的 `cache_clear` 结果对照）。
+     *
+     * R24 起统计与删除统一收口到 [StorageKernel]（8 类分项单源），本方法只做旧四类口径投影：
+     * 旧 `audio` 含义是 `cacheDir/httpTTS`，现归入 TTS 分类 ⇒ 此处把 `audio + tts` 合并回旧 `audio`，
+     * 保证既有 MCP/Web 调用方看到的数量与含义不变（书籍/视频/WebView 一一对应）。
+     */
+    suspend fun cacheStats(): Map<String, Any?> = StorageKernel.cacheStats()
 
     /**
-     * `cache_clear`：清理**可重建缓存**（白名单四类；不触碰用户数据 —— 书架/书源/记录均不在其列）。
+     * `cache_clear`：清理**可重建缓存**（不触碰用户数据 —— 书架/书源/记录均不在其列）。
      *
      * 播放/朗读中命中对应目录时**跳过并在 `skipped` 里如实回告**（不静默删）。
+     * R24 起删除逻辑统一走 [StorageKernel.clearByKind]（与存储管理页同一入口，含 LongTask 接入）。
      */
-    suspend fun cacheClear(kind: String = KIND_ALL): Map<String, Any?> = withContext(IO) {
-        val kinds = if (kind == KIND_ALL) {
-            listOf(KIND_BOOKS, KIND_VIDEO, KIND_AUDIO, KIND_WEBVIEW)
-        } else {
-            listOf(kind)
-        }
-        val cleared = mutableListOf<Map<String, Any?>>()
-        val skipped = mutableListOf<String>()
-        var freed = 0L
-        kinds.forEach { k ->
-            when {
-                k == KIND_VIDEO && isVideoPlaying() -> skipped.add(k)
-                k == KIND_AUDIO && isAudioBusy() -> skipped.add(k)
-                else -> {
-                    val paths = cachePaths(k)
-                    val before = paths.sumOf { directorySize(File(it)) }
-                    paths.forEach { FileUtils.delete(it, deleteRootDir = true) }
-                    freed += before
-                    cleared.add(mapOf("kind" to k, "freedBytes" to before, "paths" to paths))
-                }
-            }
-        }
-        mapOf(
-            "cleared" to cleared,
-            "skipped" to skipped,
-            "freedBytes" to freed,
-            // WebView 数据清完需重启才完全生效（与 App 内提示同口径）
-            "needRestart" to (KIND_WEBVIEW in cleared.map { it["kind"] }),
-        )
-    }
+    suspend fun cacheClear(kind: String = KIND_ALL): Map<String, Any?> =
+        StorageKernel.clearByKind(kind)
 
     private fun UrlRecord.toMasked(): Map<String, Any?> = mapOf(
         "id" to id,

@@ -16,6 +16,8 @@ plugins {
     alias libs.plugins.room
     alias libs.plugins.ksp
     alias libs.plugins.kover
+    // 截图回归（ui-hyperos-polish C2）：Roborazzi 捕捉 Compose 真实像素，产物在 build/outputs/roborazzi
+    alias libs.plugins.roborazzi
 //    alias libs.plugins.google.services  // 禁用 Google Services，用于包名验证调试
 }
 
@@ -167,24 +169,38 @@ android {
         ndk {
             def gradleTasks = project.gradle.startParameter.taskNames*.toLowerCase()
             def releaseBuild = gradleTasks.empty || gradleTasks.any { it.contains('release') }
-            switch (abiTargetProp) {
-                case 'arm64':
-                    abiFilters 'arm64-v8a'
-                    break
-                case 'x86_64':
+            // TV 变体（Phase 1）：MiTV4 必须 armeabi-v7a ⇒ 默认 arm64+v7a；AVD 验证用 -PabiTarget=x86_64。
+            // 仅对「打包类」任务生效；单测任务名含 tv 但不需要 native 分包。
+            def tvPackaging = gradleTasks.any {
+                it.contains('tv') && (it.contains('assemble') || it.contains('bundle') ||
+                        it.contains('install') || it.contains('package'))
+            }
+            if (tvPackaging) {
+                if (abiTargetProp == 'x86_64') {
                     abiFilters 'x86_64'
-                    break
-                case 'arm32':
-                    abiFilters 'armeabi-v7a'
-                    break
-                case 'both':
-                default:
-                    if (releaseBuild) {
-                        abiFilters 'arm64-v8a', 'armeabi-v7a'
-                    } else {
+                } else {
+                    abiFilters 'arm64-v8a', 'armeabi-v7a'
+                }
+            } else {
+                switch (abiTargetProp) {
+                    case 'arm64':
                         abiFilters 'arm64-v8a'
-                    }
-                    break
+                        break
+                    case 'x86_64':
+                        abiFilters 'x86_64'
+                        break
+                    case 'arm32':
+                        abiFilters 'armeabi-v7a'
+                        break
+                    case 'both':
+                    default:
+                        if (releaseBuild) {
+                            abiFilters 'arm64-v8a', 'armeabi-v7a'
+                        } else {
+                            abiFilters 'arm64-v8a'
+                        }
+                        break
+                }
             }
         }
 
@@ -192,7 +208,10 @@ android {
         // 项目实际语言资源：values(默认en)/values-zh/values-zh-rHK/values-zh-rTW/values-es-rES/values-ja-rJP/values-pt-rBR/values-vi
         // 预期减小 APK 体积约 50-100KB（移除第三方库的法语/德语/俄语等未使用语言资源）
         // 不实施 R8 full mode：会破坏 Rhino JS 引擎/Gson/Hutool 反射调用
-        resConfigs 'zh', 'zh-rHK', 'zh-rTW', 'en', 'es', 'es-rES', 'ja', 'ja-rJP', 'pt', 'pt-rBR', 'vi'
+        // 6.6 语言资源裁剪（R9 / ui-work-orders P2-11）：只保留 4 个文案完整度达标的语种；
+        // es/ja/pt/vi 翻译不全（大量回落英文），保留只会增大包体并制造「半截语言」观感。
+        // 应用内语言数组（strings.xml 的 language 选项）不变，删除的语种自动回落系统/英文。
+        resConfigs 'zh', 'zh-rHK', 'zh-rTW', 'en'
 
         javaCompileOptions {
             annotationProcessorOptions {
@@ -259,6 +278,14 @@ android {
         app {
             dimension "mode"
             manifestPlaceholders.put("APP_CHANNEL_VALUE", "app")
+        }
+        // TV 变体（tv-client-20261207 Phase 1）：/src/tv 源集 + .tv 包名。
+        // 注意：`.tv` 必须加在 flavor（合成顺序 applicationId + flavor + buildType），
+        // 若加到 buildType 会得到 `.debug.tv`，与 spec REQ-01 冲突。
+        tv {
+            dimension "mode"
+            applicationIdSuffix ".tv"
+            manifestPlaceholders.put("APP_CHANNEL_VALUE", "tv")
         }
     }
 
@@ -390,6 +417,10 @@ dependencies {
     testImplementation(libs.compose.ui.test.junit4)
     // Robolectric 下 createComposeRule 需要 ui-test-manifest 提供宿主 Activity 清单
     testImplementation(libs.compose.ui.test.manifest)
+    // 截图回归（C2）：仅测试期依赖，零 APK 影响
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.roborazzi.junit.rule)
     androidTestImplementation(libs.bundles.androidTest)
     // Compose UI 测试（A2.1.3）：createComposeRule 走宿主 Activity 渲染，故
     // ui-test-manifest 必须进 debug 变体清单（Google 官方推荐组合）

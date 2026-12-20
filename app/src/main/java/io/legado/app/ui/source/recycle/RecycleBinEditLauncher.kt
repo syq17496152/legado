@@ -1,6 +1,5 @@
 package io.legado.app.ui.source.recycle
 
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
@@ -11,6 +10,7 @@ import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.source.edit.JsSourceEditActivity
 import io.legado.app.ui.rss.source.edit.RssJsSourceEditActivity
 import io.legado.app.ui.rss.source.edit.RssSourceEditActivity
+import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers
@@ -101,11 +101,13 @@ internal object RecycleBinEditLauncher {
     }
 
     private fun AppCompatActivity.confirmRestoreForJs(messageRes: Int, onConfirm: () -> Unit) {
-        AlertDialog.Builder(this)
-            .setTitle(R.string.recycle_bin_edit)
-            .setMessage(messageRes)
-            .setPositiveButton(R.string.ok) { _, _ -> onConfirm() }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        // R10.3：原生 AlertDialog → Compose 弹层（全站弹层同一套圆角/阴影/动效）
+        showComposeConfirmDialog(
+            title = getString(R.string.recycle_bin_edit),
+            message = getString(messageRes),
+            positiveText = getString(R.string.ok),
+            negativeText = getString(R.string.cancel),
+            onPositive = onConfirm
+        )
     }
 }

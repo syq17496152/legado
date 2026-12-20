@@ -18,10 +18,13 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.feature.folderdesktop.FolderGlassSettingSection
+import io.legado.app.ui.feature.folderdesktop.FolderGlassValues
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.AppDialogSize
 import io.legado.app.ui.widget.compose.AppDialogStyle
@@ -50,7 +53,12 @@ data class SourceFolderConfigValues(
     val sort: Int,
     val sortAscending: Boolean,
     val margin: Int,
-    val mosaicSize: Int
+    val mosaicSize: Int,
+    // 文件夹毛玻璃（三端共享；默认开启·55）
+    val folderGlassEnabled: Boolean = true,
+    val folderGlassLevel: Int = 55,
+    val folderGlassPanelLiquid: Boolean = false,
+    val folderGlassPageDim: Int = 0,
 )
 
 internal data class SourceFolderConfigOption(
@@ -229,6 +237,13 @@ class SourceFolderConfigDialog : ComposeDialogFragment() {
             }
             changed = true
         }
+        // 文件夹毛玻璃：写 AppConfig 后由 rememberFolderGlassSpec 的 Pref 监听即时重组
+        FolderGlassValues(
+            enabled = values.folderGlassEnabled,
+            level = values.folderGlassLevel,
+            panelLiquid = values.folderGlassPanelLiquid,
+            pageDim = values.folderGlassPageDim,
+        ).applyToConfig()
         if (changed) {
             onConfigChanged?.invoke()
         }
@@ -308,7 +323,11 @@ class SourceFolderConfigDialog : ComposeDialogFragment() {
                     sort = if (isBookSource) AppConfig.bookSourceSort else AppConfig.rssSort,
                     sortAscending = AppConfig.rssSortAscending,
                     margin = AppConfig.sourceMargin,
-                    mosaicSize = AppConfig.folderMosaicSize
+                    mosaicSize = AppConfig.folderMosaicSize,
+                    folderGlassEnabled = AppConfig.folderGlassEnabled,
+                    folderGlassLevel = AppConfig.folderGlassLevel,
+                    folderGlassPanelLiquid = AppConfig.folderPanelLiquidGlass,
+                    folderGlassPageDim = AppConfig.folderGlassPageDim
                 )
             }
         }
@@ -407,6 +426,32 @@ private fun SourceFolderConfigContent(
             range = 0..60,
             style = style,
             onValueChange = { onValuesChange(values.copy(margin = it)) }
+        )
+    }
+    // 文件夹毛玻璃：与书架布局、装扮中心共用同一区块与同一组 Pref
+    SourceFolderConfigSection(
+        title = stringResource(R.string.folder_glass_title),
+        style = style,
+        spec = spec
+    ) {
+        FolderGlassSettingSection(
+            style = style,
+            values = FolderGlassValues(
+                enabled = values.folderGlassEnabled,
+                level = values.folderGlassLevel,
+                panelLiquid = values.folderGlassPanelLiquid,
+                pageDim = values.folderGlassPageDim,
+            ),
+            onValuesChange = { glass ->
+                onValuesChange(
+                    values.copy(
+                        folderGlassEnabled = glass.enabled,
+                        folderGlassLevel = glass.level,
+                        folderGlassPanelLiquid = glass.panelLiquid,
+                        folderGlassPageDim = glass.pageDim,
+                    )
+                )
+            }
         )
     }
 }

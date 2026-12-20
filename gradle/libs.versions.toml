@@ -3,6 +3,8 @@
 kotlin = "2.3.10"
 ksp = "2.3.4"
 kover = "0.8.3"
+# 截图回归（ui-hyperos-polish C2）：Roborazzi 在 JVM/Robolectric 上出真实像素，免真机
+roborazzi = "1.82.0"
 agp = "8.13.2"
 composeBom = "2025.04.01"
 # Archive UI 迁移（Phase 0 地基补齐）：4 个 Compose 生态依赖，对齐 ARCHIVE tag archive-v3-3.26.08172114
@@ -239,6 +241,10 @@ brotli = { module = "org.brotli:dec", version.ref = "brotli" }
 junit = { module = "junit:junit", version = "4.13.2" }
 # 测试底座（B5·R23）：JVM 侧可跑 Context/资源/Composable，全部只进 testImplementation（零 APK 影响）
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+# 截图回归（C2）：roborazzi 核心 + Compose 捕获 + JUnit 规则；仅 testImplementation
+roborazzi = { module = "io.github.takahirom.roborazzi:roborazzi", version.ref = "roborazzi" }
+roborazzi-compose = { module = "io.github.takahirom.roborazzi:roborazzi-compose", version.ref = "roborazzi" }
+roborazzi-junit-rule = { module = "io.github.takahirom.roborazzi:roborazzi-junit-rule", version.ref = "roborazzi" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTestCore" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
@@ -290,6 +296,7 @@ google-services = { id = "com.google.gms.google-services", version = "4.4.2" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 kover = { id = "org.jetbrains.kotlinx.kover", version.ref = "kover" }
 room = { id = "androidx.room", version.ref = "room" }
+roborazzi = { id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }
 
 #protobuf = { id = "com.google.protobuf", version = "0.9.4" }
 

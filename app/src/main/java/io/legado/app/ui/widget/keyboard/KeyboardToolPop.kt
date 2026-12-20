@@ -22,6 +22,7 @@ import io.legado.app.databinding.ItemFilletTextBinding
 import io.legado.app.databinding.PopupKeyboardToolBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.SelectItem
+import io.legado.app.lib.theme.themeCardColorOrDefault
 import io.legado.app.utils.activity
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
@@ -59,6 +60,8 @@ class KeyboardToolPop(
 
     init {
         contentView = binding.root
+        // AD-07：布局里 `@color/background_card` 是静态资源（不随装扮主题），改运行时主题卡片底色
+        binding.root.setBackgroundColor(context.themeCardColorOrDefault())
 
         isTouchable = true
         isOutsideTouchable = false

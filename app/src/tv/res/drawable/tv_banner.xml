@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  TV banner（320x180dp，Android TV 桌面要求）。
+  纯矢量图层，脚本/文本可复现，未使用生图模型（R-10 素材禁令）。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path
+        android:fillColor="#101820"
+        android:pathData="M0,0h320v180h-320z" />
+    <path
+        android:fillColor="#2E6BE6"
+        android:pathData="M24,60h72v60h-72z" />
+    <path
+        android:fillColor="#F5F7FA"
+        android:pathData="M112,72h160v14h-160z" />
+    <path
+        android:fillColor="#9AA7B4"
+        android:pathData="M112,98h112v10h-112z" />
+</vector>

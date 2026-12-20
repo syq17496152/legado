@@ -8,8 +8,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -31,18 +29,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +51,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -77,11 +78,14 @@ import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.rememberThemeUiPalette
 import io.legado.app.lib.theme.titleTypeface
-import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.ui.widget.image.CoverImageView
+import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.widget.components.FolderGridSkeleton
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
@@ -127,6 +131,16 @@ fun FolderDesktopGrid(
      * （书架=书籍信息、发现=书源菜单、订阅=订阅源菜单）。为空时回落到点击行为。
      */
     onLongPressSource: ((FolderDesktopItem.Source) -> Unit)? = null,
+    /**
+     * 长按即时气泡动作（对齐 Launcher/MIUI）：非空时在**长按时刻**立刻弹气泡，
+     * 移动超过 touchSlop 气泡自动收起进入拖拽；为空时回落到松手触发 [onLongPressSource]/[onEditFolder]。
+     */
+    longPressActions: ((FolderDesktopItem) -> List<FolderBubbleAction>)? = null,
+    /**
+     * 展开面板成员长按气泡（携带父文件夹 groupKey）：为空时回落 [longPressActions]。
+     * 宿主据此在成员气泡追加「移出」等文件夹上下文动作；散落源仍走 [longPressActions]。
+     */
+    folderMemberLongPressActions: ((String, FolderDesktopItem.Source) -> List<FolderBubbleAction>)? = null,
     /** 落点操作：宿主写库成功后通过回调交回「撤销」动作（null=不可撤销/失败）。 */
     onDrop: (FolderDropOperation, (undo: (() -> Unit)?) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
@@ -155,6 +169,21 @@ fun FolderDesktopGrid(
     reorderScattered: Boolean = true,
     /** 边缘落点排序回调（仅 [reorderEnabled]=true 时触发）；宿主写库成功后经 undo 回调交回撤销动作。 */
     onReorder: ((FolderReorderRequest, (undo: (() -> Unit)?) -> Unit) -> Unit)? = null,
+    /** 首次加载且无数据/无快照时为 true：渲染骨架占位，避免空态/空白误闪（已有 items 时忽略）。 */
+    loading: Boolean = false,
+    /** R45：文件夹封面集合 per-folder key 页面前缀（shelf/explore/rss），避免跨页同名分组串图。 */
+    folderKeyPrefix: String = "folder",
+    /**
+     * v1.1：面板展开状态变化回调（仅在变化时上报：展开 true / 收起 false）。
+     * Compose 销毁时兜底上报 false，供宿主恢复顶栏。
+     */
+    onPanelExpandedChange: ((Boolean) -> Unit)? = null,
+    /** v1.1：面板搜索条回车回调（关键词已 trim 且非空；宿主据此带作用域启动搜索页）。 */
+    onFolderSearchSubmit: ((FolderDesktopItem.Folder, String) -> Unit)? = null,
+    /** v1.1：面板成员搜索匹配谓词（默认 tileText 忽略大小写包含；书架可传书名/作者）。 */
+    memberSearch: ((FolderMosaicItem, String) -> Boolean)? = null,
+    /** v1.1：面板搜索条提示文案（宿主传入页面既有 string）。 */
+    folderSearchHint: String? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -164,6 +193,8 @@ fun FolderDesktopGrid(
     // 防御：LazyGrid key 必须唯一（宿主数据可能有重复项），否则抛出 "Key was already used"
     val uniqueItems = remember(items) { items.distinctBy { it.key } }
     val itemsByKey = remember(uniqueItems) { uniqueItems.associateBy { it.key } }
+    // R45：文件夹展示序号（仅 Folder 项占号，用于文件夹封面集合顺序模式）
+    val folderOrdinalByKey = remember(uniqueItems) { folderOrdinals(uniqueItems) }
     val settingPalette = rememberAppSettingPalette()
     val themeUiPalette = rememberThemeUiPalette()
     var expandedFolder by remember { mutableStateOf<FolderDesktopItem.Folder?>(null) }
@@ -181,6 +212,30 @@ fun FolderDesktopGrid(
             }
         }
     }
+    // 展开中的文件夹若已从最新数据消失（删除/移入回收站最后一个成员等），自动收起回到看板
+    LaunchedEffect(expandedFolder?.key, itemsByKey) {
+        if (FolderGrouping.shouldCollapseExpanded(expandedFolder?.key, itemsByKey.values)) {
+            expandedFolder = null
+        }
+    }
+    // v1.1：展开状态变化去重上报宿主（宿主据此隐藏/恢复顶栏）；Compose 销毁兜底恢复
+    val onPanelExpandedChangeState by rememberUpdatedState(onPanelExpandedChange)
+    var reportedPanelExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(expandedFolder != null) {
+        val expandedNow = expandedFolder != null
+        if (expandedNow != reportedPanelExpanded) {
+            reportedPanelExpanded = expandedNow
+            onPanelExpandedChangeState?.invoke(expandedNow)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (reportedPanelExpanded) {
+                reportedPanelExpanded = false
+                onPanelExpandedChangeState?.invoke(false)
+            }
+        }
+    }
     // AC-33~36：落点写库成功后 5 秒内可撤销
     var pendingUndo by remember { mutableStateOf<(() -> Unit)?>(null) }
     LaunchedEffect(pendingUndo) {
@@ -195,10 +250,28 @@ fun FolderDesktopGrid(
     var dragTotal by remember { mutableStateOf(Offset.Zero) }
     // 拖拽代次：归位动画只作用于本次拖拽，防止动画期间重新起拖被旧动画回写
     var dragGeneration by remember { mutableIntStateOf(0) }
-    var totalDistance by remember { mutableFloatStateOf(0f) }
     var hoverKey by remember { mutableStateOf<String?>(null) }
     // 落点区位：中心=合并/进入，边缘=插入排序
     var hoverZone by remember { mutableStateOf(FolderDropZone.Center) }
+    // 长按气泡：长按时刻即出现；拖动超过 touchSlop 立即收起
+    var bubbleActions by remember { mutableStateOf<List<FolderBubbleAction>>(emptyList()) }
+    var bubbleAnchor by remember { mutableStateOf(IntOffset.Zero) }
+    var bubbleItemSize by remember { mutableStateOf(IntSize.Zero) }
+    val openLabel = stringResource(R.string.open)
+    // 文件夹气泡始终以「打开」为首项（对齐桌面长按文件夹：打开 + 编辑等）
+    val buildBubbleActions: (FolderDesktopItem, () -> Unit) -> List<FolderBubbleAction> =
+        { target, open ->
+            buildList {
+                if (target is FolderDesktopItem.Folder) {
+                    add(FolderBubbleAction(openLabel, onClick = open))
+                }
+                addAll(longPressActions?.invoke(target).orEmpty())
+            }
+        }
+    // 网格滚动时收起长按气泡（对齐桌面：滚动即退出长按态）
+    LaunchedEffect(gridState.isScrollInProgress) {
+        if (gridState.isScrollInProgress) bubbleActions = emptyList()
+    }
     val m = spacing.coerceAtLeast(2.dp)
 
     fun targetRects(): List<FolderDragTargetRect> = gridState.layoutInfo.visibleItemsInfo.map {
@@ -218,7 +291,6 @@ fun FolderDesktopGrid(
         dragOrigin = IntOffset.Zero
         dragItemSize = IntSize.Zero
         dragTotal = Offset.Zero
-        totalDistance = 0f
         hoverKey = null
         hoverZone = FolderDropZone.Center
     }
@@ -228,7 +300,38 @@ fun FolderDesktopGrid(
     val backdrop = remember(settingPalette.page) {
         folderPageBackdrop(context, settingPalette.page)
     }
-    Box(modifier = modifier.fillMaxSize().background(backdrop)) {
+    // 文件夹毛玻璃（三端共享配置）：模式在此解析一次，卡片与展开面板复用
+    val glassSpec = rememberFolderGlassSpec()
+    val glassMode = rememberFolderGlassMode(glassSpec)
+    val glassState = remember(glassSpec, glassMode) {
+        FolderGlassUiState(
+            spec = glassSpec,
+            mode = glassMode,
+            isNight = AppConfig.isNightTheme,
+        )
+    }
+    // A+C：Glass 模式页面根透明，直接透出主界面壁纸；无壁纸/关闭时保持不透明页底
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .then(
+                if (glassMode == FolderGlassMode.Glass) Modifier
+                else Modifier.background(backdrop)
+            )
+    ) {
+        FolderPageGlassBackdrop(state = glassState, pageColor = settingPalette.page)
+        // v1.1（AD-06）：展开期间不再组合底层网格（gridState 保留在 Grid 层），
+        // 避免全屏切换时网格上移闪现/残影；收起时顶栏已即时恢复，网格按正确位置与滚动位置恢复。
+        if (expandedFolder == null) {
+        if (loading && uniqueItems.isEmpty()) {
+            FolderGridSkeleton(
+                columns = columns,
+                spacing = m,
+                contentPadding = mainBottomBarContentPadding(start = m, top = m, end = m, extraBottom = m),
+                cardShape = RoundedCornerShape(FOLDER_CARD_CORNER_DP.dp),
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns.coerceAtLeast(2)),
             state = gridState,
@@ -237,13 +340,15 @@ fun FolderDesktopGrid(
             horizontalArrangement = Arrangement.spacedBy(m),
             verticalArrangement = Arrangement.spacedBy(m),
         ) {
-            items(
+            itemsIndexed(
                 uniqueItems,
-                key = { it.key },
+                key = { _, it -> it.key },
                 // 稳定 contentType：文件夹/散落项分开复用，减少滚动时重组（性能）
-                contentType = { if (it is FolderDesktopItem.Folder) "folder" else "source" },
-            ) { item ->
+                contentType = { _, it -> if (it is FolderDesktopItem.Folder) "folder" else "source" },
+            ) { _, item ->
                 val onItemClick: () -> Unit = {
+                    // 点击条目时收起长按气泡，避免气泡残留在新页面之上
+                    bubbleActions = emptyList()
                     when (item) {
                         // 文件夹：默认在当前内容区展开整页面板（不再是居中弹框）；
                         // 虚拟类型分组走宿主列表语义。
@@ -269,6 +374,9 @@ fun FolderDesktopGrid(
                 FolderDesktopCard(
                     item = item,
                     gridSize = gridSize,
+                    glassState = glassState,
+                    folderKey = if (item is FolderDesktopItem.Folder) "$folderKeyPrefix:${item.groupKey}" else null,
+                    folderIndex = folderOrdinalByKey[item.key] ?: -1,
                     dimmed = draggingKey == item.key,
                     highlighted = hoverKey == item.key && draggingKey != null,
                     // 边缘落点画插入指示条（仅当该组合真的会触发排序）
@@ -297,7 +405,20 @@ fun FolderDesktopGrid(
                             if (dragEnabled) Modifier.clickable(onClick = onItemClick)
                             else Modifier.combinedClickable(
                                 onClick = onItemClick,
-                                onLongClick = onItemLongPress,
+                                onLongClick = {
+                                    // 不可拖拽宿主（如订阅按类型分组）同样走长按气泡
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val acts = buildBubbleActions(item) { onItemClick() }
+                                    if (acts.isNotEmpty()) {
+                                        val info = gridState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == item.key }
+                                        bubbleAnchor = info?.offset ?: IntOffset.Zero
+                                        bubbleItemSize = info?.size ?: IntSize.Zero
+                                        bubbleActions = acts
+                                    } else {
+                                        onItemLongPress()
+                                    }
+                                },
                             )
                         )
                         .pointerInput(item.key, dragEnabled) {
@@ -313,14 +434,26 @@ fun FolderDesktopGrid(
                                     // 否则 fillMaxWidth 会铺满整屏（用户反馈「拖拽阴影特别大」根因）
                                     dragItemSize = info?.size ?: IntSize.Zero
                                     dragTotal = Offset.Zero
-                                    totalDistance = 0f
                                     hoverKey = null
                                     hoverZone = FolderDropZone.Center
+                                    // 长按已识别：先给触感，再**立即**弹出操作气泡（非模态，不抢手指）
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val acts = buildBubbleActions(item) { onItemClick() }
+                                    bubbleActions = acts
+                                    if (acts.isNotEmpty()) {
+                                        bubbleAnchor = info?.offset ?: IntOffset.Zero
+                                        bubbleItemSize = info?.size ?: IntSize.Zero
+                                    }
                                 },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
                                     dragTotal += dragAmount
-                                    totalDistance += dragAmount.getDistance()
+                                    // 手指真正拖动后气泡立即收起，让位给拖拽排序
+                                    if (bubbleActions.isNotEmpty() &&
+                                        dragTotal.getDistance() > viewConfiguration.touchSlop
+                                    ) {
+                                        bubbleActions = emptyList()
+                                    }
                                     val finger = Offset(
                                         x = dragOrigin.x + change.position.x,
                                         y = dragOrigin.y + change.position.y,
@@ -360,10 +493,35 @@ fun FolderDesktopGrid(
                                     }
                                 },
                                 onDragEnd = {
-                                    // 长按判定用 12dp 容差（原 touchSlop≈8px 过严，手指微动就被当成拖拽，
-                                    // 导致「长按只剩拖动、原长按菜单消失」）；超过容差才算落点操作。
-                                    val longPressSlop = with(density) { 12.dp.toPx() }
-                                    if (totalDistance >= longPressSlop) {
+                                    // 松手判定见 FolderDragState.shouldTreatAsLongPress：
+                                    // 净位移取 dragTotal（按压点→松手点的累计向量，抖动往返相互抵消）；
+                                    // 12dp 内直接算长按；未命中任何落点且漂移 <48dp 也算长按——
+                                    // 真机长按/松手必然漂移 1~2mm，只卡 12dp 会误判成拖拽，
+                                    // 表现为「卡片浮起+震动，但松手没有任何面板」。
+                                    val menuSlop = with(density) { 12.dp.toPx() }
+                                    val blankSlop = with(density) { 48.dp.toPx() }
+                                    val treatAsLongPress = shouldTreatAsLongPress(
+                                        netDistance = dragTotal.getDistance(),
+                                        menuSlop = menuSlop,
+                                        hasDropTarget = hoverKey != null,
+                                        blankSlop = blankSlop,
+                                    )
+                                    if (bubbleActions.isNotEmpty()) {
+                                        // 长按气泡已弹出且未拖动：保留气泡，等待用户点操作
+                                        resetDrag()
+                                    } else if (treatAsLongPress) {
+                                        // 未接气泡的宿主保持原松手弹菜单（兜底）；已接气泡的宿主
+                                        // （如内置分组无动作）不再弹任何菜单
+                                        if (longPressActions == null) {
+                                            when (item) {
+                                                is FolderDesktopItem.Folder -> onEditFolder(item)
+                                                is FolderDesktopItem.Source -> {
+                                                    (onLongPressSource ?: onOpenSource).invoke(item)
+                                                }
+                                            }
+                                        }
+                                        resetDrag()
+                                    } else {
                                         // 排序请求：边缘落点=相对排序；拖到空白=同类末尾。
                                         // 按拖动项类型经过宿主开关（书架书籍不排序，但仍走落点归组）
                                         val allowReorder = reorderEnabled && (when (item) {
@@ -394,11 +552,13 @@ fun FolderDesktopGrid(
                                                     )
                                                 }
                                         }
+                                        var acted = false
                                         if (reorder != null && onReorder != null) {
                                             // 排序同样进入 5 秒撤销条：宿主写库成功后回传全量还原动作
                                             onReorder.invoke(reorder) { undo ->
                                                 if (undo != null) pendingUndo = undo
                                             }
+                                            acted = true
                                         } else {
                                             val operation = resolveFolderDrop(
                                                 dragging = itemsByKey[item.key] ?: item,
@@ -409,38 +569,50 @@ fun FolderDesktopGrid(
                                                 onDrop(operation) { undo ->
                                                     if (undo != null) pendingUndo = undo
                                                 }
+                                                acted = true
                                             }
                                         }
-                                        // HyperOS 式 spring 归位：浮起副本弹性落向目标格位（未命中则回原位）后消失
-                                        val start = dragTotal
-                                        val end = settleTarget ?: Offset.Zero
-                                        val generation = dragGeneration
-                                        scope.launch {
-                                            animate(
-                                                initialValue = 0f,
-                                                targetValue = 1f,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                    stiffness = Spring.StiffnessMediumLow,
-                                                ),
-                                            ) { fraction, _ ->
-                                                if (dragGeneration == generation) {
-                                                    dragTotal = Offset(
-                                                        x = start.x + (end.x - start.x) * fraction,
-                                                        y = start.y + (end.y - start.y) * fraction,
-                                                    )
+                                        if (!acted) {
+                                            // 位移够但没有任何有效落点（如书架散落书不参与排序）：
+                                            // 有气泡宿主重新弹回气泡，否则回落原长按菜单
+                                            val acts = buildBubbleActions(item) { onItemClick() }
+                                            if (acts.isNotEmpty()) {
+                                                bubbleActions = acts
+                                                bubbleAnchor = dragOrigin
+                                                bubbleItemSize = dragItemSize
+                                            } else if (longPressActions == null) {
+                                                when (item) {
+                                                    is FolderDesktopItem.Folder -> onEditFolder(item)
+                                                    is FolderDesktopItem.Source -> {
+                                                        (onLongPressSource ?: onOpenSource).invoke(item)
+                                                    }
                                                 }
                                             }
-                                            if (dragGeneration == generation) resetDrag()
-                                        }
-                                    } else {
-                                        when (item) {
-                                            is FolderDesktopItem.Folder -> onEditFolder(item)
-                                            is FolderDesktopItem.Source -> {
-                                                (onLongPressSource ?: onOpenSource).invoke(item)
+                                            resetDrag()
+                                        } else {
+                                            // HyperOS 式 spring 归位：浮起副本弹性落向目标格位（未命中则回原位）后消失
+                                            val start = dragTotal
+                                            val end = settleTarget ?: Offset.Zero
+                                            val generation = dragGeneration
+                                            scope.launch {
+                                                animate(
+                                                    initialValue = 0f,
+                                                    targetValue = 1f,
+                                                    animationSpec = spring(
+                                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                                        stiffness = Spring.StiffnessMediumLow,
+                                                    ),
+                                                ) { fraction, _ ->
+                                                    if (dragGeneration == generation) {
+                                                        dragTotal = Offset(
+                                                            x = start.x + (end.x - start.x) * fraction,
+                                                            y = start.y + (end.y - start.y) * fraction,
+                                                        )
+                                                    }
+                                                }
+                                                if (dragGeneration == generation) resetDrag()
                                             }
                                         }
-                                        resetDrag()
                                     }
                                 },
                                 onDragCancel = { resetDrag() },
@@ -448,6 +620,8 @@ fun FolderDesktopGrid(
                         },
                 )
             }
+        }
+        }
         }
 
         val dragging = draggingKey?.let { itemsByKey[it] }
@@ -476,10 +650,25 @@ fun FolderDesktopGrid(
                 FolderDesktopCard(
                     item = dragging,
                     gridSize = gridSize,
+                    glassState = glassState,
+                    folderKey = if (dragging is FolderDesktopItem.Folder) "$folderKeyPrefix:${dragging.groupKey}" else null,
+                    folderIndex = folderOrdinalByKey[dragging.key] ?: -1,
                     floating = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+        }
+
+        // 长按操作气泡：长按时刻立即出现，拖动超过 touchSlop 已在上方收起
+        if (bubbleActions.isNotEmpty()) {
+            FolderActionBubble(
+                actions = bubbleActions,
+                anchor = bubbleAnchor,
+                itemSize = bubbleItemSize,
+                onDismiss = { bubbleActions = emptyList() },
+                // 底栏会盖在网格之上：气泡禁止进入底栏区域
+                bottomInsetPx = with(density) { mainBottomBarActualHeight().toPx() }.roundToInt(),
+            )
         }
 
         // 文件夹展开面板：贴住内容区的整页视图；成员数据按 key 从最新 items 解析，避免陈旧快照
@@ -488,11 +677,12 @@ fun FolderDesktopGrid(
         LaunchedEffect(expanded?.key) {
             if (expanded != null) lastExpandedFolder = expanded
         }
-        // HyperOS 式开合连续：淡入 + 轻微缩放；退出沿用最后一次内容，避免瞬间空白
+        // v1.1（AD-06）：全屏面板仅淡入淡出（移除缩放，避免露出边缘/状态栏空带）；
+        // 退出沿用最后一次内容，避免瞬间空白
         AnimatedVisibility(
             visible = expanded != null,
-            enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.94f),
-            exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.94f),
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(140)),
         ) {
             val fallback = expanded ?: lastExpandedFolder
             val current = fallback?.let {
@@ -503,6 +693,7 @@ fun FolderDesktopGrid(
                     folder = current,
                     columns = columns,
                     spacing = spacing,
+                    glassState = glassState,
                     onItemClick = { member ->
                         val source = FolderDesktopItem.Source(
                             id = member.key,
@@ -531,6 +722,29 @@ fun FolderDesktopGrid(
                     onClose = { expandedFolder = null },
                     modifier = Modifier.fillMaxSize(),
                     memberStyle = expandMemberStyle,
+                    // v1.1：面板内搜索条（提示文案/成员匹配/回车搜索回调）
+                    searchHint = folderSearchHint,
+                    searchMatches = memberSearch,
+                    onSearchSubmit = onFolderSearchSubmit?.let { submit ->
+                        { query -> submit(current, query) }
+                    },
+                    // 面板成员优先走携带父文件夹 key 的回调（宿主可追加「移出」）；否则回落网格同源气泡
+                    memberLongPressActions = if (folderMemberLongPressActions != null || longPressActions != null) {
+                        { member ->
+                            val source = FolderDesktopItem.Source(
+                                id = member.key,
+                                label = member.tileText.orEmpty(),
+                                icon = member.icon,
+                                cover = member.cover,
+                                tileText = member.tileText,
+                            )
+                            folderMemberLongPressActions?.invoke(current.groupKey, source)
+                                ?: longPressActions?.invoke(source)
+                                ?: emptyList()
+                        }
+                    } else {
+                        null
+                    },
                     // 面板成员排序：宿主开关关闭（如书架书籍）时回落到原点击+长按菜单；
                     // 撤销条复用网格 pendingUndo（渲染在面板之上）
                     onReorderMember = onReorder?.takeIf { reorderMembers }?.let { cb ->
@@ -554,7 +768,7 @@ fun FolderDesktopGrid(
                         end = 24.dp,
                         bottom = mainBottomBarActualHeight() + 12.dp,
                     )
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(AppShapes.Card)
                     .background(readableSurface(themeUiPalette.cardColor))
                     .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -571,7 +785,7 @@ fun FolderDesktopGrid(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(AppShapes.rounded(16))
                         .clickable {
                             pendingUndo = null
                             undoAction()
@@ -591,13 +805,33 @@ private fun FolderDesktopCard(
     floating: Boolean = false,
     dimmed: Boolean = false,
     highlighted: Boolean = false,
+    /** 玻璃运行态：只有文件夹卡片套玻璃，散落条目保持原封面样式。 */
+    glassState: FolderGlassUiState = FolderGlassUiState(),
     /** 插入排序指示：Before/After 时在对应边缘画插入条（null/中心不画）。 */
     insertion: FolderDropZone? = null,
+    /** R45：文件夹封面集合 per-folder key 与展示序号。 */
+    folderKey: String? = null,
+    folderIndex: Int = -1,
 ) {
     val context = LocalContext.current
     val themeUiPalette = rememberThemeUiPalette()
     val settingPalette = rememberAppSettingPalette()
     val coverBg = readableSurface(themeUiPalette.cardColor)
+    val glassActive = glassState.mode != FolderGlassMode.Off && item is FolderDesktopItem.Folder
+    // 玻璃染色取不透明页色：背景图模式下 settingPalette.page 是透明色，直接使用会混成黑色
+    val glassTintColor = remember(settingPalette.page) {
+        folderPageBackdrop(context, settingPalette.page)
+    }
+    // AD-11：文件夹卡片专用 16dp 圆角；clip/border/shadow 必须同 shape，否则浮起阴影圆角错位
+    val cardShape = remember { RoundedCornerShape(FOLDER_CARD_CORNER_DP.dp) }
+    // AD-10：玻璃描边/高光用白色系（按底色分档），不再复用 primaryTextColor
+    val glassStroke = remember(glassTintColor) {
+        Color(folderGlassStrokeColor(glassTintColor.toArgb()))
+    }
+    val glassHighlight = remember(glassTintColor, glassState) {
+        // 取色走纯函数单源（G-02：UI 层不写 Color.White 字面量）
+        Color(folderGlassHighlightColor(glassState.spec.safeLevel, glassTintColor.toArgb()))
+    }
 
     Column(
         modifier = modifier,
@@ -610,14 +844,26 @@ private fun FolderDesktopCard(
                 .aspectRatio(1f)
                 .then(
                     // AC-38：墨水屏不画投影，避免残影
-                    if (floating && !AppConfig.isEInkMode) Modifier.shadow(4.dp, AppShapes.Chip)
+                    if (floating && !AppConfig.isEInkMode) Modifier.shadow(4.dp, cardShape)
                     else Modifier
                 )
-                .clip(AppShapes.Chip)
-                .background(coverBg)
+                .clip(cardShape)
+                .then(
+                    if (glassActive) {
+                        folderGlassCardModifier(
+                            state = glassState,
+                            pageColor = glassTintColor,
+                            glassStroke = glassStroke,
+                            glassHighlight = glassHighlight,
+                            shape = cardShape,
+                        )
+                    } else {
+                        Modifier.background(coverBg)
+                    }
+                )
                 // AC-18：拖拽中目标高亮 / 原位半透明占位
                 .then(
-                    if (highlighted) Modifier.border(2.dp, settingPalette.accent, AppShapes.Chip)
+                    if (highlighted) Modifier.border(2.dp, settingPalette.accent, cardShape)
                     else Modifier
                 )
                 .alpha(if (dimmed) 0.35f else 1f),
@@ -628,6 +874,9 @@ private fun FolderDesktopCard(
                     items = item.members,
                     gridSize = gridSize,
                     customCover = item.customCover,
+                    glassActive = glassActive,
+                    folderKey = folderKey,
+                    folderIndex = folderIndex,
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -676,7 +925,7 @@ private fun FolderDesktopCard(
                         .padding(vertical = 10.dp, horizontal = 2.dp)
                         .width(3.dp)
                         .fillMaxHeight(0.62f)
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(AppShapes.rounded(2))
                         .background(settingPalette.accent)
                 )
             }
@@ -692,6 +941,12 @@ private fun FolderDesktopCard(
             maxLines = 2,
             minLines = 2,
             overflow = TextOverflow.Ellipsis,
+            // 玻璃模式：模糊壁纸上的文字加页面色光晕，保证深浅主题都可读
+            style = if (glassActive) {
+                TextStyle(shadow = folderGlassLabelShadow(glassTintColor))
+            } else {
+                TextStyle.Default
+            },
         )
     }
 }

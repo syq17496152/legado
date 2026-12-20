@@ -98,6 +98,19 @@ interface BookDao {
     )
     fun flowShelfAll(): Flow<List<BookShelfDisplay>>
 
+    /**
+     * 书架数量轻量统计（ADR-05）：口径与 [flowShelfAll] 完全一致（notShelf 位 + 隐藏分组过滤），
+     * 避免「我的」页为取数量物化全量书架投影行。
+     */
+    @Query(
+        """
+        SELECT count(*) FROM books
+        WHERE (type & ${BookType.notShelf}) = 0
+        AND (COALESCE((SELECT sum(groupId) FROM book_groups where groupId > 0 and show = 0), 0) & `group`) = 0
+        """
+    )
+    fun countShelfAll(): Int
+
     @Query(
         """
         SELECT bookUrl, origin, originName, name, author, intro, customIntro, customTag, coverUrl, customCoverUrl,
@@ -382,6 +395,17 @@ interface BookDao {
 
     @Query("SELECT * FROM books where type & :type > 0 and type & ${BookType.local} = 0")
     fun getByTypeOnLine(type: Int): List<Book>
+
+    /**
+     * 缓存管理轻量候选（ADR-01）：只读匹配缓存目录需要的 bookUrl/name，
+     * 避免全字段物化数千本在线书；命中后再用 [getBooksByUrls] 取完整实体。
+     */
+    @Query("SELECT bookUrl, name FROM books where type & :type > 0 and type & ${BookType.local} = 0")
+    fun getOnlineCacheCandidates(type: Int): List<io.legado.app.data.entities.CacheBookCandidate>
+
+    /** 按 bookUrl 集合取完整书籍（IN 查询；调用方需保证非空，空集合直接走 Kotlin 空返回）。 */
+    @Query("SELECT * FROM books WHERE bookUrl IN (:urls)")
+    fun getBooksByUrls(urls: List<String>): List<Book>
 
     @get:Query("SELECT * FROM books where type & ${BookType.text} > 0 ORDER BY durChapterTime DESC limit 1")
     val lastReadBook: Book?

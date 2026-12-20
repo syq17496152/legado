@@ -165,6 +165,22 @@ object NavigationBarIconConfig {
         } else {
             emptyMap()
         }
+        return mergeEntries(isNight, local, remote)
+    }
+
+    /** R43.5：本地快照（本地包 + 远端缓存，不联网）——子页面首屏立即上屏。 */
+    suspend fun loadSnapshot(isNight: Boolean, containerId: String? = null, scope: String? = null): List<Entry> {
+        migrateLegacyIconsIfNeeded(isNight)
+        val local = loadLocal(isNight).associateBy { it.dirName }
+        val remote = readRemoteCache(isNight, containerId).associateBy { it.dirName }
+        return mergeEntries(isNight, local, remote)
+    }
+
+    private fun mergeEntries(
+        isNight: Boolean,
+        local: Map<String, Entry>,
+        remote: Map<String, Entry>
+    ): List<Entry> {
         val entries = linkedMapOf<String, Entry>()
         entries[DEFAULT_DIR_NAME] = defaultEntry(isNight)
         (local.keys + remote.keys).forEach { key ->

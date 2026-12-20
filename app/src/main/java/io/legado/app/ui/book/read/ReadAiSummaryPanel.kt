@@ -489,7 +489,7 @@ private fun SummaryBody(
             item("loading") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp,
                         color = style.colors.accent
                     )

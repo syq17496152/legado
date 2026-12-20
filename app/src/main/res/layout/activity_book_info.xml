@@ -91,17 +91,17 @@
                         android:layout_height="match_parent"
                         android:background="@color/background"
                         android:orientation="vertical"
-                        android:paddingLeft="8dp"
-                        android:paddingRight="8dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
                         android:paddingBottom="8dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:orientation="vertical"
-                            android:paddingLeft="10dp"
+                            android:paddingStart="10dp"
                             android:paddingTop="8dp"
-                            android:paddingRight="10dp"
+                            android:paddingEnd="10dp"
                             android:paddingBottom="3dp">
 
                             <HorizontalScrollView
@@ -143,8 +143,8 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:orientation="vertical"
-                            android:paddingLeft="8dp"
-                            android:paddingRight="8dp"
+                            android:paddingStart="8dp"
+                            android:paddingEnd="8dp"
                             android:paddingBottom="8dp">
 
                             <LinearLayout
@@ -160,7 +160,7 @@
                                     android:layout_width="18dp"
                                     android:layout_height="18dp"
                                     android:contentDescription="@string/author"
-                                    android:paddingRight="2dp"
+                                    android:paddingEnd="2dp"
                                     android:src="@drawable/ic_author"
                                     app:tint="@color/tv_text_summary"
                                     tools:ignore="RtlHardcoded,RtlSymmetry" />
@@ -172,7 +172,7 @@
                                     android:layout_weight="1"
                                     android:ellipsize="end"
                                     android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
+                                    android:paddingEnd="6dp"
                                     android:singleLine="true"
                                     android:text="@string/author"
                                     android:textColor="@color/tv_text_summary"
@@ -194,7 +194,7 @@
                                     android:layout_width="18dp"
                                     android:layout_height="18dp"
                                     android:contentDescription="@string/origin_format"
-                                    android:paddingRight="2dp"
+                                    android:paddingEnd="2dp"
                                     android:src="@drawable/ic_web_outline"
                                     app:tint="@color/tv_text_summary"
                                     tools:ignore="RtlHardcoded,RtlSymmetry" />
@@ -206,7 +206,7 @@
                                     android:layout_weight="1"
                                     android:ellipsize="end"
                                     android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
+                                    android:paddingEnd="6dp"
                                     android:singleLine="true"
                                     android:textColor="@color/tv_text_summary"
                                     android:textSize="@dimen/text_13sp"
@@ -220,8 +220,8 @@
                                     android:layout_marginStart="8dp"
                                     android:gravity="center_vertical"
                                     android:minHeight="40dp"
-                                    android:paddingLeft="10dp"
-                                    android:paddingRight="10dp"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
                                     android:text="@string/change_origin"
                                     android:textSize="@dimen/text_14sp"
                                     app:radius="6dp" />
@@ -242,7 +242,7 @@
                                     android:layout_width="18dp"
                                     android:layout_height="18dp"
                                     android:contentDescription="@string/read_dur_progress"
-                                    android:paddingRight="2dp"
+                                    android:paddingEnd="2dp"
                                     android:src="@drawable/ic_book_last"
                                     app:tint="@color/tv_text_summary"
                                     tools:ignore="RtlHardcoded,RtlSymmetry" />
@@ -254,7 +254,7 @@
                                     android:layout_weight="1"
                                     android:ellipsize="end"
                                     android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
+                                    android:paddingEnd="6dp"
                                     android:singleLine="true"
                                     android:textColor="@color/tv_text_summary"
                                     android:textSize="@dimen/text_13sp"
@@ -275,7 +275,7 @@
                                     android:layout_width="18dp"
                                     android:layout_height="18dp"
                                     android:contentDescription="@string/read_dur_progress"
-                                    android:paddingRight="2dp"
+                                    android:paddingEnd="2dp"
                                     android:src="@drawable/ic_groups"
                                     app:tint="@color/tv_text_summary"
                                     tools:ignore="RtlHardcoded,RtlSymmetry" />
@@ -287,7 +287,7 @@
                                     android:layout_weight="1"
                                     android:ellipsize="end"
                                     android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
+                                    android:paddingEnd="6dp"
                                     android:singleLine="true"
                                     android:textColor="@color/tv_text_summary"
                                     android:textSize="@dimen/text_13sp"
@@ -301,8 +301,8 @@
                                     android:layout_marginStart="8dp"
                                     android:gravity="center_vertical"
                                     android:minHeight="40dp"
-                                    android:paddingLeft="10dp"
-                                    android:paddingRight="10dp"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
                                     android:text="@string/change_group"
                                     android:textSize="@dimen/text_14sp"
                                     app:radius="6dp" />
@@ -322,7 +322,7 @@
                                     android:layout_width="18dp"
                                     android:layout_height="18dp"
                                     android:contentDescription="@string/read_dur_progress"
-                                    android:paddingRight="2dp"
+                                    android:paddingEnd="2dp"
                                     android:src="@drawable/ic_folder_open"
                                     app:tint="@color/tv_text_summary"
                                     tools:ignore="RtlHardcoded,RtlSymmetry" />
@@ -334,7 +334,7 @@
                                     android:layout_weight="1"
                                     android:ellipsize="end"
                                     android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
+                                    android:paddingEnd="6dp"
                                     android:singleLine="true"
                                     android:textColor="@color/tv_text_summary"
                                     android:textSize="@dimen/text_13sp"
@@ -348,8 +348,8 @@
                                     android:layout_marginStart="8dp"
                                     android:gravity="center_vertical"
                                     android:minHeight="40dp"
-                                    android:paddingLeft="10dp"
-                                    android:paddingRight="10dp"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
                                     android:text="@string/view_toc"
                                     android:textSize="@dimen/text_14sp"
                                     app:radius="6dp" />

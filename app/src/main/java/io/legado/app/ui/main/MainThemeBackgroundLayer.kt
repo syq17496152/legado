@@ -9,13 +9,11 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Theme
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ThemeConfig
+import io.legado.app.lib.theme.ThemeBackgroundFile
 import io.legado.app.ui.widget.compose.ComposeThemeImageLayer
 import io.legado.app.ui.widget.compose.ComposeThemeImageCrop
 import io.legado.app.ui.widget.compose.ComposeThemeImageState
-import io.legado.app.utils.FileUtils
 import io.legado.app.utils.ImageTypeUtils
-import io.legado.app.utils.MD5Utils
-import io.legado.app.utils.externalFiles
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.getPrefString
 import java.io.File
@@ -93,7 +91,7 @@ data class MainThemeBackgroundState(
                 else -> null
             }
             val rawPath = context.getPrefString(imageKey)?.takeIf { it.isNotBlank() }
-            val resolvedPath = rawPath?.let { resolveBackgroundPath(context, imageKey, it) }
+            val resolvedPath = rawPath?.let { ThemeBackgroundFile.resolvePath(context, imageKey, it) }
             val file = resolvedPath?.let(::File)?.takeIf { it.isFile && it.canRead() }
             return MainThemeBackgroundSignature(
                 themeMode = themeMode,
@@ -128,24 +126,6 @@ data class MainThemeBackgroundState(
             val parts = normalized.split(',').mapNotNull { it.toFloatOrNull() }
             if (parts.size != 4) return null
             return ComposeThemeImageCrop(parts[0], parts[1], parts[2], parts[3])
-        }
-
-        private fun resolveBackgroundPath(context: Context, imageKey: String, path: String): String? {
-            if (!path.startsWith("http", ignoreCase = true)) return path
-            val name = urlToBackgroundFileName(path)
-            val filePath = FileUtils.getPath(context.externalFiles, imageKey, name)
-            return filePath.takeIf { FileUtils.exist(it) }
-        }
-
-        private fun urlToBackgroundFileName(url: String): String {
-            val suffix = when {
-                url.contains(".9.png", ignoreCase = true) -> ".9.png"
-                url.contains(".png", ignoreCase = true) -> ".png"
-                url.contains(".gif", ignoreCase = true) -> ".gif"
-                url.contains("webp", ignoreCase = true) -> ".webp"
-                else -> ".jpg"
-            }
-            return MD5Utils.md5Encode16(url) + suffix
         }
     }
 }

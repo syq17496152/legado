@@ -1,5 +1,7 @@
 package io.legado.app.ui.feature.folderdesktop
 
+import io.legado.app.help.source.SourceGrouping
+
 /**
  * 文件夹成员写入契约：由三端宿主实现（内部调用 `service/kernel`）。
  * 返回 true 表示写库成功；false 表示校验失败或写库失败（UI 回位并提示）。
@@ -36,11 +38,24 @@ object FolderGrouping {
     /** 单归属：直接置为目标分组。 */
     fun assignSingle(raw: String?, target: String): String = target.trim()
 
-    /** 从字符串分组中移除某组，返回逗号串。 */
-    fun removeGroup(raw: String?, group: String): String {
-        val groups = splitGroups(raw)
-        groups.remove(group.trim())
-        return groups.joinToString(",")
+    /** 从字符串分组中移除某组，返回逗号串（委托中性层 [SourceGrouping.removeGroup]，避免 Kernel/UI 双实现）。 */
+    fun removeGroup(raw: String?, group: String): String =
+        SourceGrouping.removeGroup(raw, group)
+
+    /**
+     * 展开面板是否应自动收起（回到文件夹看板）。
+     *
+     * `expandedKey` 为空（未展开）⇒ 不收起；否则当该 key 已不在最新 `items` 中，
+     * 或对应条目不再是文件夹 / 成员为空（如删掉最后一个成员）⇒ 收起。
+     * 抽成纯函数以便 JVM 行为测试。
+     */
+    fun shouldCollapseExpanded(
+        expandedKey: String?,
+        items: Collection<FolderDesktopItem>,
+    ): Boolean {
+        if (expandedKey == null) return false
+        val folder = items.firstOrNull { it.key == expandedKey } as? FolderDesktopItem.Folder
+        return folder == null || folder.members.isEmpty()
     }
 
     /**

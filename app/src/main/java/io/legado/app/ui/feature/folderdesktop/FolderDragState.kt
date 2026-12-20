@@ -25,6 +25,32 @@ fun hitTestFolderDragTarget(
 fun isFolderDragStarted(totalDistance: Float, touchSlop: Float): Boolean =
     totalDistance >= touchSlop
 
+/**
+ * 长按判定：松手时**净位移**（按压点→松手点向量长度）未达阈值视为长按菜单。
+ *
+ * 必须用净位移，不能用逐帧路径长度累加：真实手指长按时的抖动会来回抵消，
+ * 路径累加却随时间线性增长，几百毫秒就会超过阈值被误判成拖拽
+ * （表现为「长按只剩拖动、原长按菜单消失」）。
+ */
+fun isFolderLongPress(netDistance: Float, slop: Float): Boolean =
+    netDistance < slop
+
+/**
+ * 松手时是否按长按菜单处理（而不是拖拽落点）。
+ *
+ * 真机手指在长按/松手过程中必然有 1~2mm 漂移，只卡 12dp 会把菜单误判成拖拽
+ * （表现为「卡片浮起+震动，但松手没有任何面板」）。因此判定放宽为两层：
+ * - 净位移 < [menuSlop]：直接按长按；
+ * - **未命中任何落点**且净位移 < [blankSlop]：视为抖动，同样按长按；
+ * - 命中落点或位移更大，才交给拖拽/落点逻辑。
+ */
+fun shouldTreatAsLongPress(
+    netDistance: Float,
+    menuSlop: Float,
+    hasDropTarget: Boolean,
+    blankSlop: Float,
+): Boolean = netDistance < menuSlop || (!hasDropTarget && netDistance < blankSlop)
+
 /** 落点区位：中心=合并/进入；左右边缘=插入排序。 */
 enum class FolderDropZone { Center, Before, After }
 

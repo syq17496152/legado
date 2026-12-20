@@ -16,7 +16,7 @@
         android:paddingTop="16dp"
         android:paddingBottom="8dp"
         android:background="@drawable/bg_prefs_color"
-        android:paddingLeft="16dp"
+        android:paddingStart="16dp"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:textColor="@color/accent"

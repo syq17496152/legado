@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -49,6 +48,7 @@ import io.legado.app.help.config.ThemePackageManager
 import io.legado.app.lib.theme.ThemeStore
 import kotlinx.coroutines.launch
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.widget.components.AppTabRow
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.AppDialogSize
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
@@ -57,6 +57,7 @@ import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeNumberPickerDialog
 import io.legado.app.ui.widget.compose.toMiuixPalette
+import io.legado.app.ui.widget.components.AppShapes
 
 /**
  * 主题包新增/编辑弹框（my-compose-full W5 专项，1.3 收官：
@@ -136,7 +137,7 @@ private fun ThemePackageEditContent(host: ThemeManageActivity, onClose: () -> Un
                     cursorBrush = SolidColor(style.accent),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(AppShapes.rounded(10))
                         .background(style.fieldSurface)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     decorationBox = { innerTextField ->
@@ -154,31 +155,15 @@ private fun ThemePackageEditContent(host: ThemeManageActivity, onClose: () -> Un
                         }
                     }
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                // R14 Tab 归一（2026-12-14）：原自绘「13sp 加粗 + Chip 底」横排，改用唯一 Tab 实现
+                AppTabRow(
+                    items = tabs.map { stringResource(it.titleRes) },
+                    selectedIndex = tab,
+                    onSelected = { tab = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 10.dp, bottom = 8.dp)
-                ) {
-                    tabs.forEachIndexed { index, item ->
-                        val selected = tab == index
-                        Text(
-                            text = stringResource(item.titleRes),
-                            color = if (selected) style.accent else style.primaryText,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) style.fieldSurface else style.surface)
-                                .clickable { tab = index }
-                                .padding(vertical = 7.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                    }
-                }
+                        .padding(top = 10.dp, bottom = 8.dp),
+                )
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -588,7 +573,7 @@ private fun ThemeOptionRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(AppShapes.rounded(10))
             .background(style.fieldSurface)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -606,7 +591,7 @@ private fun ThemeOptionRow(
             Box(
                 modifier = Modifier
                     .size(20.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(AppShapes.rounded(11))
                     .background(swatchColor)
             )
         }

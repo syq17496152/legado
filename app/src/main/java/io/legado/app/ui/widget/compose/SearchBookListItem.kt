@@ -129,7 +129,8 @@ fun SearchBookListItem(
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterVertically)
-                    .size(40.dp)
+                    // R19.1：更多按钮热区 40dp -> 48dp（图标视觉仍 20dp）
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onMore),
                 contentAlignment = Alignment.Center

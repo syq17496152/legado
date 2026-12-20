@@ -79,6 +79,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material3.Text
 import io.legado.app.R
+import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
 import kotlinx.coroutines.delay
@@ -96,8 +97,11 @@ import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
 import top.yukonga.miuix.kmp.basic.SwitchDefaults as MiuixSwitchDefaults
 import androidx.compose.material3.MaterialTheme
 import io.legado.app.ui.theme.bodySecondary
+import io.legado.app.ui.widget.components.AppElevation
+import io.legado.app.ui.widget.components.AppMotion
 import io.legado.app.ui.widget.components.contrastOn
 import io.legado.app.utils.ColorUtils
+import io.legado.app.ui.widget.components.AppShapes
 
 private const val MIUIX_PANEL_ANIMATION_MS = 160
 private const val MIUIX_PANEL_DISMISS_MS = MIUIX_PANEL_ANIMATION_MS + 20L
@@ -112,7 +116,14 @@ data class LegadoMiuixPalette(
     val danger: Color,
     val onAccent: Color = Color.Unspecified,
     val panelRadius: Dp? = null,
-    val actionRadius: Dp? = null
+    val actionRadius: Dp? = null,
+    /**
+     * 菜单/选择行「椭圆底」（AD-08）：token 归属「次级表面」= `tabBackgroundColor`
+     * （`ui-standards/color.md` §六：chip/Tab/次级表面/悬停 走 tabBackgroundColor，**禁 mutedColor**；
+     * mutedColor 只归底栏底 / 弹框输入底 / scrim）。
+     * 默认取 [surfaceVariant] 保持既有构造点零改动。
+     */
+    val rowSurface: Color = surfaceVariant
 ) {
     /**
      * accent 底上的前景色（light-theme-contrast-fix 2.13）：
@@ -132,7 +143,8 @@ fun AppDialogStyle.toMiuixPalette(): LegadoMiuixPalette {
         danger = danger,
         onAccent = onAccent,
         panelRadius = panelRadius,
-        actionRadius = actionRadius
+        actionRadius = actionRadius,
+        rowSurface = rowSurface
     )
 }
 
@@ -172,8 +184,48 @@ fun LegadoMiuixCard(
     contentColor: Color,
     cornerRadius: Dp,
     insidePadding: PaddingValues = PaddingValues(0.dp),
+    /**
+     * fallback（非 Miuix 环境）卡片阴影（P1 3.9）：默认 2dp 极轻阴影。
+     *
+     * 为什么需要：去掉描边后（AD-03）若卡片与背景亮度接近，边界会「糊」在一起；
+     * 2dp 阴影提供最低成本的分离线索。弹层等已自带大阴影的宿主应显式传 0.dp，避免叠加。
+     */
+    elevationDp: Dp = AppElevation.CARD_DP.dp,
+    /**
+     * 叠加主题面板壁纸（设置/管理族卡片，P0 2.6 原语收敛）。
+     * 开启后改走 `appSettingPanelBackground` 自绘路径（壁纸 + 圆角 + 可选描边）。
+     */
+    drawPanelImage: Boolean = false,
+    /** 面板壁纸叠加强度（R40.5：弹框跟随 dialogAlpha；1f = 卡片默认不透明壁纸） */
+    panelImageAlpha: Float = 1f,
+    /** 主题面板描边色（null = 不画）；与 [drawPanelImage] 任一开启即走自绘路径 */
+    borderColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (drawPanelImage || borderColor != null) {
+        val context = LocalContext.current
+        val radiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
+        val panelSyncVersion = io.legado.app.ui.theme.ThemeSync.version
+        val panelImage = if (drawPanelImage) {
+            remember(context, radiusPx, panelImageAlpha, panelSyncVersion) {
+                UiCorner.panelImageDrawable(context, radiusPx, alphaMultiplier = panelImageAlpha)
+            }
+        } else {
+            null
+        }
+        Column(
+            modifier = modifier
+                .appSettingPanelBackground(
+                    normalColor = color.toArgb(),
+                    panelImage = panelImage,
+                    borderColor = borderColor?.toArgb(),
+                    radiusPx = radiusPx
+                )
+                .padding(insidePadding),
+            content = content
+        )
+        return
+    }
     if (canUseRealMiuix()) {
         MiuixCard(
             modifier = modifier,
@@ -188,12 +240,12 @@ fun LegadoMiuixCard(
         return
     }
     Surface(
-        modifier = modifier,
+        modifier = modifier.appEdgeHighlight(),
         shape = RoundedCornerShape(cornerRadius),
         color = color,
         contentColor = contentColor,
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+        shadowElevation = elevationDp
     ) {
         Column(modifier = Modifier.padding(insidePadding), content = content)
     }
@@ -306,14 +358,14 @@ fun LegadoMiuixSwitch(
     // （复现原书架私有开关视觉，规避 E-Ink 下 shadow 永久灰圈）
     var switchModifier = modifier.shadow(
         elevation = if (compact) 0.dp else if (enabled) 3.dp else 1.dp,
-        shape = RoundedCornerShape(50),
+        shape = AppShapes.Capsule,
         clip = false
     )
     if (stroke != null) {
         switchModifier = switchModifier.border(
             width = 1.dp,
             color = if (checked) Color.Transparent else stroke,
-            shape = RoundedCornerShape(50)
+            shape = AppShapes.Capsule
         )
     }
     if (compact) {
@@ -383,14 +435,14 @@ private fun CompactMiuixSwitch(
     val thumbPadding = 3.dp
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) trackWidth - thumbSize - thumbPadding else thumbPadding,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = AppMotion.ms(AppMotion.FAST_MS)),
         label = "compactSwitchThumb"
     )
     Box(
         modifier = modifier
             .width(trackWidth)
             .height(trackHeight)
-            .clip(RoundedCornerShape(50))
+            .clip(AppShapes.Capsule)
             .background(
                 if (checked) {
                     if (enabled) palette.accent else palette.accent.copy(alpha = 0.24f)
@@ -745,7 +797,7 @@ fun LegadoMiuixChoiceRow(
             .defaultMinSize(minHeight = minHeight)
             .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(actionRadius),
-        color = if (selected) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant,
+        color = if (selected) palette.accent.copy(alpha = 0.14f) else palette.rowSurface,
         contentColor = effectiveColor,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
@@ -819,7 +871,7 @@ fun LegadoMiuixChoiceRow(
                 Spacer(modifier = Modifier.width(10.dp))
                 Box(
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
                         .then(
                             if (selected) Modifier.background(selectedColor)

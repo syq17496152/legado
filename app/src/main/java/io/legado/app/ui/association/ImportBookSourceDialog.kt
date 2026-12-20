@@ -64,6 +64,7 @@ import io.legado.app.ui.widget.components.AppConfirmDialog
 import io.legado.app.ui.widget.components.AppModalBottomSheet
 import io.legado.app.ui.widget.components.MenuAction
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
+import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextFormDialogWithChecks
 import io.legado.app.ui.widget.dialog.CodeDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
@@ -397,20 +398,24 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
 
     /**
      * 弹框关闭拦截：校验进行中弹确认（P2 防全损：直接取消 / 导入已通过源）
+     *
+     * R10.3：原生 AlertDialog → Compose 弹层（与全站弹层同一套阴影/圆角/动效）。
      */
     private fun attemptDismiss() {
         if (viewModel.checkRunning) {
-            android.app.AlertDialog.Builder(requireContext())
-                .setTitle(R.string.import_check_stop_or_cancel)
-                .setPositiveButton(R.string.import_check_stop_pass) { _, _ ->
+            showComposeConfirmDialog(
+                title = getString(R.string.import_check_stop_or_cancel),
+                positiveText = getString(R.string.import_check_stop_pass),
+                negativeText = getString(R.string.import_check_stop_cancel),
+                onPositive = {
                     viewModel.cancelCheck(landPassed = true)
                     dismissAllowingStateLoss()
-                }
-                .setNegativeButton(R.string.import_check_stop_cancel) { _, _ ->
+                },
+                onNegative = {
                     viewModel.cancelCheck(landPassed = false)
                     dismissAllowingStateLoss()
                 }
-                .show()
+            )
         } else {
             dismissAllowingStateLoss()
         }

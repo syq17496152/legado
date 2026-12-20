@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.HorizontalDivider
@@ -55,6 +54,7 @@ import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.components.AppShapes
 
 /**
  * 订阅源文章详情页 Compose 实现（my-compose-full W6.1，替代原 View 主体+RecyclerAdapter）。
@@ -220,7 +220,7 @@ private fun InfoRow(
             painter = painterResource(iconRes),
             contentDescription = iconDesc,
             tint = palette.settings.secondaryText,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(20.dp)
         )
         Text(
             text = text,
@@ -311,7 +311,7 @@ private fun RssArticleCover(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 16.dp)
                 .height(220.dp)
-                .clip(RoundedCornerShape(5.dp))
+                .clip(AppShapes.rounded(5))
                 .background(Color(palette.settings.row)),
             contentAlignment = Alignment.Center
         ) {
@@ -344,7 +344,7 @@ private fun RssArticleSourceRow(
                 painter = painterResource(R.drawable.ic_check),
                 contentDescription = null,
                 tint = palette.settings.accent,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
         } else {
             Spacer(modifier = Modifier.width(18.dp))

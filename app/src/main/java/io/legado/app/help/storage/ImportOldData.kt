@@ -15,6 +15,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.*
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.ReplaceAnalyzer
+import io.legado.app.service.kernel.LongTaskKernel
 import io.legado.app.utils.*
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.runBlocking
@@ -24,14 +25,32 @@ import java.util.regex.Pattern
 
 object ImportOldData {
 
+    /** R21.9：统一长任务弹层按此 key 找回「旧数据导入」任务。 */
+    const val TASK_KEY_IMPORT_OLD = "importOldData"
+
     @Suppress("RegExpRedundantEscape")
     private val headerPattern = Pattern.compile("@Header:\\{.+?\\}", Pattern.CASE_INSENSITIVE)
     @Suppress("RegExpRedundantEscape")
     private val jsPattern = Pattern.compile("\\{\\{.+?\\}\\}", Pattern.CASE_INSENSITIVE)
 
     fun importUri(context: Context, uri: Uri) {
+        // R21.9：导入接入统一长任务模型（不可取消：半途中断会留下部分数据，不如一次做完）
+        val taskId = LongTaskKernel.start(
+            context.getString(R.string.import_str),
+            cancellable = false,
+            key = TASK_KEY_IMPORT_OLD
+        )
+        var done = 0
+        fun mark(stage: String, total: Int) {
+            done += 1
+            LongTaskKernel.update(taskId) {
+                it.copy(stage = stage, step = done, stepCount = total)
+            }
+        }
+        try {
         if (uri.isContentScheme()) {
-            DocumentFile.fromTreeUri(context, uri)?.listFiles()?.forEach { doc ->
+            val docs = DocumentFile.fromTreeUri(context, uri)?.listFiles().orEmpty()
+            docs.forEach { doc ->
                 when (doc.name) {
                     "myBookShelf.json" ->
                         kotlin.runCatching {
@@ -41,7 +60,7 @@ object ImportOldData {
                             }
                         }.onFailure {
                             context.toastOnUi("导入书架失败\n${it.localizedMessage}")
-                        }
+                        }.also { mark(doc.name.orEmpty(), docs.size) }
                     "myBookSource.json" ->
                         kotlin.runCatching {
                             doc.uri.readText(context).let { json ->
@@ -50,7 +69,7 @@ object ImportOldData {
                             }
                         }.onFailure {
                             context.toastOnUi("导入源失败\n${it.localizedMessage}")
-                        }
+                        }.also { mark(doc.name.orEmpty(), docs.size) }
                     "myBookReplaceRule.json" ->
                         kotlin.runCatching {
                             doc.uri.readText(context).let { json ->
@@ -59,7 +78,7 @@ object ImportOldData {
                             }
                         }.onFailure {
                             context.toastOnUi("导入替换规则失败\n${it.localizedMessage}")
-                        }
+                        }.also { mark(doc.name.orEmpty(), docs.size) }
                 }
             }
         } else {
@@ -73,7 +92,7 @@ object ImportOldData {
                     context.toastOnUi("成功导入书架${importCount}")
                 }.onFailure {
                     context.toastOnUi("导入书架失败\n${it.localizedMessage}")
-                }
+                }.also { mark("myBookShelf.json", 3) }
 
                 kotlin.runCatching {// Book source
                     val sourceFile =
@@ -83,7 +102,7 @@ object ImportOldData {
                     context.toastOnUi("成功导入书源${importCount}")
                 }.onFailure {
                     context.toastOnUi("导入源失败\n${it.localizedMessage}")
-                }
+                }.also { mark("myBookSource.json", 3) }
 
                 kotlin.runCatching {// Replace rules
                     val ruleFile = file.getFile("myBookReplaceRule.json")
@@ -96,8 +115,11 @@ object ImportOldData {
                     }
                 }.onFailure {
                     context.toastOnUi("导入替换规则失败\n${it.localizedMessage}")
-                }
+                }.also { mark("myBookReplaceRule.json", 3) }
             }
+        }
+        } finally {
+            LongTaskKernel.finish(taskId)
         }
     }
 

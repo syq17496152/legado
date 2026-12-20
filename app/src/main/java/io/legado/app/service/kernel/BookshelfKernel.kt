@@ -67,6 +67,9 @@ object BookshelfKernel {
      * 可能与刚提交的写事务竞态（订阅瞬间读到旧快照、且该次失效已消费 ⇒ 不再补发），
      * 只靠 Flow 会出现「拖完界面不动、重启才正确」。口径与 [flowBooksByGroup] 一致。
      */
+    /** 书架数量轻量统计（ADR-05，口径同 `flowShelfAll`，避免物化全量行）。 */
+    suspend fun shelfCount(): Int = withContext(IO) { appDb.bookDao.countShelfAll() }
+
     suspend fun booksByGroupOnce(groupId: Long): List<Book> = withContext(IO) {
         val raw = if (groupId == BookGroup.IdAll) appDb.bookDao.all
         else appDb.bookDao.getBooksByGroup(groupId)

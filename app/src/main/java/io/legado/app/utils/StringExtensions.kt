@@ -96,11 +96,19 @@ fun String.splitNotBlank(regex: Regex, limit: Int = 0): Array<String> = run {
 }
 
 @SuppressLint("ObsoleteSdkInt")
+private val icuCollatorCache = ThreadLocal<Collator?>()
+private val legacyCollatorCache = ThreadLocal<java.text.Collator?>()
+
 fun String.cnCompare(other: String): Int {
     return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-        Collator.getInstance(ULocale.SIMPLIFIED_CHINESE).compare(this, other)
+        // 复用每线程 Collator 实例，避免每次比较 getInstance 造成排序路径卡顿
+        val collator = icuCollatorCache.get()
+            ?: Collator.getInstance(ULocale.SIMPLIFIED_CHINESE).also { icuCollatorCache.set(it) }
+        collator.compare(this, other)
     } else {
-        java.text.Collator.getInstance(Locale.CHINA).compare(this, other)
+        val collator = legacyCollatorCache.get()
+            ?: java.text.Collator.getInstance(Locale.CHINA).also { legacyCollatorCache.set(it) }
+        collator.compare(this, other)
     }
 }
 

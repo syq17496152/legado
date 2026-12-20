@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.lifecycleScope
 import androidx.viewbinding.ViewBinding
 import io.legado.app.R
@@ -77,9 +78,9 @@ class ReaderTemplateManageActivity : BaseActivity<ViewBinding>() {
         pendingImportUri = uri
         showDialogFragment(
             ComposeConfirmDialog.create(
-                title = "导入模板",
+                title = getString(R.string.uiux_b4_reader_template_import_title),
                 message = ReaderTemplateManager.importDisclaimer,
-                positiveText = "确认导入",
+                positiveText = getString(R.string.uiux_b4_reader_template_import_confirm_action),
                 negativeText = getString(R.string.cancel),
                 onPositive = {
                     pendingImportUri?.let(::importFromUri)
@@ -173,8 +174,15 @@ class ReaderTemplateManageActivity : BaseActivity<ViewBinding>() {
         loadCatalog()
     }
 
+    private var skipFirstResumeReload = true
+
     override fun onResume() {
         super.onResume()
+        // R43.5：onActivityCreated 已加载 ⇒ 首次 onResume 不重复加载（返回本页时仍刷新）
+        if (skipFirstResumeReload) {
+            skipFirstResumeReload = false
+            return
+        }
         // 夜间主题可能在别处切换（跟随主题的默认款随日夜变化）⇒ 回来时重算生效模板
         loadCatalog()
     }
@@ -192,7 +200,7 @@ class ReaderTemplateManageActivity : BaseActivity<ViewBinding>() {
             LegadoTheme {
                 Column(modifier = Modifier.fillMaxSize()) {
                     GlassTopAppBar(
-                        title = "阅读页面模板",
+                        title = stringResource(R.string.uiux_b4_reader_template_page_title),
                         navIcon = Icons.AutoMirrored.Filled.ArrowBack,
                         onNavClick = { finish() },
                         actions = { TopBarActionRow(emptyList()) }
@@ -300,19 +308,19 @@ class ReaderTemplateManageActivity : BaseActivity<ViewBinding>() {
     private fun showAddActions() {
         val builtins = entriesState.value.filter { it.source == ReaderTemplateManager.Source.BUILTIN }
         val labels = buildList {
-            add("导入模板（JSON / ZIP 包）")
-            if (builtins.isNotEmpty()) add("从内置模板复制…")
+            add(getString(R.string.uiux_b4_reader_template_import_json_title))
+            if (builtins.isNotEmpty()) add(getString(R.string.uiux_b4_reader_template_copy_builtin_action))
         }
         showDialogFragment(
             ComposeActionListDialog.create(
-                title = "添加模板",
+                title = getString(R.string.uiux_b4_reader_template_add_title),
                 labels = labels,
                 negativeText = getString(R.string.cancel)
             ) { index ->
                 if (index == 0) {
                     importTemplate.launch {
                         mode = HandleFileContract.FILE
-                        title = "导入模板（JSON / ZIP 包）"
+                        title = getString(R.string.uiux_b4_reader_template_import_json_title)
                         // ZIP 放行：archive 导出的模板包就是 ZIP（此前只放行 json ⇒ 用户导不进来）
                         allowExtensions = arrayOf("json", "zip")
                     }
@@ -326,7 +334,7 @@ class ReaderTemplateManageActivity : BaseActivity<ViewBinding>() {
     private fun pickBuiltinToCopy(builtins: List<ReaderTemplateManager.Entry>) {
         showDialogFragment(
             ComposeActionListDialog.create(
-                title = "从内置模板复制",
+                title = getString(R.string.uiux_b4_reader_template_copy_builtin_title),
                 labels = builtins.map { it.name },
                 negativeText = getString(R.string.cancel)
             ) { index ->
@@ -377,7 +385,7 @@ class ReaderTemplateManageActivity : BaseActivity<ViewBinding>() {
         }
         showDialogFragment(
             ComposeActionListDialog.create(
-                title = "编辑 ${entry.name}",
+                title = getString(R.string.uiux_b4_reader_template_edit_title, entry.name),
                 labels = fields.map { it.label },
                 negativeText = getString(R.string.cancel)
             ) { index ->
@@ -421,9 +429,9 @@ class ReaderTemplateManageActivity : BaseActivity<ViewBinding>() {
         }
         showDialogFragment(
             ComposeConfirmDialog.create(
-                title = "导出模板",
+                title = getString(R.string.uiux_b4_reader_template_export_title),
                 message = notice,
-                positiveText = "继续导出",
+                positiveText = getString(R.string.uiux_b4_reader_template_export_continue_action),
                 negativeText = getString(R.string.cancel),
                 onPositive = { launchExport(entry) }
             )
@@ -474,9 +482,9 @@ class ReaderTemplateManageActivity : BaseActivity<ViewBinding>() {
     private fun confirmRestoreDefaults() {
         showDialogFragment(
             ComposeConfirmDialog.create(
-                title = "恢复默认",
-                message = "将清空全部用户模板与模板偏好，选中态回到「跟随主题」。内置模板不受影响。",
-                positiveText = "恢复",
+                title = getString(R.string.uiux_b4_reader_template_restore_default_title),
+                message = getString(R.string.uiux_b4_reader_template_restore_message),
+                positiveText = getString(R.string.uiux_b4_reader_template_restore_action),
                 negativeText = getString(R.string.cancel),
                 dangerPositive = true,
                 onPositive = {

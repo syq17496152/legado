@@ -1,4 +1,4 @@
-package io.legado.app.ui.about
+﻿package io.legado.app.ui.about
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -36,7 +36,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
@@ -168,7 +170,8 @@ fun ReadRecordScreen(
         when {
             isLoading && records.isEmpty() -> ShelfListSkeleton(compact = true)
             records.isEmpty() -> EmptyStatePlaceholder(
-                icon = Icons.AutoMirrored.Filled.MenuBook,
+                // D8b：空态改用脚本生成的插画（多形状；fillColor 由 Icon tint 着色，不写死主题色）
+                icon = ImageVector.vectorResource(R.drawable.ill_empty_history),
                 title = stringResource(R.string.read_record_empty),
                 modifier = Modifier.fillMaxSize()
             )

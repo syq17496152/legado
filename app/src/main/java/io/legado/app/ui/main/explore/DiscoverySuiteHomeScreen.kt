@@ -1,6 +1,7 @@
 package io.legado.app.ui.main.explore
 
 import io.legado.app.ui.widget.components.AppDropdownMenu
+import io.legado.app.ui.widget.components.AppSearchBarSpec
 import io.legado.app.ui.widget.components.AppShapes
 import io.legado.app.ui.widget.components.EmptyStateAction
 import io.legado.app.ui.widget.components.EmptyStatePlaceholder
@@ -291,12 +292,13 @@ private fun DiscoverySuiteSearchBar(
 ) {
     val context = LocalContext.current
     val palette = renderConfig.palette
-    val radiusPx = with(LocalDensity.current) { 22.dp.toPx() }
+    // R18.8：统一 Entry 规格（36dp/18dp/14sp），与顶栏胶囊同档；不再自绘 44dp/22dp/16sp
+    val radiusPx = with(LocalDensity.current) { AppSearchBarSpec.EntryCornerRadius.toPx() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 8.dp)
-            .height(44.dp)
+            .height(AppSearchBarSpec.EntryHeight)
             .appSettingPanelBackground(
                 normalColor = palette.rowColor,
                 panelImage = renderConfig.panelImage,
@@ -310,7 +312,7 @@ private fun DiscoverySuiteSearchBar(
                 .weight(1f)
                 .fillMaxHeight()
                 .clickable(onClick = onSearchClick)
-                .padding(start = 16.dp, end = 8.dp),
+                .padding(start = AppSearchBarSpec.EntryHorizontalPadding, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             SearchGlyph(color = palette.secondaryText)
@@ -318,7 +320,7 @@ private fun DiscoverySuiteSearchBar(
             Text(
                 text = context.getString(R.string.search),
                 color = palette.secondaryText,
-                fontSize = MaterialTheme.typography.bodyLarge.fontSize,
+                fontSize = AppSearchBarSpec.TextSize,
                 fontFamily = palette.bodyFontFamily,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -598,6 +600,7 @@ private fun DiscoverySuiteWidgetSection(
                     DiscoverySuiteRankedListWidget(
                         widget = widget,
                         rankedBooks = rankedBooks,
+                        isLoading = isLoading,
                         renderConfig = renderConfig,
                         onBookClick = onBookClick,
                         onBookPreview = onBookPreview,
@@ -964,6 +967,7 @@ private fun DiscoverySuiteRankButtonsWidget(
 private fun DiscoverySuiteRankedListWidget(
     widget: DiscoverySuiteWidget,
     rankedBooks: Map<String, List<SearchBook>>,
+    isLoading: Boolean,
     renderConfig: BookshelfListRenderConfig,
     onBookClick: (SearchBook) -> Unit,
     onBookPreview: (SearchBook, Rect?) -> Unit,
@@ -1075,7 +1079,10 @@ private fun DiscoverySuiteRankedListWidget(
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
-                            text = LocalContext.current.getString(R.string.discovery_suite_widget_pending),
+                            text = LocalContext.current.getString(
+                                if (isLoading) R.string.discovery_suite_widget_loading
+                                else R.string.discovery_suite_widget_pending
+                            ),
                             fontSize = MaterialTheme.typography.bodyMedium.fontSize,
                             fontFamily = palette.bodyFontFamily,
                             color = palette.secondaryText

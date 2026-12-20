@@ -6,11 +6,11 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.annotation.StringRes
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import io.legado.app.R
+import io.legado.app.ui.widget.components.AppTabStrip
 import io.legado.app.utils.dpToPx
 
 /**
@@ -34,28 +34,24 @@ import io.legado.app.utils.dpToPx
  */
 class ThemeManageShellViews(private val context: Context) {
 
-    // ==================== 原 tab_bar（42dp + 16dp 左右外边距 + 10dp 上边距 + 4dp 内边距） ====================
+    // ==================== 原 tab_bar（R14 归一：AppTabStrip 唯一 Tab 实现） ====================
 
-    val tabBar: LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER
+    /**
+     * 两段式切换（日/夜 或 配乐/音效）。
+     *
+     * R14（2026-12-14）归一：原 `tab_bar`(42dp 圆角轨道) + `btn_day`/`btn_night`(14sp 自绘) 是第二套 Tab 外观，
+     * 现直接复用唯一 Tab 实现 [AppTabStrip]（内部渲染 `AppTabRow`，36dp 胶囊 / 13sp / 选中实心强调色）。
+     * 宿主不再画「轨道底色」与「选中段底色」——那是旧外观的一部分。
+     */
+    val tabStrip: AppTabStrip = AppTabStrip(context).apply {
         layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 42.dpToPx()
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
             marginStart = 16.dpToPx()
             topMargin = 10.dpToPx()
             marginEnd = 16.dpToPx()
         }
-        // 原 XML `android:padding="4dp"`
-        val pad = 4.dpToPx()
-        setPadding(pad, pad, pad, pad)
     }
-
-    /** 原 `btn_day`（0dp + weight=1 + 居中 + 14sp）。 */
-    val btnDay: TextView = tabButton(R.string.theme_day)
-
-    /** 原 `btn_night`（同上）。 */
-    val btnNight: TextView = tabButton(R.string.theme_night)
 
     // ==================== 原 tv_summary / recycler_view / btn_add ====================
 
@@ -108,27 +104,12 @@ class ThemeManageShellViews(private val context: Context) {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
-        // ⚠️ `btn_day` / `btn_night` 的父节点必须是 `tab_bar`（原 XML 即如此）：
-        // 它们的 params 是「宽 0dp + weight=1 + 高 match_parent」，这是**横向**等宽两段的写法；
-        // 若误挂到竖向 `root` 上，weight 会作用在**纵向** ⇒ 两个按钮吃掉全部高度、宽度为 0（不可见），
-        // 并把 `tv_summary` / `recycler_view` / `btn_add` 挤成 0（真机截图实证：只剩空 tab 条 + 空白页）。
-        addView(tabBar)
-        tabBar.addView(btnDay)
-        tabBar.addView(btnNight)
+        // ⚠️ 原 `btn_day` / `btn_night` 必须挂在 `tab_bar`（横向等宽）而非竖向 `root` 上，
+        // 否则 weight 作用在纵向会吃满高度（真机截图实证）。R14 起 `tabStrip` 自带横向布局，
+        // 直接挂在 `root` 的同一位置（`tv_summary` 之前），插入语义不变。
+        addView(tabStrip)
         addView(tvSummary)
         addView(recyclerView)
         addView(btnAdd)
-    }
-
-    // ==================== 构造助手 ====================
-
-    /** 原 `btn_day` / `btn_night`（等宽两段：0dp + weight=1 + 居中 + 14sp）。 */
-    private fun tabButton(@StringRes textRes: Int): TextView = AppCompatTextView(context).apply {
-        layoutParams = LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
-        )
-        gravity = Gravity.CENTER
-        setText(textRes)
-        textSize = 14f
     }
 }

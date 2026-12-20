@@ -25,6 +25,7 @@ import io.legado.app.help.book.SceneBookmarkHelper
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.ui.widget.components.EmptyStateAction
 import io.legado.app.ui.widget.components.EmptyStatePlaceholder
+import io.legado.app.ui.widget.components.ShelfListSkeleton
 import io.legado.app.ui.widget.components.GroupHeader
 import io.legado.app.ui.widget.components.MenuAction
 import io.legado.app.ui.widget.compose.AppManagementLazyColumn
@@ -67,7 +68,9 @@ fun SceneBookmarkScreen(
     onRegenerate: (SceneBookmark) -> Unit,
     onDelete: (SceneBookmark) -> Unit,
     onClearBook: (SceneBookmarkHelper.BookSceneGroup) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Rev3：首次加载中 → 骨架占位，空态后置。 */
+    loading: Boolean = false
 ) {
     val palette = rememberAppManagementPalette()
     var collapsedGroups by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -92,7 +95,12 @@ fun SceneBookmarkScreen(
         palette = palette,
         onBack = onBack
     ) { palette ->
-        if (groups.isEmpty()) {
+        if (loading && groups.isEmpty()) {
+            ShelfListSkeleton(
+                compact = true,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (groups.isEmpty()) {
             EmptyStatePlaceholder(
                 icon = Icons.Default.Bookmarks,
                 title = stringResource(R.string.scene_bookmark_empty_title),

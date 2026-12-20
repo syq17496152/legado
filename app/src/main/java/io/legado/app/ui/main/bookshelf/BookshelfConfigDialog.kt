@@ -37,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
+import io.legado.app.ui.feature.folderdesktop.FolderGlassSettingSection
+import io.legado.app.ui.feature.folderdesktop.FolderGlassValues
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
@@ -64,7 +66,12 @@ data class BookshelfConfigValues(
     val showBookname: Int,
     val listItemStyle: Int,
     val listIntroLines: Int,
-    val margin: Int
+    val margin: Int,
+    // 文件夹毛玻璃（三端共享；默认开启·55，与 AppConfig 默认一致）
+    val folderGlassEnabled: Boolean = true,
+    val folderGlassLevel: Int = 55,
+    val folderGlassPanelLiquid: Boolean = false,
+    val folderGlassPageDim: Int = 0,
 )
 
 internal data class BookshelfConfigOption(
@@ -432,6 +439,32 @@ private fun BookshelfConfigContent(
             range = 0..60,
             style = style,
             onValueChange = { onValuesChange(values.copy(margin = it)) }
+        )
+    }
+    // 文件夹毛玻璃：与书源/订阅布局、装扮中心共用同一区块与同一组 Pref
+    ConfigSection(
+        title = stringResource(R.string.folder_glass_title),
+        style = style,
+        spec = spec
+    ) {
+        FolderGlassSettingSection(
+            style = style,
+            values = FolderGlassValues(
+                enabled = values.folderGlassEnabled,
+                level = values.folderGlassLevel,
+                panelLiquid = values.folderGlassPanelLiquid,
+                pageDim = values.folderGlassPageDim,
+            ),
+            onValuesChange = { glass ->
+                onValuesChange(
+                    values.copy(
+                        folderGlassEnabled = glass.enabled,
+                        folderGlassLevel = glass.level,
+                        folderGlassPanelLiquid = glass.panelLiquid,
+                        folderGlassPageDim = glass.pageDim,
+                    )
+                )
+            }
         )
     }
 }

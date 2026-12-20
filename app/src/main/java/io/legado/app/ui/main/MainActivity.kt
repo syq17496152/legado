@@ -2,6 +2,7 @@
 
 package io.legado.app.ui.main
 
+import android.Manifest
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
@@ -28,6 +29,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.addCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
 import androidx.activity.viewModels
@@ -69,6 +71,12 @@ import io.legado.app.help.config.MainBottomNavConfig
 import io.legado.app.help.config.NavigationBarIconConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ThemeConfig
+import io.legado.app.help.notification.NotificationPermissionPrompt
+import io.legado.app.help.share.ClipboardPromptState
+import io.legado.app.help.share.ClipboardShareGate
+import io.legado.app.help.share.ShareImportParser
+import io.legado.app.help.share.SharedImport
+import io.legado.app.help.perf.StartupTrace
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.alert
@@ -78,6 +86,7 @@ import io.legado.app.lib.theme.applyUiTitleTypeface
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.themeTabBackgroundColorOrDefault
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.lib.theme.secondaryTextColor
@@ -87,6 +96,7 @@ import io.legado.app.ui.about.CrashLogsDialog
 import io.legado.app.ui.about.ReadRecordWidgetStore
 import io.legado.app.ui.about.loadReadRecordAvatar
 import io.legado.app.ui.about.loadReadRecordCover
+import io.legado.app.ui.association.AddToBookshelfDialog
 import io.legado.app.ui.association.ImportBookSourceDialog
 import io.legado.app.ui.association.ImportDictRuleDialog
 import io.legado.app.ui.association.ImportHttpTtsDialog
@@ -102,6 +112,7 @@ import io.legado.app.ui.main.my.MyFragment
 import io.legado.app.ui.main.rss.RssFragment
 import io.legado.app.ui.widget.TopBarRefreshable
 import io.legado.app.ui.widget.StableLiquidGlassView
+import io.legado.app.ui.widget.LiquidGlassSampleRegistry
 import io.legado.app.ui.widget.compose.ComposeThemeImageLayer
 import io.legado.app.ui.widget.compose.ComposeThemeImageState
 import io.legado.app.ui.widget.dialog.TextDialog
@@ -121,6 +132,7 @@ import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import io.legado.app.utils.setStatusBarColorAuto
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
+import io.legado.app.utils.applyThemedPressBackground
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import io.legado.app.utils.windowSize
 import io.legado.app.utils.ColorUtils as AppColorUtils
@@ -162,6 +174,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private var exitTime: Long = 0
     private var clipboardImportEnabled = false
     private var rejectedShibbolethHash: Int? = null
+    /** R28.7：剪贴板分享载荷提示门控状态（进程内，不写偏好） */
+    private var clipboardShareState = ClipboardPromptState()
     private val shibbolethImportRunnable = Runnable { readShibbolethFromClipboard() }
     private var bookshelfReselected: Long = 0
     private var exploreReselected: Long = 0
@@ -211,14 +225,17 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             })
         }
 
+        /** 订阅页 Intent（R24.7 通知点击落地与 openRss 共用同一目标页参数）。 */
+        fun rssIntent(context: Context): Intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_TARGET_PAGE, TARGET_RSS)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
         /** 收藏夹空态出口（F1 空态操作化）：直达主界面订阅流，便于用户从文章里点星标收藏 */
         fun openRss(context: Context) {
-            context.startActivity(Intent(context, MainActivity::class.java).apply {
-                putExtra(EXTRA_TARGET_PAGE, TARGET_RSS)
-                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
+            context.startActivity(rssIntent(context))
         }
 
         /**
@@ -276,6 +293,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             .start()
     }
 
+    /** R29.6：首次通知权限引导要求（仅由待请求标记触发，启动不主动弹） */
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
     override fun setupSystemBar() {
         super.setupSystemBar()
         // decoration-center-20261204：死开关「主页状态栏沉浸」已删除（无 UI 入口、无实际效果），
@@ -299,10 +321,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        StartupTrace.mark("main.created.enter")
         setupMainBackgroundLayer()
         upBottomMenu()
         initView()
+        StartupTrace.mark("main.initView.done")
         handleTargetIntent(intent)
+        StartupTrace.mark("main.created.done")
         onBackPressedDispatcher.addCallback(this) {
             if (isSidebarMode() && sideNavigationOpen) {
                 closeSideNavigation()
@@ -336,8 +361,24 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         handleTargetIntent(intent)
     }
 
+    /**
+     * R29.6 首次通知权限引导：服务/Worker 产生首个通知时只置位待请求标记，
+     * 回到前台后在此消费并弹一次系统权限框（Android 13+ 且未授权）。
+     */
+    private fun maybePromptNotificationPermissionOnce() {
+        if (!NotificationPermissionPrompt.consumePending()) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.POST_NOTIFICATIONS
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     override fun onPostCreate(savedInstanceState: Bundle?) {
         super.onPostCreate(savedInstanceState)
+        StartupTrace.mark("main.postCreate")
         lifecycleScope.launch {
             //隐私协议
             if (!privacyPolicy()) return@launch
@@ -371,6 +412,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     override fun onResume() {
         super.onResume()
+        maybePromptNotificationPermissionOnce()
         if (clipboardImportEnabled) {
             scheduleShibbolethImport(500L)
         }
@@ -402,6 +444,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             return
         }
         val text = getClipText()
+        // R28.7：先识别书源/订阅源/书籍分享串（可导入载荷才提示，普通链接/文本不打扰）
+        if (maybePromptClipboardShare(ShareImportParser.parse(text))) return
         if (!ShibbolethCodec.looksLikeCode(text)) {
             rejectedShibbolethHash = null
             return
@@ -440,6 +484,35 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         )
     }
 
+    /**
+     * R28.7：剪贴板检测到可导入分享载荷时弹确认（检测到分享→是否导入）；
+     * 同一内容 5 分钟内不重复提示（[ClipboardShareGate]），仅前台 RESUMED 才会走到这里。
+     * @return true = 已提示（调用方不再走暗语识别与普通文本回退）
+     */
+    private fun maybePromptClipboardShare(shared: SharedImport): Boolean {
+        val decision = ClipboardShareGate.decide(
+            shared,
+            clipboardShareState,
+            android.os.SystemClock.elapsedRealtime()
+        )
+        clipboardShareState = decision.state
+        if (!decision.shouldPrompt) return false
+        val dialog = when (shared) {
+            is SharedImport.BookSources -> ImportBookSourceDialog(shared.json)
+            is SharedImport.RssSources -> ImportRssSourceDialog(shared.json)
+            is SharedImport.Book -> AddToBookshelfDialog(shared.bookUrl)
+            else -> return false
+        }
+        showComposeConfirmDialog(
+            title = getString(R.string.share_import_confirm_title),
+            message = getString(R.string.share_import_confirm_message),
+            positiveText = getString(R.string.sure),
+            negativeText = getString(R.string.cancel),
+            onPositive = { showDialogFragment(dialog) }
+        )
+        return true
+    }
+
     private fun notifyRejectedShibboleth(text: String) {
         val hash = text.hashCode()
         if (rejectedShibbolethHash == hash) return
@@ -456,18 +529,20 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun handleNavigationItemSelected(item: MenuItem, closeSidebar: Boolean): Boolean = binding.run {
+        // 四栏目共用同一动画开关：默认开启时全部平滑切换，关闭后全部瞬时切换（不再仅发现页有动画）
+        val switchAnimated = AppConfig.mainTabSwitchAnimation
         when (item.itemId) {
             R.id.menu_bookshelf ->
-                selectFragmentId(idBookshelf, false)
+                selectFragmentId(idBookshelf, switchAnimated)
 
             R.id.menu_discovery ->
-                selectFragmentId(resolveDiscoveryNavTarget(), true)
+                selectFragmentId(resolveDiscoveryNavTarget(), switchAnimated)
 
             R.id.menu_rss ->
-                selectFragmentId(idRss, false)
+                selectFragmentId(idRss, switchAnimated)
 
             R.id.menu_my_config ->
-                selectFragmentId(idMy, false)
+                selectFragmentId(idMy, switchAnimated)
         }
         if (closeSidebar && isSidebarMode()) {
             closeSideNavigation()
@@ -540,7 +615,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
         syncLiquidGlassSampleBackground()
         scheduleLiquidGlassWarmup()
+        contentContainer.doOnLayout {
+            StartupTrace.mark("main.contentLayout")
+        }
         contentContainer.doOnPreDraw {
+            StartupTrace.mark("main.firstPreDraw")
             liquidGlassReady = true
             scheduleLiquidGlassWarmup()
         }
@@ -691,6 +770,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         binding.liquidGlassSampleBackground.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
+        // 文件夹展开面板（Android 13+ 可选液态）跨层采样源：壁纸层
+        LiquidGlassSampleRegistry.attach(binding.liquidGlassSampleBackground)
         binding.liquidGlassSampleBackground.setContent {
             // G-37：宿主入口顶层须带应用主题作用域（背景层不消费色板，此处为口径统一，零观感变化）
             LegadoTheme {
@@ -886,7 +967,12 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun applyBottomNavigationShape(standardMode: Boolean) = binding.run {
         val horizontalPadding = resources.getDimensionPixelSize(R.dimen.main_bottom_nav_horizontal_padding)
         val standardContentHeight = resources.getDimensionPixelSize(R.dimen.main_bottom_standard_height)
-        val floatingContentHeight = resources.getDimensionPixelSize(R.dimen.main_bottom_bar_height)
+        // 2026-12-13 用户裁定：图标下文字改为**开关**，默认关闭 = 保持改造前 icon-only 观感
+        // （浮动底栏 48dp / 图标 23dp）；开启后才切 labeled（62dp / 22dp + 11sp 标签）。
+        val showLabels = AppConfig.bottomBarShowLabels
+        val floatingContentHeight = resources.getDimensionPixelSize(
+            if (showLabels) R.dimen.main_bottom_bar_height_labeled else R.dimen.main_bottom_bar_height
+        )
         bottomControls.setPadding(
             if (standardMode) 0 else resources.getDimensionPixelSize(R.dimen.main_bottom_controls_horizontal_padding),
             bottomControls.paddingTop,
@@ -894,15 +980,21 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             if (standardMode) 0 else floatingBottomControlsBottomPadding()
         )
         bottomControls.requestLayout()
-        bottomNavigationView.labelVisibilityMode = if (standardMode) {
-            NavigationBarView.LABEL_VISIBILITY_UNLABELED
+        bottomNavigationView.labelVisibilityMode = if (showLabels) {
+            NavigationBarView.LABEL_VISIBILITY_LABELED
         } else {
             NavigationBarView.LABEL_VISIBILITY_UNLABELED
         }
         bottomNavigationView.itemIconSize = if (standardMode) {
             resources.getDimensionPixelSize(R.dimen.main_bottom_standard_icon_size)
         } else {
-            resources.getDimensionPixelSize(R.dimen.main_bottom_nav_icon_size)
+            resources.getDimensionPixelSize(
+                if (showLabels) {
+                    R.dimen.main_bottom_nav_icon_size_labeled
+                } else {
+                    R.dimen.main_bottom_nav_icon_size
+                }
+            )
         }
         bottomNavigationView.setPadding(
             horizontalPadding,
@@ -1124,6 +1216,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             button.setOnClickListener {
                 sideNavigationRowMap()[itemId]?.performClick()
             }
+            // AD-07：侧栏图标按下态底改运行时主题色（XML 静态 @color/background_menu 不随装扮主题）
+            button.applyThemedPressBackground(themeTabBackgroundColorOrDefault())
         }
     }
 
@@ -1498,7 +1592,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 syncSearchButtonTint()
                 return
             }
-            val effectMode = AppConfig.bottomBarEffectMode
+            // 4.24「减弱视觉效果」：底栏玻璃一并退化为实色（与 AppGlassBlurSpec 同一降级口径，
+            // 否则开关只影响 Compose chrome、底栏仍晃眼，用户会认为开关没生效）
+            val effectMode = if (AppConfig.reduceVisualEffects) "solid" else AppConfig.bottomBarEffectMode
             if (standardMode) {
                 bottomNavigationGlassView.visibility = android.view.View.GONE
                 bottomNavigationIndicatorGlassView.visibility = android.view.View.GONE
@@ -1672,6 +1768,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         } else {
             bottomNavigationView.restoreThemeIconTint()
         }
+        // 菜单重建后重放指示器策略：M3 指示器必须保持关闭（选中胶囊只由主壳那一套绘制，
+        // 否则「M3 常驻胶囊 + 主壳闪现胶囊」两套时序叠在一起 —— 用户实拍反馈"特别丑"）
+        bottomNavigationView.applyIndicatorPolicy()
         updateSideNavigationItems()
         syncSearchButtonTint()
     }
@@ -2311,6 +2410,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun onDestroy() {
+        LiquidGlassSampleRegistry.clear()
         aiFloatingBall?.removeCallbacks(aiFloatingBallAttachRunnable)
         binding.root.removeCallbacks(appearanceRefreshRunnable)
         clearLiquidGlassCallbacks()
@@ -2518,12 +2618,14 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
 
         override fun instantiateItem(container: ViewGroup, position: Int): Any {
+            StartupTrace.mark("main.frag.instantiate.pos$position.begin")
             var fragment = super.instantiateItem(container, position) as Fragment
             if (fragment.isCreated && getItemPosition(fragment) == POSITION_NONE) {
                 destroyItem(container, position, fragment)
                 fragment = super.instantiateItem(container, position) as Fragment
             }
             fragmentMap[getId(position)] = fragment
+            StartupTrace.mark("main.frag.instantiate.pos$position.end")
             return fragment
         }
 

@@ -52,6 +52,8 @@ import androidx.compose.material3.MaterialTheme
 import io.legado.app.ui.theme.bodyTertiary
 import io.legado.app.ui.theme.bodySecondary
 import io.legado.app.ui.theme.bodyLargeX
+import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.widget.components.AppTabRow
 import kotlin.math.roundToInt
 
 /** 拖拽位移换算目标索引的近似行高（与既有拖拽实现同口径：固定行高近似，非逐行精确测量） */
@@ -88,7 +90,6 @@ internal fun BookInfoManageScreen(
             // Tab bar
             StyleTabBar(
                 style = style,
-                palette = palette,
                 onStyleChanged = onStyleChanged
             )
 
@@ -253,7 +254,7 @@ private fun ImmersiveStructurePreview(palette: AppManagementPalette) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(72.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(AppShapes.rounded(10))
                 .background(blockColor)
         )
         Spacer(modifier = Modifier.height(8.dp))
@@ -266,88 +267,44 @@ private fun ImmersiveStructurePreview(palette: AppManagementPalette) {
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(AppShapes.rounded(10))
                     .background(blockColor)
             )
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(AppShapes.rounded(10))
                     .background(blockColor)
             )
         }
     }
 }
 
+/**
+ * R14 Tab 归一（2026-12-14）：删除自绘 `StyleTabButton`（42dp + 淡底 + 12dp 圆角 + bodyMedium），
+ * 改用唯一 Tab 实现 [AppTabRow]（36dp 胶囊 / 13sp / 选中实心强调色 + 反色文字）。
+ */
 @Composable
 private fun StyleTabBar(
     style: BookInfoPageStyle,
-    palette: AppManagementPalette,
     onStyleChanged: (BookInfoPageStyle) -> Unit
 ) {
-    Row(
+    val styles = BookInfoPageStyle.entries
+    // 枚举无 titleRes：按 entries 顺序给出对应文案（CLASSIC / IMMERSIVE_COMPOSE / MODERN_COMPOSE）
+    val labels = listOf(
+        stringResource(R.string.book_info_style_classic),
+        stringResource(R.string.book_info_style_immersive),
+        stringResource(R.string.book_info_style_modern),
+    )
+    AppTabRow(
+        items = labels,
+        selectedIndex = styles.indexOf(style),
+        onSelected = { index -> onStyleChanged(styles[index]) },
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        StyleTabButton(
-            text = stringResource(R.string.book_info_style_classic),
-            selected = style == BookInfoPageStyle.CLASSIC,
-            palette = palette,
-            onClick = { onStyleChanged(BookInfoPageStyle.CLASSIC) },
-            modifier = Modifier.weight(1f)
-        )
-        StyleTabButton(
-            text = stringResource(R.string.book_info_style_immersive),
-            selected = style == BookInfoPageStyle.IMMERSIVE_COMPOSE,
-            palette = palette,
-            onClick = { onStyleChanged(BookInfoPageStyle.IMMERSIVE_COMPOSE) },
-            modifier = Modifier.weight(1f)
-        )
-        StyleTabButton(
-            text = stringResource(R.string.book_info_style_modern),
-            selected = style == BookInfoPageStyle.MODERN_COMPOSE,
-            palette = palette,
-            onClick = { onStyleChanged(BookInfoPageStyle.MODERN_COMPOSE) },
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun StyleTabButton(
-    text: String,
-    selected: Boolean,
-    palette: AppManagementPalette,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val backgroundColor = if (selected) {
-        palette.settings.accent.copy(alpha = 0.14f)
-    } else {
-        palette.miuix.surfaceVariant
-    }
-    val textColor = if (selected) palette.settings.accent else palette.settings.secondaryText
-
-    Box(
-        modifier = modifier
-            // heightIn(min)：大字号缩放下 Tab 文本撑开防截断
-            .heightIn(min = 42.dp)
-            .background(backgroundColor, RoundedCornerShape(palette.miuix.actionRadius ?: 12.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+    )
 }
 
 @Composable

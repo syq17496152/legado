@@ -61,10 +61,10 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.widget.components.AppMotion
 import io.legado.app.help.config.TopBarConfig
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.accentColor
@@ -87,6 +88,9 @@ import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.ui.widget.ModernActionPopup
 import androidx.compose.material3.MaterialTheme
 import io.legado.app.ui.theme.bodySecondary
+import io.legado.app.ui.theme.rowSubtitle
+import io.legado.app.ui.theme.rowTitle
+import io.legado.app.ui.theme.sectionTitle
 
 @Immutable
 data class AppSettingPalette(
@@ -238,7 +242,7 @@ fun AppManagementLazyColumn(
         androidx.compose.foundation.lazy.rememberLazyListState(),
     contentPadding: androidx.compose.foundation.layout.PaddingValues =
         androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
-    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(AppListSpacing.Normal),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(AppListSpacing.Section),
     showFastScroller: Boolean = true,
     content: LazyListScope.() -> Unit
 ) {
@@ -288,24 +292,20 @@ fun AppManagementCard(
     palette: AppManagementPalette,
     modifier: Modifier = Modifier,
     insidePadding: androidx.compose.foundation.layout.PaddingValues =
-        androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        androidx.compose.foundation.layout.PaddingValues(
+            horizontal = AppPageSpacing.Page,
+            vertical = AppListSpacing.Section
+        ),
     enabled: Boolean = true,
     drawPanelImage: Boolean = true,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val panelRadiusPx = palette.settings.panelRadiusPx
-    val panelImage = if (drawPanelImage) {
-        remember(context, panelRadiusPx, palette.settings.themeSignature) {
-            UiCorner.panelImageDrawable(context, panelRadiusPx)
-        }
-    } else {
-        null
-    }
+    // P0 2.6：圆角由 px 反算 dp（与原 panelRadiusPx 同源），绘制统一委托 LegadoMiuixCard
+    val cornerRadius = with(LocalDensity.current) { palette.settings.panelRadiusPx.toDp() }
     val clickableModifier = when {
         onClick != null && onLongClick != null -> Modifier.combinedClickable(
             enabled = enabled,
@@ -322,18 +322,21 @@ fun AppManagementCard(
         )
         else -> Modifier
     }
-    Column(
+    // P0 2.6：卡片绘制（壁纸/描边/圆角/填充）统一由 LegadoMiuixCard 承担，本组件只保留交互壳
+    LegadoMiuixCard(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .appSettingPanelBackground(
-                normalColor = if (pressed) palette.settings.rowPressed else palette.settings.row,
-                panelImage = panelImage.takeIf { drawPanelImage },
-                borderColor = palette.settings.border,
-                radiusPx = panelRadiusPx
-            )
-            .then(clickableModifier)
-            .padding(insidePadding),
+            // 页面左右留白走 token（P1 3.6，16dp）；纵向 4dp 为卡片间最小呼吸位，
+            // 主要间距由 `AppManagementLazyColumn` 的 `AppListSpacing.Section`（12dp）承担。
+            .padding(horizontal = AppPageSpacing.Page, vertical = 4.dp)
+            .then(clickableModifier),
+        color = Color(if (pressed) palette.settings.rowPressed else palette.settings.row),
+        contentColor = palette.settings.primaryText,
+        cornerRadius = cornerRadius,
+        insidePadding = insidePadding,
+        elevationDp = 0.dp,
+        drawPanelImage = drawPanelImage,
+        borderColor = palette.settings.border?.let { Color(it) },
         content = content
     )
 }
@@ -369,7 +372,10 @@ fun AppManagementListRow(
     AppManagementCard(
         palette = palette,
         modifier = modifier.fillMaxWidth(),
-        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        insidePadding = PaddingValues(
+            horizontal = AppPageSpacing.Page,
+            vertical = AppPageSpacing.Entry
+        ),
         drawPanelImage = drawPanelImage,
         onClick = onClick,
         onLongClick = onLongClick
@@ -400,8 +406,10 @@ fun AppManagementListRow(
                 Text(
                     text = title,
                     color = palette.settings.primaryText,
-                    fontSize = MaterialTheme.typography.bodySecondary.fontSize,
-                    fontWeight = FontWeight.Medium,
+                    // 行标题语义级（P2 4.2）：16sp Medium，替代 bodySecondary（15sp）+ 手写字重
+                    fontSize = MaterialTheme.typography.rowTitle.fontSize,
+                    lineHeight = MaterialTheme.typography.rowTitle.lineHeight,
+                    fontWeight = MaterialTheme.typography.rowTitle.fontWeight,
                     fontFamily = palette.settings.bodyFontFamily,
                     maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis
@@ -410,7 +418,9 @@ fun AppManagementListRow(
                     Text(
                         text = it,
                         color = palette.settings.secondaryText,
-                        fontSize = MaterialTheme.typography.bodySmall.fontSize,
+                        // 行副标题语义级（P2 4.2）：13sp Normal，替代 bodySmall（12sp）
+                        fontSize = MaterialTheme.typography.rowSubtitle.fontSize,
+                        lineHeight = MaterialTheme.typography.rowSubtitle.lineHeight,
                         fontFamily = palette.settings.bodyFontFamily,
                         maxLines = subtitleMaxLines,
                         overflow = TextOverflow.Ellipsis,
@@ -506,12 +516,12 @@ private fun AppManagementSelectionSlot(
     val targetWidth = if (visible || reserveSpace) 36.dp else 0.dp
     val width by animateDpAsState(
         targetValue = targetWidth,
-        animationSpec = tween(durationMillis = 140),
+        animationSpec = tween(durationMillis = AppMotion.ms(AppMotion.FAST_MS)),
         label = "managementSelectionSlotWidth"
     )
     val progress by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(durationMillis = 140),
+        animationSpec = tween(durationMillis = AppMotion.ms(AppMotion.FAST_MS)),
         label = "managementSelectionSlot"
     )
     Box(
@@ -541,7 +551,7 @@ private fun AppManagementCheckbox(
 ) {
     val checkedProgress by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = tween(durationMillis = AppMotion.ms(AppMotion.FAST_MS)),
         label = "managementCheckboxChecked"
     )
     Box(
@@ -672,9 +682,13 @@ fun AppSettingSectionTitle(
     if (title.isNullOrBlank()) return
     Text(
         text = title.toString(),
-        color = palette.accent,
-        fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-        fontWeight = FontWeight.Medium,
+        // 组标题语义级（P2 3.11 / 4.2）：13sp Medium +0.2sp + 次级灰。
+        // 原先用「bodyMedium + accent」——组标题是分区标签，不应与可点击强调元素抢视觉。
+        color = palette.secondaryText,
+        fontSize = MaterialTheme.typography.sectionTitle.fontSize,
+        lineHeight = MaterialTheme.typography.sectionTitle.lineHeight,
+        letterSpacing = MaterialTheme.typography.sectionTitle.letterSpacing,
+        fontWeight = MaterialTheme.typography.sectionTitle.fontWeight,
         fontFamily = palette.titleFontFamily,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -696,6 +710,8 @@ fun Modifier.appSettingPanelBackground(
         val inset = strokeWidth / 2f
         val rect = RectF(inset, inset, size.width - inset, size.height - inset)
         path.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
+        // R43.5：bounds 与 size 同生命周期，随 drawWithCache 复用，避免每帧每卡分配 Rect
+        val panelBounds = Rect(0, 0, size.width.toInt(), size.height.toInt())
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = normalColor
@@ -712,7 +728,7 @@ fun Modifier.appSettingPanelBackground(
                 val nativeCanvas = canvas.nativeCanvas
                 nativeCanvas.drawPath(path, fillPaint)
                 panelImage?.let { drawable ->
-                    drawable.bounds = Rect(0, 0, size.width.toInt(), size.height.toInt())
+                    drawable.bounds = panelBounds
                     drawable.draw(nativeCanvas)
                 }
                 strokePaint?.let { nativeCanvas.drawPath(path, it) }

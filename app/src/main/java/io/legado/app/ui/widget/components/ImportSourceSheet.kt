@@ -309,7 +309,7 @@ private fun ImportItemRow(
                     imageVector = Icons.Default.Edit,
                     contentDescription = stringResource(R.string.edit),
                     tint = settings.secondaryText,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

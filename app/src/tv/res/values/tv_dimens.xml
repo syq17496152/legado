@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV 尺寸 token（960x540dp 基准，三米可读；来源 tv-ui-visual-spec §1.2/§1.3） -->
+<resources>
+    <dimen name="tv_page_padding_h">48dp</dimen>
+    <dimen name="tv_page_padding_v">32dp</dimen>
+    <dimen name="tv_rail_gap">16dp</dimen>
+    <dimen name="tv_card_radius">10dp</dimen>
+    <dimen name="tv_focus_ring_width">4dp</dimen>
+    <dimen name="tv_focus_scale">1.05</dimen>
+</resources>

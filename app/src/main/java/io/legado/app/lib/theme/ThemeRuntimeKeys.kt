@@ -191,6 +191,16 @@ object ThemeRuntimeKeys {
         PreferKey.themeCardShadow,
         PreferKey.themeCardShadowN,
         PreferKey.themeCardBackgroundBlur,
-        PreferKey.themeCardBackgroundBlurN
+        PreferKey.themeCardBackgroundBlurN,
+        // E1（2026-12-13）：面板边框/面板壁纸四组日夜键此前遗漏——改这两类设置不触发 palette 重算，
+        // 表现为「设置了没生效」（需重启或切主题后才刷新）。补齐后与 ThemeUiPalette 的 key 快照对齐。
+        PreferKey.panelBorderColor,
+        PreferKey.panelBorderColorN,
+        PreferKey.panelBorderAlpha,
+        PreferKey.panelBorderAlphaN,
+        PreferKey.panelBgImage,
+        PreferKey.panelBgImageN,
+        PreferKey.panelBgScaleType,
+        PreferKey.panelBgScaleTypeN
     )
 }

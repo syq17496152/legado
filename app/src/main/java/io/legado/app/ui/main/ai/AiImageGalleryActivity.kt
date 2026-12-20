@@ -46,6 +46,9 @@ class AiImageGalleryActivity : BaseActivity<ViewBinding>() {
     private val imagesState = mutableStateListOf<AiGeneratedImage>()
     private val groupsState = mutableStateListOf<AiImageGroup>()
     private var searchQueryState by mutableStateOf("")
+    /** Rev3：首次加载中（无数据）→ 骨架占位，空态后置；已有数据刷新不闪骨架。 */
+    private val loadingState = mutableStateOf(true)
+    private var reloadJob: kotlinx.coroutines.Job? = null
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         fixedBookKey = intent.getStringExtra(EXTRA_BOOK_KEY).orEmpty()
@@ -64,6 +67,7 @@ class AiImageGalleryActivity : BaseActivity<ViewBinding>() {
                 AiImageGalleryScreen(
                     chips = buildChips(),
                     images = imagesState,
+                    loading = loadingState.value,
                     selectedIds = selectedIds.value,
                     searchQuery = searchQueryState,
                     onSearchChange = { query ->
@@ -145,25 +149,32 @@ class AiImageGalleryActivity : BaseActivity<ViewBinding>() {
     }
 
     private fun reload() {
-        lifecycleScope.launch {
-            val query = searchQueryState.trim()
-            val data = withContext(Dispatchers.IO) {
-                AiImageGalleryManager.cleanupExpiredTemporary()
-                val groups = AiImageGalleryManager.listGroups()
-                val images = when {
-                    query.isNotBlank() -> AiImageGalleryManager.listImages(GalleryFilter.SEARCH(query))
-                        .let { list -> if (fixedBookKey.isBlank()) list else list.filter { it.bookKey == fixedBookKey } }
-                    else -> AiImageGalleryManager.listImages(currentFilter)
+        reloadJob?.cancel()
+        if (imagesState.isEmpty()) loadingState.value = true
+        reloadJob = lifecycleScope.launch {
+            val currentJob = coroutineContext[kotlinx.coroutines.Job]
+            try {
+                val query = searchQueryState.trim()
+                val data = withContext(Dispatchers.IO) {
+                    AiImageGalleryManager.cleanupExpiredTemporary()
+                    val groups = AiImageGalleryManager.listGroups()
+                    val images = when {
+                        query.isNotBlank() -> AiImageGalleryManager.listImages(GalleryFilter.SEARCH(query))
+                            .let { list -> if (fixedBookKey.isBlank()) list else list.filter { it.bookKey == fixedBookKey } }
+                        else -> AiImageGalleryManager.listImages(currentFilter)
+                    }
+                    groups to images
                 }
-                groups to images
+                groupsState.clear()
+                groupsState.addAll(data.first)
+                selectedIds.value = selectedIds.value.filter { id ->
+                    data.second.any { it.id == id }
+                }.toSet()
+                imagesState.clear()
+                imagesState.addAll(data.second)
+            } finally {
+                if (reloadJob === currentJob) loadingState.value = false
             }
-            groupsState.clear()
-            groupsState.addAll(data.first)
-            selectedIds.value = selectedIds.value.filter { id ->
-                data.second.any { it.id == id }
-            }.toSet()
-            imagesState.clear()
-            imagesState.addAll(data.second)
         }
     }
 

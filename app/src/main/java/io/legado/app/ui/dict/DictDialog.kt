@@ -147,6 +147,8 @@ class DictDialog() : ComposeDialogFragment() {
 
         AppDialogFrame(
             title = stringResource(R.string.dict),
+            // 词典规则列表是 LazyColumn：关闭框架外层 verticalScroll，避免无限高度约束崩溃
+            scrollContent = false,
             content = {
                 if (dictRules.isNotEmpty()) {
                     LazyColumn(

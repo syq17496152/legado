@@ -145,19 +145,22 @@ class AiConfigFragment : ComposeSettingFragment() {
                         ),
                         SettingActionSpec(
                             key = KEY_AI_WORKSPACE,
-                            title = "AI 工作区",
-                            summary = "查看 Agent 创建、编辑和备份的文件",
+                            title = getString(R.string.uiux_b4_ai_workspace_title),
+                            summary = getString(R.string.uiux_b4_ai_workspace_summary),
                             onClick = ::openAiWorkspace
                         ),
                         SettingActionSpec(
                             key = PreferKey.aiAgentMaxToolRounds,
-                            title = "AI 工具轮次上限",
-                            summary = "${AppConfig.aiAgentMaxToolRounds} 轮",
+                            title = getString(R.string.uiux_b4_ai_tool_rounds_title),
+                            summary = getString(
+                                R.string.uiux_b4_ai_agent_max_rounds_summary,
+                                AppConfig.aiAgentMaxToolRounds
+                            ),
                             onClick = ::showAgentMaxToolRoundsDialog
                         ),
                         SettingActionSpec(
                             key = PreferKey.aiReadToolMode,
-                            title = "正文问 AI 工具范围",
+                            title = getString(R.string.uiux_b4_ai_read_tool_scope_title),
                             summary = readToolModeLabel(),
                             onClick = ::showReadToolModeDialog
                         ),
@@ -169,8 +172,8 @@ class AiConfigFragment : ComposeSettingFragment() {
                         ),
                         switch(
                             key = PreferKey.aiThinkingToolbarEnabled,
-                            title = "显示思考工具栏",
-                            summary = "关闭后聊天页不显示思考和工具调用过程卡片，不影响后台执行",
+                            title = getString(R.string.uiux_b4_ai_thinking_toolbar_title),
+                            summary = getString(R.string.uiux_b4_ai_thinking_toolbar_summary),
                             defaultValue = true
                         ),
                         SettingActionSpec(
@@ -188,9 +191,9 @@ class AiConfigFragment : ComposeSettingFragment() {
                             key = KEY_SYSTEM_PROMPT,
                             title = getString(R.string.ai_system_prompt),
                             summary = if (AppConfig.aiSystemPrompt == AppConfig.DEFAULT_AI_SYSTEM_PROMPT) {
-                                "使用内置默认系统提示词"
+                                getString(R.string.uiux_b4_ai_system_prompt_default)
                             } else {
-                                "已自定义（${AppConfig.aiSystemPrompt.length} 字符）"
+                                getString(R.string.uiux_b4_ai_system_prompt_custom, AppConfig.aiSystemPrompt.length)
                             },
                             onClick = ::showSystemPromptDialog
                         )
@@ -202,7 +205,7 @@ class AiConfigFragment : ComposeSettingFragment() {
                     items = listOf(
                         SettingActionSpec(
                             key = KEY_DEFAULT_MODEL_SETTINGS,
-                            title = "默认模型",
+                            title = getString(R.string.uiux_b4_ai_default_model_title),
                             summary = defaultModelSummary(),
                             onClick = ::showDefaultModelSettingsDialog
                         ),
@@ -224,9 +227,9 @@ class AiConfigFragment : ComposeSettingFragment() {
                         ),
                         SettingActionSpec(
                             key = KEY_WORLD_BOOK_MANAGE,
-                            title = "世界书管理",
+                            title = getString(R.string.uiux_b4_ai_world_book_manage_title),
                             summary = if (worldBooks.isEmpty()) {
-                                "未配置世界书"
+                                getString(R.string.uiux_b4_ai_world_book_empty)
                             } else {
                                 "${worldBooks.count { it.enabled }}/${worldBooks.size} 启用 · ${worldBooks.sumOf { it.entries.size }} 条目"
                             },
@@ -319,8 +322,8 @@ class AiConfigFragment : ComposeSettingFragment() {
                         ),
                         switch(
                             key = PreferKey.aiSceneDescEnabled,
-                            title = "名场面智能描述",
-                            summary = "打标名场面时用「文章总结」模型生成一句话描述与标签；关闭或未配置 AI 时仅存原文片段",
+                            title = getString(R.string.uiux_b4_ai_scene_desc_title),
+                            summary = getString(R.string.uiux_b4_ai_scene_desc_summary),
                             defaultValue = true
                         )
                     )
@@ -357,25 +360,25 @@ class AiConfigFragment : ComposeSettingFragment() {
                     items = listOf(
                         SettingActionSpec(
                             key = KEY_AI_BUDGET_DAILY,
-                            title = "每日 AI 预算",
+                            title = getString(R.string.uiux_b4_ai_daily_budget_title),
                             summary = budgetDailyLabel(),
                             onClick = ::showDailyBudgetDialog
                         ),
                         SettingActionSpec(
                             key = KEY_AI_BUDGET_BOOK,
-                            title = "单本书 AI 预算",
+                            title = getString(R.string.uiux_b4_ai_book_budget_title),
                             summary = budgetBookLabel(),
                             onClick = ::showBookBudgetDialog
                         ),
                         SettingActionSpec(
                             key = KEY_AI_PRICE,
-                            title = "模型单价",
+                            title = getString(R.string.uiux_b4_ai_model_price_title),
                             summary = priceLabel(),
                             onClick = ::showPriceDialog
                         ),
                         SettingActionSpec(
                             key = KEY_AI_BUDGET_USAGE,
-                            title = "今日 AI 用量",
+                            title = getString(R.string.uiux_b4_ai_usage_today_title),
                             summary = AiBudgetGate.summaryText(),
                             onClick = ::showBudgetUsageDialog
                         )
@@ -408,7 +411,7 @@ class AiConfigFragment : ComposeSettingFragment() {
 
     private fun showAgentMaxToolRoundsDialog() {
         showComposeNumberPickerDialog(
-            title = "AI 工具轮次上限",
+            title = getString(R.string.uiux_b4_ai_tool_rounds_title),
             value = AppConfig.aiAgentMaxToolRounds,
             minValue = 4,
             maxValue = 64,
@@ -474,7 +477,7 @@ class AiConfigFragment : ComposeSettingFragment() {
             "全量工具"
         )
         showComposeActionListDialog(
-            title = "正文问 AI 工具范围",
+            title = getString(R.string.uiux_b4_ai_read_tool_scope_title),
             labels = labels.mapIndexed { index, label ->
                 if (values[index] == AppConfig.aiReadToolMode) "$label ✓" else label
             }
@@ -492,7 +495,7 @@ class AiConfigFragment : ComposeSettingFragment() {
             "图像生成供应商：${imageProviderLabel()}"
         )
         showComposeActionListDialog(
-            title = "默认模型",
+            title = getString(R.string.uiux_b4_ai_default_model_title),
             labels = items
         ) { index ->
             when (index) {
@@ -543,7 +546,7 @@ class AiConfigFragment : ComposeSettingFragment() {
         }
         val currentId = AppConfig.aiCurrentImageProvider?.id
         showComposeActionListDialog(
-            title = "图像生成供应商",
+            title = getString(R.string.uiux_b4_ai_image_provider_title),
             labels = providers.map { provider ->
                 val label = provider.displayName()
                 if (provider.id == currentId) "$label ✓" else label
@@ -619,7 +622,7 @@ class AiConfigFragment : ComposeSettingFragment() {
 
     private fun showDailyBudgetDialog() {
         showBudgetPresetDialog(
-            title = "每日 AI 预算",
+            title = getString(R.string.uiux_b4_ai_daily_budget_title),
             currentCents = AppConfig.aiBudgetDailyCents
         ) { cents ->
             AppConfig.aiBudgetDailyCents = cents
@@ -629,7 +632,7 @@ class AiConfigFragment : ComposeSettingFragment() {
 
     private fun showBookBudgetDialog() {
         showBudgetPresetDialog(
-            title = "单本书 AI 预算",
+            title = getString(R.string.uiux_b4_ai_book_budget_title),
             currentCents = AppConfig.aiBudgetBookCents
         ) { cents ->
             AppConfig.aiBudgetBookCents = cents
@@ -656,7 +659,7 @@ class AiConfigFragment : ComposeSettingFragment() {
     /** 单价（元 / 百万 token，换算为分存储）。 */
     private fun showPriceDialog() {
         showComposeTextFormDialogWithChecks(
-            title = "模型单价（元 / 百万 token）",
+            title = getString(R.string.uiux_b4_ai_model_price_unit_title),
             labels = listOf("输入单价", "输出单价"),
             initialValues = listOf(
                 if (AppConfig.aiPriceInputCentsPerMTok <= 0) "" else
@@ -690,7 +693,7 @@ class AiConfigFragment : ComposeSettingFragment() {
 
     private fun showBudgetUsageDialog() {
         showComposeActionListDialog(
-            title = "今日 AI 用量",
+            title = getString(R.string.uiux_b4_ai_usage_today_title),
             labels = listOf(
                 AiBudgetGate.summaryText(),
                 "同意今日继续（超限后本日放行）",

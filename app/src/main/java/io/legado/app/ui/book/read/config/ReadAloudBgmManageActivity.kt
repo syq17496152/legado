@@ -229,25 +229,14 @@ class ReadAloudBgmManageActivity : BaseActivity<ViewBinding>() {
     }
 
     private fun initView() = shell.run {
-        tabBar.visibility = View.VISIBLE
-        tabBar.background = UiCorner.opaqueRounded(
-            themeCardColorOrDefault(),
-            UiCorner.actionRadius(this@ReadAloudBgmManageActivity)
-        )
-        // R30（2026-09-23）：段底改走主题派生——镜像同语义既有实现 ReadMenuButtonManageActivity。
-        // 原依赖 XML 静态 @color/background_card（仅日夜两态）⇒ 换自定义主题色/主题包时选中段底不跟随，
-        // 而本页已把轨道底色改为主题派生，唯段底漏改（同族「一处补了一处漏了」）。
-        listOf(btnDay, btnNight).forEach {
-            it.background = UiCorner.actionSelector(
-                android.graphics.Color.TRANSPARENT,
-                themeCardColorOrDefault(),
-                UiCorner.actionRadius(this@ReadAloudBgmManageActivity)
+        // R14（2026-12-14）Tab 归一：原「轨道底色 + 两段自绘 TextView」合并为唯一 Tab 实现，
+        // 不再画轨道底/段底（旧外观的一部分），两段文案与点击语义保持不变。
+        tabStrip.setItems(listOf("配乐", "音效"))
+        tabStrip.onSelected = { index ->
+            switchAssetType(
+                if (index == 0) ReadAloudBgmTrack.TYPE_BGM else ReadAloudBgmTrack.TYPE_SFX
             )
         }
-        btnDay.text = "配乐"
-        btnNight.text = "音效"
-        btnDay.setOnClickListener { switchAssetType(ReadAloudBgmTrack.TYPE_BGM) }
-        btnNight.setOnClickListener { switchAssetType(ReadAloudBgmTrack.TYPE_SFX) }
         btnAdd.visibility = View.GONE
         initBatchActionBar(root)
         tvSummary.setTextColor(secondaryTextColor)
@@ -611,11 +600,8 @@ class ReadAloudBgmManageActivity : BaseActivity<ViewBinding>() {
     }
 
     private fun updateAssetTabs() = shell.run {
-        val bgmSelected = currentAssetType == ReadAloudBgmTrack.TYPE_BGM
-        btnDay.isSelected = bgmSelected
-        btnNight.isSelected = !bgmSelected
-        btnDay.setTextColor(if (bgmSelected) accentColor else secondaryTextColor)
-        btnNight.setTextColor(if (!bgmSelected) accentColor else secondaryTextColor)
+        // R14：选中态由唯一 Tab 实现自行绘制（实心强调色胶囊 + 反色文字），宿主只同步下标
+        tabStrip.setSelectedIndex(if (currentAssetType == ReadAloudBgmTrack.TYPE_BGM) 0 else 1)
     }
 
     private fun updateBatchActionBar() {

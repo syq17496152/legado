@@ -21,7 +21,10 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.service.kernel.BookshelfKernel
 import io.legado.app.ui.book.group.GroupEditDialog
 import io.legado.app.ui.book.info.BookInfoNavigator
+import io.legado.app.ui.book.search.SearchActivity
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopItem
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
+import io.legado.app.ui.main.bookshelf.BookshelfLocalFilter
 import io.legado.app.ui.main.bookshelf.BookshelfScreen
 import io.legado.app.ui.main.bookshelf.BookshelfSnapshotStore
 import io.legado.app.ui.main.bookshelf.sortedByBook
@@ -39,6 +42,7 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,6 +67,8 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     private var folderGroups by mutableStateOf(listOf<BookGroup>())
     private var folderGroupsJob: Job? = null
     private var currentGroupId by mutableLongStateOf(BookGroup.IdRoot)
+    // v1.1：文件夹展开面板是否可见（宿主据此隐藏/恢复顶栏）
+    private var folderPanelExpanded by mutableStateOf(false)
     private var currentBooks by mutableStateOf(listOf<Book>())
     private var loading by mutableStateOf(true)
     private var error by mutableStateOf(false)
@@ -76,15 +82,21 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     private var shelfListItemStyle by mutableIntStateOf(0)
     private var shelfIntroLines by mutableIntStateOf(2)
     private var shelfMargin by mutableIntStateOf(12)
+    // U77：文件夹拼图档位以 State 承载（原直读 AppConfig 致档位设置不即时生效）
+    private var shelfMosaicSize by mutableIntStateOf(AppConfig.folderMosaicSize)
     private var shelfShowUnread by mutableStateOf(false)
+    // U79：未读强调样式以 State 承载（避免 Compose 内直读 AppConfig 的脆弱接线）
+    private var shelfUnreadEmphasis by mutableStateOf(AppConfig.bookshelfUnreadEmphasis)
     private var shelfShowReadProgress by mutableStateOf(false)
     private var shelfShowLastUpdateTime by mutableStateOf(false)
 
     private fun refreshShelfRenderConfig() {
         shelfMargin = AppConfig.bookshelfMargin
+        shelfMosaicSize = AppConfig.folderMosaicSize
         shelfListItemStyle = AppConfig.bookshelfListItemStyle
         shelfIntroLines = AppConfig.bookshelfListIntroLines
         shelfShowUnread = AppConfig.showUnread
+        shelfUnreadEmphasis = AppConfig.bookshelfUnreadEmphasis
         shelfShowReadProgress = AppConfig.showBookshelfReadProgress
         shelfShowLastUpdateTime = AppConfig.showLastUpdateTime
         shelfShowBookname = AppConfig.showBookname
@@ -108,9 +120,12 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
 
     @Composable
     private fun BookshelfContent() {
+        // R18.3：本地搜索过滤（书名/作者/分组，纯内存）
+        val displayedBooks = BookshelfLocalFilter.filter(currentBooks, bookshelfFilterQuery, folderGroups)
         BookshelfScreen(
             bookGroups = folderGroups,
-            books = currentBooks,
+            books = displayedBooks,
+            filtering = bookshelfFilterQuery.isNotBlank(),
             loading = loading,
             error = error,
             groupId = currentGroupId,
@@ -121,7 +136,9 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
             listItemStyle = shelfListItemStyle,
             introLines = shelfIntroLines,
             margin = shelfMargin,
+            gridSize = shelfMosaicSize,
             showUnread = shelfShowUnread,
+            unreadEmphasis = shelfUnreadEmphasis,
             showReadProgress = shelfShowReadProgress,
             showLastUpdateTime = shelfShowLastUpdateTime,
             // 优化 3（F1 空态操作化）：空书架引导动作（既有菜单同源流程）
@@ -142,7 +159,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
             onBookClick = { book ->
                 if (book.isVideo) {
                     // video-playlist-continuity：书架视频书整表注入（跨影片续播，followup F1 恢复）
-                    val videoList = currentBooks.filter { it.isVideo }.map { it.toSearchBook() }
+                    val videoList = displayedBooks.filter { it.isVideo }.map { it.toSearchBook() }
                     val idx = videoList.indexOfFirst { it.bookUrl == book.bookUrl }
                     if (idx >= 0) {
                         VideoPlaylistHolder.set(videoList, idx)
@@ -247,14 +264,45 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                     if (ok) reloadBooksFromDb()
                 }
             },
+            // R6.4（T5）：列表滚动进度 → MainTopBarView 大标题收起（只改字号，动作位保持常驻）
+            onCollapseFractionChange = { topBar.setTitleCollapseFraction(it) },
             onBookReorder = { request, onUndoReady ->
                 handleBookReorder(request, onUndoReady)
             },
+            // v1.1：文件夹展开面板覆盖顶栏 + 面板内搜索
+            onFolderPanelExpanded = ::handleFolderPanelExpandedChange,
+            onFolderSearchSubmit = ::submitFolderSearch,
+            folderMemberSearch = { member, keyword ->
+                val book = currentBooks.firstOrNull { it.bookUrl == member.key }
+                if (book != null) {
+                    book.name.contains(keyword, ignoreCase = true) ||
+                        book.author.contains(keyword, ignoreCase = true)
+                } else {
+                    member.tileText?.contains(keyword, ignoreCase = true) == true
+                }
+            },
+            folderSearchHint = getString(R.string.search_book_key),
         )
     }
 
-    override val topBar: MainTopBarView get() = binding.topBar
+    /** v1.1：面板展开/收起 → 隐藏/恢复顶栏（避免顶栏全局搜索在文件夹内误用）。 */
+    private fun handleFolderPanelExpandedChange(expanded: Boolean) {
+        if (folderPanelExpanded == expanded) return
+        folderPanelExpanded = expanded
+        // Compose 销毁兜底回调可能晚于视图解绑：仅标志复位，不触碰 binding
+        if (view == null) return
+        binding.topBar.visibility = if (folderPanelExpanded) View.GONE else View.VISIBLE
+    }
 
+    /** v1.1：面板搜索条回车 → 与书架顶栏回车一致：带词进入全局搜书页。 */
+    private fun submitFolderSearch(
+        @Suppress("UNUSED_PARAMETER") folder: FolderDesktopItem.Folder,
+        query: String,
+    ) {
+        SearchActivity.start(requireContext(), key = query.trim().ifEmpty { null })
+    }
+
+    override val topBar: MainTopBarView get() = binding.topBar
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         // K7 存量迁移（先于字段重读与首帧组合，幂等）
         migrateLegacyShowBookname()
@@ -272,6 +320,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
             rebuildBookshelfContent()
         }
         binding.rvBookshelf.setContent {
+            io.legado.app.help.perf.StartupTrace.mark("compose.bookshelf")
             LegadoTheme {
                 BookshelfContent()
             }
@@ -340,14 +389,18 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
             tagFilter = "",
             groups = groupList
         )
-        if (!skipSnapshot) {
-            BookshelfSnapshotStore.read(snapshotKey)?.let {
-                currentBooks = it
-                loading = false
-            }
-        }
         booksJob = lifecycleScope.launch {
             try {
+                // Rev3：快照磁盘解析移出主线程（内存命中照旧快速；磁盘 Gson 解析不再卡首帧）
+                if (!skipSnapshot) {
+                    val snapshot = withContext(Dispatchers.IO) {
+                        BookshelfSnapshotStore.read(snapshotKey)
+                    }
+                    if (snapshot != null) {
+                        currentBooks = snapshot
+                        loading = false
+                    }
+                }
                 // 桌面文件夹根页的数据口径：IdRoot 仅返回「未分组」书（BookDao.flowRoot），
                 // 用它拼装文件夹会导致分组文件夹全部空壳（用户反馈「分组目录完全没有了」）。
                 // 根页文件夹需要全量书架书来算成员，故根页改查 IdAll（仍保持非书架书过滤）。
@@ -355,6 +408,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                     if (currentGroupId == BookGroup.IdRoot) BookGroup.IdAll else currentGroupId
                 BookshelfKernel.flowBooksByGroup(queryGroupId)
                     .map { list -> list.sortedByBook(sortType) }
+                    .flowOn(Dispatchers.Default)
                     .collect {
                         currentBooks = it
                         loading = false
@@ -390,7 +444,9 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
         val sortType = AppConfig.getBookSortByGroupId(currentGroupId)
         lifecycleScope.launch {
             kotlin.runCatching {
-                BookshelfKernel.booksByGroupOnce(queryGroupId).sortedByBook(sortType)
+                withContext(Dispatchers.Default) {
+                    BookshelfKernel.booksByGroupOnce(queryGroupId).sortedByBook(sortType)
+                }
             }.onSuccess {
                 currentBooks = it
                 loading = false
@@ -476,6 +532,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     override fun onDestroyView() {
         booksJob?.cancel()
         folderGroupsJob?.cancel()
+        folderPanelExpanded = false
         super.onDestroyView()
     }
 }

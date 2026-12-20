@@ -12,13 +12,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -119,6 +127,82 @@ private fun SkeletonItem(
                 .clip(AppShapes.Tiny)
                 .background(base)
         )
+    }
+}
+
+/**
+ * 文件夹桌面专用骨架：与真实文件夹卡片同几何（1:1 卡片 + 同圆角/下方两行标签占位），
+ * 网格列数/间距/内容边距由调用方传入以对齐真实 `LazyVerticalGrid`，避免出现竖长方形书封占位。
+ * 墨水屏沿用静止亮度，非墨水屏呼吸淡入淡出；加载占位不滚动、不响应触摸。
+ */
+@Composable
+fun FolderGridSkeleton(
+    columns: Int,
+    spacing: Dp,
+    contentPadding: PaddingValues,
+    cardShape: Shape = AppShapes.IconContainer,
+    modifier: Modifier = Modifier,
+    itemCount: Int = 32,
+) {
+    val eink = LocalEinkVisual.current
+    val staticAlpha = staticSkeletonAlpha(eink.animationsEnabled)
+    val alpha = if (staticAlpha == null) {
+        val transition = rememberInfiniteTransition(label = "folderSkeleton")
+        val animated by transition.animateFloat(
+            initialValue = 0.4f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "folderSkeletonAlpha"
+        )
+        animated
+    } else {
+        staticAlpha
+    }
+    // 与通用骨架同源面 token（R28/J3：禁止 M3 派生色）
+    val base = androidx.compose.ui.graphics.Color(
+        io.legado.app.lib.theme.rememberThemeUiPalette().tabBackgroundColor
+    )
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns.coerceAtLeast(2)),
+        modifier = modifier.fillMaxSize(),
+        userScrollEnabled = false,
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+        verticalArrangement = Arrangement.spacedBy(spacing),
+    ) {
+        items(count = itemCount) {
+            Column(
+                modifier = Modifier.alpha(alpha),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .clip(cardShape)
+                        .background(base)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.72f)
+                        .height(12.dp)
+                        .clip(AppShapes.Tiny)
+                        .background(base)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.46f)
+                        .height(12.dp)
+                        .clip(AppShapes.Tiny)
+                        .background(base)
+                )
+            }
+        }
     }
 }
 

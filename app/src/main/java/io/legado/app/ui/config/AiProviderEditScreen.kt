@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.ui.main.ai.AiModelConfig
+import io.legado.app.ui.widget.components.AppTabRow
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.AppDialogStyle
@@ -72,47 +73,24 @@ fun AppDialogTitleBar(title: String) {
 
 // ── Tab Bar ──────────────────────────────────────────────────────────────────
 
+/**
+ * R14（2026-12-14）Tab 归一：原自绘「fieldSurface 轨道 + 34dp 段」已删除，
+ * 改用唯一 Tab 实现 [AppTabRow]（36dp 胶囊 / 13sp / 选中实心强调色 + 反色文字）。
+ */
 @Composable
 fun AiProviderTabBar(
     tabs: List<String>,
     selectedIndex: Int,
     onTabSelected: (Int) -> Unit
 ) {
-    val style = rememberAppDialogStyle()
-    val trackShape = RoundedCornerShape(style.panelRadius)
-    Row(
+    AppTabRow(
+        items = tabs,
+        selectedIndex = selectedIndex,
+        onSelected = onTabSelected,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .clip(trackShape)
-            .background(style.fieldSurface)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        tabs.forEachIndexed { index, label ->
-            val isSelected = index == selectedIndex
-            val tabShape = RoundedCornerShape(style.actionRadius)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(tabShape)
-                    .background(if (isSelected) style.surface else style.fieldSurface)
-                    .clickable { onTabSelected(index) },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    color = if (isSelected) style.accent else style.primaryText,
-                    fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                    fontFamily = style.bodyFontFamily,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    )
 }
 
 // ── Provider Config Tab ──────────────────────────────────────────────────────

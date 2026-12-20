@@ -13,8 +13,8 @@
         android:id="@+id/ll_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="10dp"
-        android:paddingRight="10dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
         android:paddingTop="6dp"
         android:paddingBottom="6dp"
         android:background="@drawable/bg_find_book_group"
@@ -38,7 +38,7 @@
             android:layout_height="20dp"
             android:visibility="gone"
             android:layout_gravity="center"
-            android:layout_marginRight="4dp"
+            android:layout_marginEnd="4dp"
             app:loading_width="1dp"
             tools:ignore="RtlHardcoded" />
 
@@ -55,8 +55,8 @@
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="8dp"
-        android:paddingRight="8dp"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
         android:layout_gravity="center">
 
         <com.google.android.flexbox.FlexboxLayout

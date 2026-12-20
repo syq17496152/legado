@@ -52,6 +52,8 @@ class SceneBookmarkActivity : BaseActivity<ViewBinding>() {
     private var bookName: String? = null
 
     private var groups by mutableStateOf(listOf<SceneBookmarkHelper.BookSceneGroup>())
+    /** Rev3：首次加载中 → 骨架占位，空态后置。 */
+    private val loading = mutableStateOf(true)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         bookUrl = intent.getStringExtra(EXTRA_BOOK_URL)?.takeIf { it.isNotBlank() }
@@ -60,6 +62,7 @@ class SceneBookmarkActivity : BaseActivity<ViewBinding>() {
             LegadoTheme {
                 SceneBookmarkScreen(
                     groups = groups,
+                    loading = loading.value,
                     bookFilterName = bookName,
                     onBack = { finish() },
                     onOpen = ::openBookmark,
@@ -77,9 +80,11 @@ class SceneBookmarkActivity : BaseActivity<ViewBinding>() {
             ?: SceneBookmarkHelper.flowAll()
         lifecycleScope.launch {
             flow.catch {
+                loading.value = false
                 AppLog.put("名场面书签库获取数据失败\n${it.localizedMessage}", it)
             }.flowOn(IO).collect {
                 groups = SceneBookmarkHelper.groupByBook(it)
+                loading.value = false
             }
         }
     }

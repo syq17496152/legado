@@ -25,6 +25,7 @@ import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.LegadoMiuixSlider
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.toMiuixPalette
+import io.legado.app.ui.widget.components.AppShapes
 import kotlin.math.roundToInt
 import androidx.compose.material3.MaterialTheme
 
@@ -109,7 +110,7 @@ internal fun SourceFolderSliderRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Surface(
-                    shape = RoundedCornerShape(50),
+                    shape = AppShapes.Capsule,
                     color = style.accent.copy(alpha = 0.12f),
                     contentColor = style.accent,
                     tonalElevation = 0.dp,

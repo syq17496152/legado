@@ -23,13 +23,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.FolderCoverManager
 import io.legado.app.lib.theme.rememberThemeUiPalette
 import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.ui.widget.image.CoverImageView
 
 /**
- * 文件夹卡片：自定义封面 > N×N 拼图 > 文件夹图标。
+ * 文件夹卡片：自定义封面 > 主题文件夹封面（R42 / FolderCoverManager）> N×N 拼图 > 文件夹图标。
  *
  * 组件内部微间距/圆角按 2×2=6/5、3×3=4/4、4×4=3/3 固定（非页面级 spacing token）。
  */
@@ -40,16 +42,31 @@ fun FolderMosaic(
     gridSize: Int,
     modifier: Modifier = Modifier,
     customCover: String? = null,
+    /** 玻璃模式：容器背衬置透明让卡片玻璃可见；首字瓦片仍用可读性下限底色。 */
+    glassActive: Boolean = false,
+    /** R45：文件夹稳定 key（带页面前缀）与展示序号，用于文件夹封面集合按模式取图。 */
+    folderKey: String? = null,
+    folderIndex: Int = -1,
 ) {
     val themeUiPalette = rememberThemeUiPalette()
     val settingPalette = rememberAppSettingPalette()
-    // 拼图容器背衬同样应用可读性下限（玻璃主题低透明度下不漏底/不糊字）
-    val containerBg = readableSurface(themeUiPalette.cardColor)
+    // 拼图瓦片背衬应用可读性下限（玻璃主题低透明度下不漏底/不糊字）
+    val tileBg = readableSurface(themeUiPalette.cardColor)
+    val containerBg = if (glassActive) Color.Transparent else tileBg
     val normalized = gridSize.coerceIn(2, 4)
 
-    if (!customCover.isNullOrBlank()) {
+    // R42/R45：主题套件携带的文件夹封面集合（按模式/文件夹序号取图；未启用/失效回落拼图/图标）
+    // 读取 ThemeSync.version 建立 Compose 失效依赖：外观细节改模式/指定/集合后即时重组重算
+    val coverSyncVersion = io.legado.app.ui.theme.ThemeSync.version
+    val themeFolderCover = if (coverSyncVersion >= 0L) {
+        FolderCoverManager.currentCoverPath(AppConfig.isNightTheme, folderKey, folderIndex)
+    } else {
+        null
+    }
+    val effectiveCover = FolderCoverManager.resolveFolderCoverPath(customCover, themeFolderCover)
+    if (!effectiveCover.isNullOrBlank()) {
         BookCoverImage(
-            path = customCover,
+            path = effectiveCover,
             name = label,
             author = null,
             sourceOrigin = null,
@@ -66,8 +83,11 @@ fun FolderMosaic(
 
     val slots = mosaicSlots(items, normalized)
     if (slots.all { it == null }) {
+        // A+C：玻璃模式下空文件夹不再铺不透明背衬，保留父级玻璃 tint 透出壁纸
         Box(
-            modifier = modifier.fillMaxSize().background(containerBg),
+            modifier = modifier.fillMaxSize().then(
+                if (glassActive) Modifier else Modifier.background(tileBg)
+            ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -119,7 +139,7 @@ fun FolderMosaic(
                                 item = item,
                                 label = label,
                                 fontSize = tileFontSize,
-                                tileBg = containerBg,
+                                tileBg = tileBg,
                                 tileText = settingPalette.secondaryText,
                                 cellRadius = cellRadius,
                             )

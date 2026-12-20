@@ -8,6 +8,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Picture
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import androidx.annotation.DimenRes
 import android.os.Build
 import android.text.Spanned
 import android.text.style.ImageSpan
@@ -91,6 +95,56 @@ fun View.applyTint(
     isDark: Boolean = AppConfig.isNightTheme
 ) {
     TintHelper.setTintAuto(this, color, false, isDark)
+}
+
+/**
+ * AD-07：运行时主题化「只在按下态显色」的图标按钮底。
+ *
+ * 替代 XML `@drawable/bg_more_icon_button_clear`（静态 `@color/background_menu`，
+ * 不随装扮主题/主题包变化）。按下色与圆角走运行时主题值，常态保持透明。
+ */
+fun View.applyThemedPressBackground(
+    @ColorInt pressedColor: Int,
+    @DimenRes radiusDimen: Int = R.dimen.ui_action_radius
+) {
+    val radius = resources.getDimension(radiusDimen)
+    val pressed = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = radius
+        setColor(pressedColor)
+    }
+    background = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), pressed)
+        addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
+    }
+}
+
+/**
+ * AD-12：主题化的「来源标签芯片」底（替代静态 `@drawable/bg_discover_embedded_chip`）。
+ *
+ * 语义：常态透明 + 1dp 主题描边；按下/选中填主题次级表面色 + 同色描边。
+ * 与旧 selector 等价（保留 selected/pressed 两态），但颜色来自 ThemeStore 运行时值。
+ */
+fun View.applyThemedChipBackground(
+    @ColorInt fillColor: Int,
+    @ColorInt strokeColor: Int,
+    @DimenRes radiusDimen: Int = R.dimen.ui_action_radius
+) {
+    val radius = resources.getDimension(radiusDimen)
+    val strokePx = (resources.displayMetrics.density * 1f).toInt().coerceAtLeast(1)
+    fun shape(solid: Int) = GradientDrawable().apply {
+        this.shape = GradientDrawable.RECTANGLE
+        cornerRadius = radius
+        setColor(solid)
+        setStroke(strokePx, strokeColor)
+    }
+    val filled = shape(fillColor)
+    val normal = shape(Color.TRANSPARENT)
+    background = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_selected), filled)
+        addState(intArrayOf(android.R.attr.state_pressed), filled)
+        addState(intArrayOf(), normal)
+    }
 }
 
 fun View.applyBackgroundTint(

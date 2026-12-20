@@ -18,6 +18,7 @@ import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.SourceQueryCache
 import io.legado.app.help.source.SourceRecycleBinHelp
+import io.legado.app.help.source.normalizeBookUrlPattern
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.storage.ImportOldData
 import io.legado.app.model.SharedJsScope
@@ -87,6 +88,8 @@ class BookSourceEditViewModel(application: Application) : BaseViewModel(applicat
                     SourceConfig.removeSource(it.bookSourceUrl)
                 }
             }
+            // 老源兼容：纯路径 bookUrlPattern 自动补 host（已含协议/NONE 的原样保留）
+            source.normalizeBookUrlPattern()
             appDb.bookSourceDao.insert(source)
             // R18（B4）：写源入口 ①新增/编辑书源 —— 使查询缓存整体失效（epoch++）
             SourceQueryCache.invalidate()

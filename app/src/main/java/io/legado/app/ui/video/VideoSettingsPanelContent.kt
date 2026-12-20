@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import io.legado.app.ui.widget.components.AppConfirmDialog
 import io.legado.app.ui.widget.components.AppShapes
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.utils.toastOnUi
 import io.legado.app.help.exoplayer.sr.SrCapabilityDetector
 import io.legado.app.help.exoplayer.sr.SrFallbackReason
 import io.legado.app.help.exoplayer.sr.SrSessionRegistry
@@ -649,10 +651,7 @@ fun VideoSettingsPanelContent(
                         }
                     } else {
                         srEnable(false)
-                        android.widget.Toast.makeText(
-                            srContext, R.string.video_sr_restored_original,
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                        srContext.toastOnUi(R.string.video_sr_restored_original)
                     }
                 }
             )
@@ -732,30 +731,26 @@ fun VideoSettingsPanelContent(
                         srTarget = 0
                         srEngine = 0
                         srEnable(false)
-                        android.widget.Toast.makeText(
-                            srContext, R.string.video_sr_restored_original,
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                        srContext.toastOnUi(R.string.video_sr_restored_original)
                     }
                 )
             }
         }
-        androidx.compose.runtime.LaunchedEffect(showSrRisk) {
-            if (showSrRisk) {
-                androidx.appcompat.app.AlertDialog.Builder(srContext)
-                    .setTitle(R.string.video_sr_risk_title)
-                    .setMessage(R.string.video_sr_risk_body)
-                    .setPositiveButton(R.string.video_sr_risk_continue) { _, _ ->
-                        VideoPlay.videoSrRiskAck = true
-                        VideoPlay.videoSrRiskAckDevice = srDeviceKey
-                        showSrRisk = false
-                        srEnable(true)
-                    }
-                    .setNegativeButton(R.string.video_sr_risk_cancel) { _, _ ->
-                        showSrRisk = false
-                    }
-                    .show()
-            }
+        // R10.3：原生 AlertDialog → 站点统一 Compose 弹层（同一套圆角/阴影/动效，且随组合树走生命周期）
+        if (showSrRisk) {
+            AppConfirmDialog(
+                title = stringResource(R.string.video_sr_risk_title),
+                body = stringResource(R.string.video_sr_risk_body),
+                confirmText = stringResource(R.string.video_sr_risk_continue),
+                dismissText = stringResource(R.string.video_sr_risk_cancel),
+                onConfirm = {
+                    VideoPlay.videoSrRiskAck = true
+                    VideoPlay.videoSrRiskAckDevice = srDeviceKey
+                    showSrRisk = false
+                    srEnable(true)
+                },
+                onDismiss = { showSrRisk = false }
+            )
         }
 
         if (host == PanelHost.GLOBAL) {
@@ -1058,11 +1053,7 @@ fun VideoSettingsPanelContent(
                 onSelect = {
                     if (it == 2) {
                         // NCNN 为 P2，置灰不可选
-                        android.widget.Toast.makeText(
-                            engineCtx,
-                            R.string.video_sr_engine_ncnn_unavailable,
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                        engineCtx.toastOnUi(R.string.video_sr_engine_ncnn_unavailable)
                     } else {
                         srEngine = it
                         VideoPlay.videoSrEngine = it

@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
@@ -44,14 +46,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.lib.theme.UiCorner
+import io.legado.app.ui.theme.rowSubtitle
+import io.legado.app.ui.theme.rowTitle
+import io.legado.app.ui.widget.compose.AppPageSpacing
 import io.legado.app.ui.widget.compose.AppSettingPalette
 import io.legado.app.ui.widget.compose.AppSettingSectionTitle
 import io.legado.app.ui.widget.compose.LegadoMiuixPalette
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.appSettingPanelBackground
 import io.legado.app.ui.widget.compose.appSettingRowDecoration
+import io.legado.app.ui.widget.compose.appStaggerEnter
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.widget.components.EmptyStatePlaceholder
 import io.legado.app.ui.widget.components.MetricItem
 import io.legado.app.ui.widget.components.highlightMatches
 import androidx.compose.material3.MaterialTheme
@@ -109,7 +116,8 @@ private data class VisibleRow(
     val matchedSubItemCount: Int = 0
 )
 
-private val SettingsHorizontalPadding = 12.dp
+/** 页面左右留白：走 `AppPageSpacing.Page`（16dp）单源，禁止页内再写 12.dp 离群值（P1 3.6）。 */
+private val SettingsHorizontalPadding = AppPageSpacing.Page
 
 @Composable
 internal fun MySettingsScreen(
@@ -173,7 +181,7 @@ internal fun MySettingsScreen(
                         )
                     }
                 }
-                items(visibleSections, key = { it.key }) { section ->
+                itemsIndexed(visibleSections, key = { _, it -> it.key }) { index, section ->
                     SettingsSectionCard(
                         section = section,
                         colors = colors,
@@ -182,7 +190,9 @@ internal fun MySettingsScreen(
                         highlightQuery = searchQuery.trim(),
                         onWebServiceCheckedChange = onWebServiceCheckedChange,
                         onWebServiceClick = onWebServiceClick,
-                        onRowClick = onRowClick
+                        onRowClick = onRowClick,
+                        // R6.3（T3 递进进场）：我的页按分区递进，与设置页同一配方
+                        modifier = Modifier.appStaggerEnter(index)
                     )
                 }
                 if (visibleSections.isEmpty()) {
@@ -321,14 +331,15 @@ private fun SettingsSectionCard(
     highlightQuery: String,
     onWebServiceCheckedChange: (Boolean) -> Unit,
     onWebServiceClick: () -> Unit,
-    onRowClick: (String, MySettingsSubSearchItem?) -> Unit
+    onRowClick: (String, MySettingsSubSearchItem?) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val panelImage = remember(context, panelRadiusPx, colors.themeSignature) {
         UiCorner.panelImageDrawable(context, panelRadiusPx)
     }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = SettingsHorizontalPadding)
             .appSettingPanelBackground(
@@ -389,7 +400,7 @@ private fun SettingsActionRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 60.dp)
+            .defaultMinSize(minHeight = 56.dp)
             .appSettingRowDecoration(
                 pressed = pressed,
                 pressedColor = colors.rowPressed,
@@ -412,7 +423,11 @@ private fun SettingsActionRow(
             Text(
                 text = highlightMatches(item.row.title, highlightQuery, colors.accent),
                 color = textColor,
-                fontSize = MaterialTheme.typography.bodyLarge.fontSize,
+                // 行标题语义级（P2 3.11 / 4.2）：16sp Medium，替代 bodyLarge 的 Regular 字重，
+                // 使「标题-摘要」两级层次在主副标题同尺寸时仍可辨。
+                fontSize = MaterialTheme.typography.rowTitle.fontSize,
+                lineHeight = MaterialTheme.typography.rowTitle.lineHeight,
+                fontWeight = MaterialTheme.typography.rowTitle.fontWeight,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -421,7 +436,9 @@ private fun SettingsActionRow(
                 Text(
                     text = highlightMatches(item.summary, highlightQuery, colors.accent),
                     color = colors.secondaryText,
-                    fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                    // 行副标题语义级（P2 3.11 / 4.2）：13sp Normal，与标题 16sp Medium 形成两级
+                    fontSize = MaterialTheme.typography.rowSubtitle.fontSize,
+                    lineHeight = MaterialTheme.typography.rowSubtitle.lineHeight,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -436,7 +453,7 @@ private fun SettingsActionRow(
                 fontSize = MaterialTheme.typography.labelMedium.fontSize,
                 maxLines = 1,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
+                    .clip(AppShapes.Capsule)
                     .background(colors.accent.copy(alpha = 0.12f))
                     .padding(horizontal = 8.dp, vertical = 2.dp)
             )
@@ -463,7 +480,7 @@ private fun WebServiceRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 60.dp)
+            .defaultMinSize(minHeight = 56.dp)
             .appSettingRowDecoration(
                 pressed = pressed,
                 pressedColor = colors.rowPressed,
@@ -560,19 +577,17 @@ private fun EmptySettingsFrame(
             )
     ) {
         AppSettingSectionTitle(title = "搜索结果", palette = colors)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        // 空态三要素（P2 4.5）：图标 / 标题 / 说明，复用全站 `EmptyStatePlaceholder`；
+        // 卡片内空态必须传 fillMaxSize=false（LazyColumn item 高度约束无限，否则会被撑高）。
+        EmptyStatePlaceholder(
+            icon = Icons.Outlined.SearchOff,
+            title = "没有匹配的设置",
+            subtitle = "换个关键词再试试",
+            fillMaxSize = false,
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 60.dp)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            Text(
-                text = "没有匹配的设置",
-                color = colors.secondaryText,
-                fontSize = MaterialTheme.typography.bodyMedium.fontSize
-            )
-        }
+                .heightIn(min = 168.dp)
+        )
     }
 }
 

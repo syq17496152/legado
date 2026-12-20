@@ -93,12 +93,20 @@
     <dimen name="fixed_height_bottom_padding">8dp</dimen>
     <dimen name="main_bottom_controls_horizontal_padding">20dp</dimen>
     <dimen name="main_bottom_controls_bottom_padding">10dp</dimen>
+    <!--
+      浮动底栏高：**默认 48dp（与改造前一致，icon-only）**；开启「底栏显示文字」时用 _labeled 档 62dp。
+      见 MainActivity.applyBottomNavigationShape：由 AppConfig.bottomBarShowLabels 运行时选择，
+      XML 声明保留 48dp 作为未开启时的基线（避免仅靠代码覆盖导致布局预览失真）。
+    -->
     <dimen name="main_bottom_bar_height">48dp</dimen>
+    <dimen name="main_bottom_bar_height_labeled">62dp</dimen>
     <dimen name="main_bottom_bar_gap">10dp</dimen>
     <dimen name="main_bottom_bar_elevation">12dp</dimen>
     <dimen name="main_bottom_bar_corner_radius">24dp</dimen>
     <dimen name="main_bottom_nav_horizontal_padding">6dp</dimen>
+    <!-- 底栏图标：默认 23dp（改造前口径）；开启「底栏显示文字」时用 _labeled 档 22dp（与 11sp 标签同栏不拥挤） -->
     <dimen name="main_bottom_nav_icon_size">23dp</dimen>
+    <dimen name="main_bottom_nav_icon_size_labeled">22dp</dimen>
     <dimen name="main_bottom_standard_height">66dp</dimen>
     <dimen name="main_bottom_standard_icon_size">24dp</dimen>
     <dimen name="main_bottom_indicator_width">52dp</dimen>
@@ -119,14 +127,15 @@
     <dimen name="main_sidebar_goal_text_margin_start">14dp</dimen>
     <dimen name="main_sidebar_goal_text_spacing">6dp</dimen>
     <dimen name="main_sidebar_row_height">60dp</dimen>
-    <dimen name="main_sidebar_search_height">42dp</dimen>
+    <!-- R18.10：侧栏搜索入口与顶栏胶囊同规格 —— 行高补到 48dp 触摸热区，图标 20dp（42dp 容器 - 11dp 内距） -->
+    <dimen name="main_sidebar_search_height">48dp</dimen>
     <dimen name="main_sidebar_scroll_margin_top">16dp</dimen>
     <dimen name="main_sidebar_search_margin_top">12dp</dimen>
     <dimen name="main_sidebar_item_padding_horizontal">14dp</dimen>
     <dimen name="main_sidebar_item_icon_size">44dp</dimen>
     <dimen name="main_sidebar_item_icon_padding">11dp</dimen>
     <dimen name="main_sidebar_search_icon_size">42dp</dimen>
-    <dimen name="main_sidebar_search_icon_padding">10dp</dimen>
+    <dimen name="main_sidebar_search_icon_padding">11dp</dimen>
     <dimen name="main_sidebar_item_text_margin_start">14dp</dimen>
     <dimen name="main_sidebar_group_margin_bottom">8dp</dimen>
     <dimen name="main_sidebar_spacing">8dp</dimen>
@@ -139,26 +148,23 @@
     <dimen name="bookshelf_title_select_height">42dp</dimen>
     <dimen name="bookshelf_title_arrow_size">18dp</dimen>
     <dimen name="bookshelf_title_arrow_margin_start">0dp</dimen>
-    <dimen name="bookshelf_tag_bar_height">38dp</dimen>
+    <!-- R16（2026-12-15）：小药丸轨外观（栏高/栏内距/项内距/项尺寸）已收进
+         `ui/widget/AppTagNavSpec.kt` 单源，以下仅保留顶栏布局类页面内距（非项规格） -->
     <dimen name="bookshelf_tag_bar_margin_horizontal">16dp</dimen>
     <dimen name="bookshelf_tag_bar_margin_top">8dp</dimen>
-    <dimen name="bookshelf_tag_bar_radius">10dp</dimen>
-    <dimen name="bookshelf_tag_bar_padding_horizontal">3dp</dimen>
-    <dimen name="bookshelf_tag_bar_padding_vertical">1dp</dimen>
-    <dimen name="bookshelf_tag_recycler_padding_vertical">4dp</dimen>
-    <dimen name="bookshelf_tag_item_height">28dp</dimen>
-    <dimen name="bookshelf_tag_item_margin_horizontal">2dp</dimen>
-    <dimen name="bookshelf_tag_item_radius">9dp</dimen>
-    <dimen name="bookshelf_tag_item_min_width">36dp</dimen>
-    <dimen name="bookshelf_tag_item_max_width">96dp</dimen>
-    <dimen name="bookshelf_tag_item_padding_horizontal">12dp</dimen>
     <!-- F28 源卡未读圆点直径（layout 与 RssAdapter 圆角半径共用此单源） -->
     <dimen name="rss_unread_dot_size">8dp</dimen>
     <dimen name="bookshelf_content_margin_top">12dp</dimen>
     <dimen name="bookshelf_top_overlay_gap">6dp</dimen>
     <dimen name="top_bar_regular_action_size">36dp</dimen>
-    <dimen name="ui_panel_radius">10dp</dimen>
-    <dimen name="ui_action_radius">9dp</dimen>
+    <!--
+      面板/动作圆角单源（P0 圆角单源专项）。
+      改这里必须同步 `ui/widget/components/AppShapes.kt` 的 PANEL_RADIUS_DP / ACTION_RADIUS_DP，
+      由单测 AppShapesTokenTest 断言两处同值（G-GEO）。
+      面板 10→20dp、动作 9→12dp：与 HyperOS「大圆角 + 同族同半径」口径对齐。
+    -->
+    <dimen name="ui_panel_radius">20dp</dimen>
+    <dimen name="ui_action_radius">12dp</dimen>
 
     <!--
       订阅源「自由」布局（articleStyle=5）图下文字块高度。

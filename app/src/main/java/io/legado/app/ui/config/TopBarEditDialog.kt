@@ -53,6 +53,7 @@ import io.legado.app.ui.widget.compose.toMiuixPalette
 import java.util.Locale
 import io.legado.app.ui.theme.bodyTertiary
 import io.legado.app.ui.theme.bodySecondary
+import io.legado.app.ui.widget.components.AppShapes
 
 class TopBarEditDialog : ComposeDialogFragment() {
 
@@ -531,7 +532,7 @@ private fun TopBarEditOptionRow(
                     modifier = Modifier
                         .width(18.dp)
                         .height(18.dp),
-                    shape = RoundedCornerShape(50),
+                    shape = AppShapes.Capsule,
                     color = Color(colorPreview),
                     tonalElevation = 0.dp,
                     shadowElevation = 0.dp

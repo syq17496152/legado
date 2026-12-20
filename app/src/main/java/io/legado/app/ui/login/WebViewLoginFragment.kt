@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Text
@@ -61,6 +60,7 @@ import io.legado.app.utils.openUrl
 import io.legado.app.utils.snackbar
 import androidx.core.net.toUri
 import io.legado.app.help.webView.WebViewPool
+import io.legado.app.ui.widget.components.AppShapes
 
 // 原 fragment_web_view_login.xml 已退役（CE-b）：布局 id 传 0 表示「无 XML」，改 onCreateView 提供合成壳
 class WebViewLoginFragment : BaseFragment(0) {
@@ -138,7 +138,7 @@ class WebViewLoginFragment : BaseFragment(0) {
                                 maxLines = 1,
                                 modifier = Modifier
                                     .padding(end = 6.dp)
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(AppShapes.Capsule)
                                     .background(palette.accent)
                                     .clickable { checkHostCookie() }
                                     .padding(horizontal = 12.dp, vertical = 5.dp)

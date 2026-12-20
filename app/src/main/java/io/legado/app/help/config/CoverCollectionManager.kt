@@ -18,8 +18,10 @@ import io.legado.app.utils.getFile
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.normalizeFileName
 import io.legado.app.utils.putPrefString
+import io.legado.app.constant.AppLog
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import splitties.init.appCtx
 import java.io.File
 import java.io.FileOutputStream
@@ -94,8 +96,21 @@ object CoverCollectionManager {
             .map { Entry(it, Source.LOCAL, collectionDir(it)) }
             .associateBy { it.dirName }
         val remote = loadRemoteOrCache(isNight, containerId, scope).associateBy { it.dirName }
+        mergeEntryMaps(local, remote)
+    }
+
+    /** R43.5：本地快照（本地合集 + 远端缓存，不联网）——封面页首屏立即上屏。 */
+    suspend fun loadSnapshot(isNight: Boolean, containerId: String? = null): List<Entry> = withContext(IO) {
+        val local = loadIndex(isNight)
+            .map { Entry(it, Source.LOCAL, collectionDir(it)) }
+            .associateBy { it.dirName }
+        val remote = readRemoteCache(isNight, containerId).associateBy { it.dirName }
+        mergeEntryMaps(local, remote)
+    }
+
+    private fun mergeEntryMaps(local: Map<String, Entry>, remote: Map<String, Entry>): List<Entry> {
         val keys = local.keys + remote.keys
-        keys.mapNotNull { key ->
+        return keys.mapNotNull { key ->
             val localEntry = local[key]
             val remoteEntry = remote[key]
             when {
@@ -114,6 +129,9 @@ object CoverCollectionManager {
                 .thenBy { it.dirName }
         )
     }
+
+    private const val REMOTE_LIST_TIMEOUT_MS = 4_000L
+
 
     suspend fun get(isNight: Boolean, id: String?): Collection? = withContext(IO) {
         if (id.isNullOrBlank()) return@withContext null
@@ -508,10 +526,21 @@ object CoverCollectionManager {
     }
 
     private suspend fun loadRemoteOrCache(isNight: Boolean, containerId: String? = null, scope: String? = null): List<Entry> {
+        val cached = readRemoteCache(isNight, containerId)
         return runCatching {
-            loadRemote(isNight, containerId, scope).also { writeRemoteCache(isNight, it, containerId) }
+            val remote = withTimeoutOrNull(REMOTE_LIST_TIMEOUT_MS) {
+                loadRemote(isNight, containerId, scope)
+            }
+            if (remote == null) {
+                AppLog.put("加载远端封面包列表超时: type=${AppCloudStorage.type}, timeout=${REMOTE_LIST_TIMEOUT_MS}ms")
+                cached
+            } else {
+                writeRemoteCache(isNight, remote, containerId)
+                remote
+            }
         }.getOrElse {
-            readRemoteCache(isNight, containerId)
+            AppLog.put("加载远端封面包列表失败\n${it.localizedMessage}", it)
+            cached
         }
     }
 

@@ -127,4 +127,38 @@ class MigrationTest {
                 close()
             }
     }
+
+    @Test
+    @Throws(IOException::class)
+    fun migrate125To126() {
+        // R24.5：rssSources 新增 updateInterval/notifyNew/lastRefreshTime/lastNotifyTime，
+        // 存量源升级后四列必须默认 0（不打扰：关闭定时刷新 / 不提醒）
+        val dbName = "$TEST_DB-125"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase(dbName)
+        helper.createDatabase(dbName, 125).apply {
+            execSQL(
+                "INSERT INTO rssSources (sourceUrl, sourceName, sourceIcon, enabled, singleUrl) " +
+                    "VALUES ('https://legacy.test/rss', 'legacy', '', 1, 0)"
+            )
+            close()
+        }
+        Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(*ALL_MIGRATIONS)
+            .build().apply {
+                val db = openHelper.writableDatabase
+                db.query(
+                    "SELECT updateInterval, notifyNew, lastRefreshTime, lastNotifyTime " +
+                        "FROM rssSources WHERE sourceUrl = 'https://legacy.test/rss'"
+                ).use { cursor ->
+                    org.junit.Assert.assertTrue("存量源迁移后应保留", cursor.moveToFirst())
+                    org.junit.Assert.assertEquals("updateInterval 默认 0", 0, cursor.getInt(0))
+                    org.junit.Assert.assertEquals("notifyNew 默认 0", 0, cursor.getInt(1))
+                    org.junit.Assert.assertEquals("lastRefreshTime 默认 0", 0L, cursor.getLong(2))
+                    org.junit.Assert.assertEquals("lastNotifyTime 默认 0", 0L, cursor.getLong(3))
+                }
+                close()
+            }
+        context.deleteDatabase(dbName)
+    }
 }

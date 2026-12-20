@@ -187,10 +187,37 @@ interface RssArticleDao {
     @Query("delete from rssArticles where origin = :origin")
     fun delete(origin: String)
 
+    /**
+     * R24.9：保留策略用的轻量行（不带大字段）。
+     *
+     * 已读态与列表主查询同口径：`rssArticles.read` 列无写入方，真实已读态由 `rssReadRecords.read`
+     * 决定（无记录或 read=0 均为未读）⇒ 未读文章永远不会被保留策略删除。
+     */
+    @Query(
+        """select t1.link as link, t1.sort as sort,
+            case when ifNull(t2.read, 0) = 1 then 1 else 0 end as `read`,
+            t1.`order` as orderValue
+        from rssArticles as t1 left join rssReadRecords as t2 on t1.link = t2.record
+        where t1.origin = :origin order by orderValue desc"""
+    )
+    suspend fun retentionRows(origin: String): List<RssArticleRetentionRow>
+
+    /** R24.9：按主键三元组删除单篇（保留策略逐条清理）。 */
+    @Query("delete from rssArticles where origin = :origin and link = :link and sort = :sort")
+    suspend fun deleteArticleKey(origin: String, link: String, sort: String): Int
+
 }
 
 /** F143：分类未读聚合投影（sort 与 rssArticles.sort 同口径，即分类 Tab 名） */
 data class RssUnreadSortCount(
     val sort: String,
     val unreadCount: Int
+)
+
+/** R24.9：订阅保留策略轻量投影（read=已读标记；orderValue=入库时间序，年代久远判断口径）。 */
+data class RssArticleRetentionRow(
+    val link: String,
+    val sort: String,
+    val read: Boolean,
+    val orderValue: Long
 )

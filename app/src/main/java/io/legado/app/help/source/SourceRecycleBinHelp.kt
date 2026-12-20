@@ -11,7 +11,6 @@ import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.SourceRecycleBin
 import io.legado.app.data.entities.TxtTocRule
-import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.book.read.config.HighlightRule
 import io.legado.app.ui.book.read.config.HighlightRuleStore
 import io.legado.app.utils.GSON
@@ -29,13 +28,10 @@ object SourceRecycleBinHelp {
     const val TYPE_DICT_RULE = "dict_rule"
     const val TYPE_HIGHLIGHT_RULE = "highlight_rule"
 
-    /** 回收站总开关：UI 一律经此写入，避免 UI 直写 AppConfig（G-77）。 */
-    fun setEnabled(enabled: Boolean) {
-        AppConfig.sourceRecycleBinEnabled = enabled
-    }
-
     /**
-     * 回收书源。[force] 为 true 时忽略全局回收站开关（用于「显式移入回收站」）。
+     * 回收书源。
+     *
+     * 回收站已取消开关（始终启用）：[force] 仅为兼容既有调用方保留，不再参与入库判定。
      */
     fun recycleBookSources(
         bookSources: List<BookSource>,
@@ -146,14 +142,14 @@ object SourceRecycleBinHelp {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     private fun <T> recycle(
         rules: List<T>,
         now: Long,
         force: Boolean,
         toRecycleBin: (T) -> SourceRecycleBin
     ) {
-        // 永久保留：不再清理过期项；force=true 用于「显式移入」，忽略全局开关
-        if (!force && !AppConfig.sourceRecycleBinEnabled) return
+        // 永久保留：不再清理过期项；回收站无开关（始终启用），force 参数保留兼容既有调用方
         if (rules.isEmpty()) return
         val items = rules.map {
             toRecycleBin(it).apply {

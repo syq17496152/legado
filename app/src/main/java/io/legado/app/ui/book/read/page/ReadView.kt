@@ -9,6 +9,7 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.Magnifier
 import androidx.activity.ComponentActivity
@@ -18,6 +19,7 @@ import io.legado.app.data.entities.BookProgress
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.eink.EinkRefreshController
 import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.help.reader.ReaderA11yNav
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
@@ -429,6 +431,11 @@ class ReadView(context: Context, attrs: AttributeSet) :
      * 单击
      */
     private fun onSingleTapUp() {
+        // R25.5：读屏开启时单击被读屏接管 ⇒ 九宫格单击动作默认禁用，翻页改走悬浮按钮
+        val touchExplorationEnabled =
+            (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager)
+                ?.isTouchExplorationEnabled == true
+        if (ReaderA11yNav.shouldDisableGridGestures(touchExplorationEnabled)) return
         // R 批 §3.3.2：页眉返回按钮优先命中（开关关闭/图标隐藏时 rect 为 null ⇒ 落到既有九宫格，
         // 零行为变化）。返回语义刻意复用**系统返回键同链路**（本仓有 6 级拦截：收起朗读面板/AI 面板/
         // 退出搜索结果/恢复阅读进度/停自动翻页/尊重 disableReturnKey），而非上游的直 finish。

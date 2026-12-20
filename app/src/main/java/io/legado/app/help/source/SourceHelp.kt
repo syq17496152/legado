@@ -136,16 +136,11 @@ object SourceHelp {
         AppCacheManager.clearSourceVariables()
     }
 
-    private fun deleteBookSourceInternal(key: String, recycle: Boolean = true) {
-        // B7 回收站：删除前回收（开关关时 recycle 内部直接 return，不影响原行为；runCatching 防回收异常阻断删除）
-        // recycle=false 用于「显式移入回收站」已提前入库后跳过二次回收
-        if (recycle) {
-            kotlin.runCatching {
-                appDb.bookSourceDao.getBookSource(key)?.let {
-                    SourceRecycleBinHelp.recycleBookSources(listOf(it))
-                }
-            }
-        }
+    /**
+     * 彻底删除书源（不写入回收站）；需要可恢复的删除请走 [moveBookSourcesToRecycleBin]。
+     * 回收站只在显式「移入回收站」时入库，避免「删除」与「移入回收站」结果重复。
+     */
+    private fun deleteBookSourceInternal(key: String) {
         removeBookSourceCache(key)
         appDb.bookSourceDao.delete(key)
         // R18（B4）：写源入口 ②删除源 —— 使查询缓存整体失效（epoch++）
@@ -171,8 +166,8 @@ object SourceHelp {
     }
 
     /**
-     * 显式「移入回收站」：强制入库（忽略全局开关）后以 recycle=false 删除，
-     * 避免重复回收；删除后原列表/搜索立即不可见（含查询缓存失效）。
+     * 显式「移入回收站」：强制入库后删除主表（普通删除已不回收，不会重复入库）。
+     * 删除后原列表/搜索立即不可见（含查询缓存失效）。
      */
     fun moveBookSourcesToRecycleBin(sources: List<BookSource>) {
         if (sources.isEmpty()) return
@@ -180,7 +175,7 @@ object SourceHelp {
             val full = sources.mapNotNull { appDb.bookSourceDao.getBookSource(it.bookSourceUrl) }
             if (full.isEmpty()) return@runInTransaction
             SourceRecycleBinHelp.recycleBookSources(full, force = true)
-            full.forEach { deleteBookSourceInternal(it.bookSourceUrl, recycle = false) }
+            full.forEach { deleteBookSourceInternal(it.bookSourceUrl) }
         }
         AppCacheManager.clearSourceVariables()
     }
@@ -203,16 +198,11 @@ object SourceHelp {
         AppCacheManager.clearSourceVariables()
     }
 
-    private fun deleteRssSourceInternal(key: String, recycle: Boolean = true) {
-        // B7 回收站：删除前回收（开关关时 recycle 内部直接 return，不影响原行为；runCatching 防回收异常阻断删除）
-        // recycle=false 用于「显式移入回收站」已提前入库后跳过二次回收
-        if (recycle) {
-            kotlin.runCatching {
-                appDb.rssSourceDao.getByKey(key)?.let {
-                    SourceRecycleBinHelp.recycleRssSources(listOf(it))
-                }
-            }
-        }
+    /**
+     * 彻底删除订阅源（不写入回收站）；需要可恢复的删除请走 [moveRssSourcesToRecycleBin]。
+     * 回收站只在显式「移入回收站」时入库，避免「删除」与「移入回收站」结果重复。
+     */
+    private fun deleteRssSourceInternal(key: String) {
         appDb.rssSourceDao.delete(key)
         appDb.rssArticleDao.delete(key)
         // R18（B4）：写源入口 ②删除源（订阅）—— 使查询缓存整体失效
@@ -237,7 +227,7 @@ object SourceHelp {
     }
 
     /**
-     * 显式「移入回收站」（订阅源）：强制入库后以 recycle=false 删除，避免重复回收。
+     * 显式「移入回收站」（订阅源）：强制入库后删除主表（普通删除已不回收，不会重复入库）。
      */
     fun moveRssSourcesToRecycleBin(sources: List<RssSource>) {
         if (sources.isEmpty()) return
@@ -245,7 +235,7 @@ object SourceHelp {
             val full = sources.mapNotNull { appDb.rssSourceDao.getByKey(it.sourceUrl) }
             if (full.isEmpty()) return@runInTransaction
             SourceRecycleBinHelp.recycleRssSources(full, force = true)
-            full.forEach { deleteRssSourceInternal(it.sourceUrl, recycle = false) }
+            full.forEach { deleteRssSourceInternal(it.sourceUrl) }
         }
         AppCacheManager.clearSourceVariables()
     }
@@ -283,6 +273,8 @@ object SourceHelp {
             appCtx.toastOnUi("${it.bookSourceName}是18+网址,禁止导入.")
         }
         bookSourcesGroup[false]?.let {
+            // 老源兼容：批量导入/规则更新时统一规范 bookUrlPattern（纯路径补 host，已含协议/NONE 原样）
+            it.forEach { source -> source.normalizeBookUrlPattern() }
             appDb.bookSourceDao.insert(*it.toTypedArray())
             it.forEach { source ->
                 putBookSourceCache(source.bookSourceUrl, source)

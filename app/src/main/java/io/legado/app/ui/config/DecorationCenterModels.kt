@@ -22,8 +22,13 @@ enum class DecorationActivityTarget {
     NAV_BAR,
     COVER,
     BUBBLE,
+    /** R47：文件夹封面集合管理页（主题套件绑定 + 合集图片编辑）。 */
+    FOLDER_COVER,
     READER_TEMPLATE,
-    EPUB_LOADING
+    EPUB_LOADING,
+
+    /** R39.2：欢迎页配置（由「外观细节」迁出，唯一入口落在「首屏与欢迎」格内）。 */
+    WELCOME
 }
 
 /** 搜索/深链落点。 */
@@ -48,6 +53,7 @@ object DecorationAnchor {
     const val GRID_NAVBAR = "grid_navbar"
     const val GRID_COVER = "grid_cover"
     const val GRID_BUBBLE = "grid_bubble"
+    const val GRID_FOLDER_COVER = "grid_folder_cover"
     const val GRID_READER = "grid_reader"
     const val GRID_LOADING = "grid_loading"
     const val GRID_APPEARANCE = "grid_appearance"
@@ -61,7 +67,8 @@ object DecorationAnchor {
 
     /** Hub 区块滚动顺序（细锚点先归一到所属区块）。 */
     // Delta v2.1：预览卡与布局卡合并为「当前装扮」卡，LAYOUT 不再独立成 item
-    val HUB_ORDER = listOf(PREVIEW, KITS, GRID, RESOURCES)
+    // R39.3：资源区并入「外观细节」三级页 ⇒ Hub 仅剩 预览 → 换装 → 宫格（宫格下方无独立功能入口）
+    val HUB_ORDER = listOf(PREVIEW, KITS, GRID)
 
     /** 外观细节页锚点顺序。 */
     val APPEARANCE_ORDER = listOf(
@@ -74,13 +81,15 @@ object DecorationAnchor {
     /** 细锚点 → 所属 Hub 区块。 */
     fun hubSectionOf(anchor: String?): String = when (anchor) {
         // Delta v2.1：LAYOUT 已并入「当前装扮」合并卡（PREVIEW），深链/搜索仍可用
-        null, "", PREVIEW, LAYOUT, KITS, GRID, RESOURCES -> when (anchor) {
+        null, "", PREVIEW, LAYOUT, KITS, GRID -> when (anchor) {
             LAYOUT -> PREVIEW
             else -> anchor.orEmpty()
         }
+        // R39.3：RESOURCES 区块已取消（迁入外观细节三级页），旧深链落到宫格
+        RESOURCES,
         GRID_THEME, GRID_TOPBAR, GRID_NAVBAR, GRID_COVER,
         GRID_BUBBLE, GRID_READER, GRID_LOADING, GRID_APPEARANCE,
-        GRID_DISCOVERY -> GRID
+        GRID_DISCOVERY, GRID_FOLDER_COVER -> GRID
         else -> PREVIEW
     }
 
@@ -99,6 +108,35 @@ object DecorationAnchor {
     }
 
     const val DECORATION_RESOURCE_REGISTRY_KEY = "resourceRegistry"
+}
+
+/**
+ * R39.1：九宫格显示顺序（**从大到小**：影响范围 → 页面主次 → 使用频率）。
+ *
+ * 1. 主题配色：全应用色板；
+ * 2. 顶栏：全站顶栏；
+ * 3. 导航栏与底栏：全站导航；
+ * 4. 发现与订阅：主 Tab 内容区；
+ * 5. 阅读主题：阅读主界面；
+ * 6. 外观细节：界面/封面等细节集合；
+ * 7. 首屏与欢迎：进入阅读器的首屏 + 欢迎页；
+ * 8. 封面：列表/详情的小面积图像；
+ * 9. 气泡：点击反馈等微细节。
+ *
+ * 宫格与 [DecorationAnchor.GRID] 及单测共用本列表（单源）。
+ */
+object DecorationGridOrder {
+    val anchors: List<String> = listOf(
+        DecorationAnchor.GRID_THEME,
+        DecorationAnchor.GRID_TOPBAR,
+        DecorationAnchor.GRID_NAVBAR,
+        DecorationAnchor.GRID_DISCOVERY,
+        DecorationAnchor.GRID_READER,
+        DecorationAnchor.GRID_APPEARANCE,
+        DecorationAnchor.GRID_LOADING,
+        DecorationAnchor.GRID_COVER,
+        DecorationAnchor.GRID_BUBBLE
+    )
 }
 
 /** 一条设置搜索项。资源 id 由 UI 层 `getString` 解析。 */
@@ -177,6 +215,12 @@ object DecorationSearchRegistry {
             target = DecorationTarget.Activity(DecorationActivityTarget.BUBBLE)
         ),
         DecorationSearchEntry(
+            key = "folderCoverManage",
+            titleRes = R.string.folder_cover_manage_title,
+            summaryRes = R.string.folder_cover_manage_summary,
+            target = DecorationTarget.Activity(DecorationActivityTarget.FOLDER_COVER)
+        ),
+        DecorationSearchEntry(
             key = "readerTemplate",
             titleRes = R.string.decoration_category_reader,
             target = DecorationTarget.Activity(DecorationActivityTarget.READER_TEMPLATE)
@@ -221,6 +265,13 @@ object DecorationSearchRegistry {
         DecorationSearchEntry(
             key = PreferKey.uiStyle,
             titleRes = R.string.ui_style,
+            target = DecorationTarget.Appearance,
+            anchor = DecorationAnchor.APPEARANCE_UI
+        ),
+        DecorationSearchEntry(
+            key = PreferKey.mainTabSwitchAnimation,
+            titleRes = R.string.main_tab_switch_animation,
+            summaryRes = R.string.main_tab_switch_animation_summary,
             target = DecorationTarget.Appearance,
             anchor = DecorationAnchor.APPEARANCE_UI
         ),
@@ -282,50 +333,44 @@ object DecorationSearchRegistry {
             anchor = DecorationAnchor.APPEARANCE_COVER
         ),
 
-        // ---- 外观细节：欢迎页 ----
+        // ---- 欢迎页（R39.2：迁入「首屏与欢迎」独立页，不再挂在「外观细节」） ----
         DecorationSearchEntry(
             key = PreferKey.welcomeShowTime,
             titleRes = R.string.welcome_show_time,
-            target = DecorationTarget.Appearance,
-            anchor = DecorationAnchor.APPEARANCE_WELCOME
+            target = DecorationTarget.Activity(DecorationActivityTarget.WELCOME)
         ),
         DecorationSearchEntry(
             key = PreferKey.customWelcome,
             titleRes = R.string.custom_welcome,
-            target = DecorationTarget.Appearance,
-            anchor = DecorationAnchor.APPEARANCE_WELCOME
+            target = DecorationTarget.Activity(DecorationActivityTarget.WELCOME)
         ),
         DecorationSearchEntry(
             key = PreferKey.welcomeImage,
             titleRes = R.string.background_image,
-            target = DecorationTarget.Appearance,
-            anchor = DecorationAnchor.APPEARANCE_WELCOME
+            target = DecorationTarget.Activity(DecorationActivityTarget.WELCOME)
         ),
         DecorationSearchEntry(
             key = PreferKey.welcomeImageDark,
             titleRes = R.string.background_image,
-            target = DecorationTarget.Appearance,
-            anchor = DecorationAnchor.APPEARANCE_WELCOME
+            target = DecorationTarget.Activity(DecorationActivityTarget.WELCOME)
         ),
         DecorationSearchEntry(
             key = PreferKey.welcomeShowText,
             titleRes = R.string.show_welcome_text,
-            target = DecorationTarget.Appearance,
-            anchor = DecorationAnchor.APPEARANCE_WELCOME
+            target = DecorationTarget.Activity(DecorationActivityTarget.WELCOME)
         ),
         DecorationSearchEntry(
             key = PreferKey.welcomeShowIcon,
             titleRes = R.string.show_icon,
-            target = DecorationTarget.Appearance,
-            anchor = DecorationAnchor.APPEARANCE_WELCOME
+            target = DecorationTarget.Activity(DecorationActivityTarget.WELCOME)
         ),
 
-        // ---- 资源与更多 ----
+        // ---- 资源与更多（R39.3：迁入「外观细节」三级页） ----
         DecorationSearchEntry(
             key = DecorationAnchor.DECORATION_RESOURCE_REGISTRY_KEY,
             titleRes = R.string.decoration_resource_center,
-            target = DecorationTarget.Hub,
-            anchor = DecorationAnchor.RESOURCES
+            target = DecorationTarget.Appearance,
+            anchor = DecorationAnchor.APPEARANCE_RESOURCES
         )
     )
 
@@ -343,7 +388,8 @@ object DecorationRouting {
         ConfigTag.THEME_CONFIG -> DecorationTarget.Hub to DecorationAnchor.PREVIEW
         ConfigTag.INTERFACE_COMPONENT -> DecorationTarget.Hub to DecorationAnchor.GRID
         ConfigTag.COVER_CONFIG -> DecorationTarget.Appearance to DecorationAnchor.APPEARANCE_COVER
-        ConfigTag.WELCOME_CONFIG -> DecorationTarget.Appearance to DecorationAnchor.APPEARANCE_WELCOME
+        // R39.2：欢迎页已独立成页（不再属于外观细节）
+        ConfigTag.WELCOME_CONFIG -> DecorationTarget.Activity(DecorationActivityTarget.WELCOME) to ""
         else -> DecorationTarget.Hub to DecorationAnchor.PREVIEW
     }
 }

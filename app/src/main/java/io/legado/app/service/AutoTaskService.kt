@@ -1,5 +1,6 @@
 package io.legado.app.service
 
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -16,6 +17,7 @@ import io.legado.app.constant.NotificationId
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.http.AutoTaskContext
 import io.legado.app.help.http.TaskCookieJar
+import io.legado.app.help.quality.QualityAutoCheckRunner
 import io.legado.app.model.AutoTask
 import io.legado.app.model.AutoTaskCheckpoint
 import io.legado.app.model.AutoTaskProtocol
@@ -133,12 +135,29 @@ class AutoTaskService : BaseService() {
     private var dataSyncLoopJob: Job? = null
 
     private val notificationBuilder by lazy {
-        NotificationCompat.Builder(this, AppConst.channelIdWeb)
+        NotificationCompat.Builder(this, AppConst.channelIdAutoTask)
             .setSmallIcon(R.drawable.ic_web_service_noti)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setGroup(
+                io.legado.app.help.notification.NotificationBehavior.groupKey(
+                    appCtx.packageName,
+                    io.legado.app.help.notification.NotificationCategory.AUTO_TASK
+                )
+            )
             .setContentTitle(getString(R.string.auto_task_service))
             .setContentText(notificationContent)
+            // R29.6 点击落地：自动任务通知 → 自动任务结果页
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this,
+                    NotificationId.AutoTaskService,
+                    Intent(this, io.legado.app.ui.autoTask.AutoTaskActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
             .addAction(
                 R.drawable.ic_stop_black_24dp,
                 getString(R.string.cancel),
@@ -285,12 +304,21 @@ class AutoTaskService : BaseService() {
     }
 
     private fun computeDataSyncDelayMs(rules: List<AutoTaskRule>): Long {
-        val nextRunAt = computeNextRunAt(rules) ?: return DATA_SYNC_IDLE_CHECK_MS
-        val delayMs = nextRunAt - System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        // R30.3：定时体检与规则任务同表取最早到期时刻，避免开启体检但无规则时始终按 60s 空转
+        val nextRunAt = listOfNotNull(
+            computeNextRunAt(rules),
+            QualityAutoCheckRunner.nextDueAt(this, now)
+        ).minOrNull() ?: return DATA_SYNC_IDLE_CHECK_MS
+        val delayMs = nextRunAt - now
         return delayMs.coerceAtLeast(DATA_SYNC_MIN_DELAY_MS)
     }
 
     private suspend fun processDueTasks() {
+        // R30.3：定时体检（每周一次，开关默认关；关闭/未到期由纯函数直接返回零请求）
+        kotlin.runCatching {
+            QualityAutoCheckRunner.runIfDue(this)
+        }.onFailure { AppLog.put("定时体检执行失败", it) }
         val rules = AutoTask.getRules()
         if (rules.isEmpty()) {
             notificationContent = getString(R.string.auto_task_no_task)
@@ -402,7 +430,12 @@ class AutoTaskService : BaseService() {
 
     private fun scheduleNextRunFromRules() {
         if (!useAlarmFgsMode()) return
-        val nextRunAt = AutoTaskNextAlarm.nextAt(AutoTask.getRules(), System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val nextRunAt = AutoTaskNextAlarm.nextAt(
+            AutoTask.getRules(),
+            now,
+            extraNextAt = QualityAutoCheckRunner.nextAlarmAt(this, now)
+        )
         if (nextRunAt == null) {
             cancelNextAlarm()
             return
@@ -440,7 +473,8 @@ class AutoTaskService : BaseService() {
     private fun useAlarmFgsMode(): Boolean = useAutoTaskAlarmMode()
 
     private fun hasEnabledRule(rules: List<AutoTaskRule>): Boolean {
-        return rules.any { it.enable }
+        // R30.3：开启定时体检也算有活可做（否则无规则时服务立刻自停，体检永不触发）
+        return rules.any { it.enable } || QualityAutoCheckRunner.isEnabled(this)
     }
 
     private fun hasEnabledRule(): Boolean {

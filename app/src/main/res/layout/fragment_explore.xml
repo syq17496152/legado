@@ -11,9 +11,17 @@
         android:layout_height="wrap_content"
         app:attachToActivity="false"
         app:topBarColorManaged="true"
-        app:contentLayout="@layout/view_search"
         app:layout_constraintTop_toTopOf="parent"
         app:title="@string/discovery" />
+
+    <!-- R18.5/R18.9：经典列表与文件夹形态的搜索入口（顶栏胶囊，与书架/订阅同一套 MainTopBarView 实现）；
+         现代/套件形态各自有 Compose 顶栏，本视图由 applyDiscoveryMode 隐藏 -->
+    <io.legado.app.ui.widget.MainTopBarView
+        android:id="@+id/page_top_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone"
+        app:layout_constraintTop_toBottomOf="@id/title_bar" />
 
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/swipe_refresh_layout"
@@ -22,7 +30,7 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/title_bar">
+        app:layout_constraintTop_toBottomOf="@id/page_top_bar">
 
         <FrameLayout
             android:layout_width="match_parent"

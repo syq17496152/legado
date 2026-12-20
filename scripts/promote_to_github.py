@@ -5,8 +5,12 @@
 
 做的事：
     1. 校验本地 APK 的 sha256 与私仓发版清单一致（确保「同一份产物」）
-    2. 调用 publish_release.py --skip-build 只做校验 + GitHub Release + tag（不重新构建）
-    3. 推送公仓源码快照（scripts/publish_public_snapshot.py）
+    2. 先推送公仓源码快照（scripts/publish_public_snapshot.py），再调用 publish_release.py
+       --skip-build --skip-tag 只做校验 + GitHub Release（不重新构建）——GitHub Release 在
+       已更新的 public master（快照提交）上自动创建 tag，避免把含私有资产的全量提交当 tag
+       推公仓触发 pre-push 门禁拦截；非 dry-run 自动追加 `--confirm-stage build` 与当日
+       L2 冒烟证据（output/delivery/smoke-test.json），供定时任务/无人值守非交互执行
+    3. 成功后创建本地 tag（仅本地回滚/区间推断锚点，不再推 origin）
 
 用法：
     python scripts/promote_to_github.py --version 3.26.111121 --dry-run
@@ -44,6 +48,26 @@ def find_local(version: str) -> list[Path]:
     return sorted(out)
 
 
+def build_expected_hashes(manifest: dict) -> dict[str, str]:
+    """把私仓清单映射为本地文件名→sha256。
+
+    发布到私仓的 asset `name` 可能与本地文件名不同（如测试包本地带 `_arm64`、上传名带 `_debug`），
+    因此同时登记 `name` 与 `local` 的 basename，确保手机测试/正式双包都参与 sha256 校验。
+    """
+    expected: dict[str, str] = {}
+    for a in manifest.get("assets", []):
+        sha = a.get("sha256")
+        if not sha:
+            continue
+        name = a.get("name")
+        if name:
+            expected[str(name)] = sha
+        local = a.get("local")
+        if local:
+            expected[Path(str(local)).name] = sha
+    return expected
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
@@ -57,7 +81,7 @@ def main() -> int:
         return 1
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    expected = {a["name"]: a["sha256"] for a in manifest.get("assets", [])}
+    expected = build_expected_hashes(manifest)
     local = find_local(args.version)
     if not local:
         print(f"[FAIL] 本地无 {args.version} 的 APK")
@@ -79,18 +103,10 @@ def main() -> int:
         print("[FAIL] 本地 APK 与私仓发版产物不一致，禁止复用（请重新打包或重新发私仓）")
         return 1
 
-    cmd = [PY, str(ROOT / "scripts" / "publish_release.py"),
-           "--version", args.version, "--skip-build", "--platform", "github"]
-    if args.dry_run:
-        cmd.append("--dry-run")
     env = os.environ.copy()
     env["ALLOW_PUSH"] = "1"
-    print(f"[run] {' '.join(cmd)}")
-    rc = subprocess.call(cmd, cwd=ROOT, env=env)
-    if rc != 0:
-        print("[FAIL] 公仓发布失败")
-        return rc
 
+    # 1) 先推送公仓源码快照：让 public master 先指向过滤后的快照提交（tag 才能在快照提交上创建）
     if not args.skip_snapshot:
         snap = [PY, str(ROOT / "scripts" / "publish_public_snapshot.py")]
         if not args.dry_run:
@@ -100,6 +116,37 @@ def main() -> int:
         if rc != 0:
             print("[FAIL] 公仓源码快照推送失败")
             return rc
+
+    # 2) 复用私仓同一 APK 发 GitHub Release（跳过本地 tag 推送，避免全量提交 tag 被公仓 pre-push 拦）
+    cmd = [PY, str(ROOT / "scripts" / "publish_release.py"),
+           "--version", args.version, "--skip-build", "--platform", "github", "--skip-tag"]
+    if args.dry_run:
+        cmd.append("--dry-run")
+    else:
+        # 无人值守/定时任务：代答 build 确认 + 传当日 L2 冒烟证据；否则 stage1 confirm 与
+        # check_l2_evidence 会读 stdin（EOF 默认 N）直接中止发布
+        cmd += ["--confirm-stage", "build"]
+        l2_evidence = ROOT / "output" / "delivery" / "smoke-test.json"
+        if l2_evidence.is_file():
+            cmd += ["--l2-evidence", str(l2_evidence)]
+        else:
+            print(f"[WARN] 缺少 L2 冒烟证据 {l2_evidence}，publish_release 会因 L2 未确认而中止")
+    print(f"[run] {' '.join(cmd)}")
+    rc = subprocess.call(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL)
+    if rc != 0:
+        print("[FAIL] 公仓发布失败")
+        return rc
+
+    # 3) 成功后创建本地 tag（仅本地锚点；公仓 tag 由 GitHub Release 在快照提交上创建）
+    if not args.dry_run:
+        tag_proc = subprocess.run(["git", "tag", args.version], cwd=str(ROOT),
+                                  capture_output=True, text=True)
+        if tag_proc.returncode == 0:
+            print(f"[OK] 本地 tag {args.version} 已创建（不推公仓）")
+        elif "already exists" in (tag_proc.stderr or ""):
+            print(f"[INFO] 本地 tag {args.version} 已存在，复用")
+        else:
+            print(f"[WARN] 创建本地 tag {args.version} 失败: {(tag_proc.stderr or '').strip()}")
 
     print(f"[OK] {args.version} 已由私仓复用至公仓（未重复打包）")
     return 0

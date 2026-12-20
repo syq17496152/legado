@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 二期 R3（AD-22）：旧页退出 —— 淡出 120ms（比进入快，避免拖尾）。 -->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="120"
+    android:fromAlpha="1"
+    android:toAlpha="0"
+    android:interpolator="@android:interpolator/accelerate_cubic" />

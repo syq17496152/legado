@@ -64,6 +64,9 @@ object BackupSelectorConfig {
         BackupItem("bookCharacterRelation", "bookCharacterRelations.json", "角色关系", "数据库"),
         BackupItem("servers", "servers.json", "服务器配置", "数据库"),
         BackupItem("runtimeSourceCache", "runtimeSourceCache.json", "书源运行数据", "数据库"),
+        // TV 版 V1（Phase 4.4）：频道配置（四处同名同文件铁律：本表 + Backup 写出 + Restore 还原
+        // + Web 备份硬编码全集 BackupKernel.buildBackupZip）
+        BackupItem("tvChannels", "tv/channels.json", "TV 频道", "配置"),
         BackupItem("readConfig", "readConfig.json", "阅读样式配置", "配置"),
         // R17 修正（2026-09-24）：原为字面量 `"readShareConfig.json"`，与真实文件名**写反**
         // （备份侧 `Backup.kt` 与恢复侧 `Restore.kt:299` 用的是

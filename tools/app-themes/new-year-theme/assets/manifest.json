@@ -1,0 +1,270 @@
+{
+  "kit": "new_year_nanfu",
+  "version": 4,
+  "generatedBy": "tools/app-themes/new-year-theme/generate_assets.py",
+  "sourceNote": "source/ 为用户提供的素材（背景 1152×2048 / 12 生肖文件夹封面 12×768 / 图标 768×768）；本脚本确定性派生，禁生图模型",
+  "zodiacOrder": [
+    "鼠",
+    "牛",
+    "虎",
+    "兔",
+    "龙",
+    "蛇",
+    "马",
+    "羊",
+    "猴",
+    "鸡",
+    "狗",
+    "猪"
+  ],
+  "files": {
+    "covers/day/cover_1.jpg": {
+      "bytes": 39195,
+      "sha256": "5a1f0ec980d785fd4a726ecc3538c1519c43718837468096e3bf84fd41e1c025"
+    },
+    "covers/day/cover_2.jpg": {
+      "bytes": 40783,
+      "sha256": "904b5fe94ba393e5e386085825cc0a04ce71f1e460b4b3edaf18554dddc821d6"
+    },
+    "covers/day/cover_3.jpg": {
+      "bytes": 66111,
+      "sha256": "d938a4bd3850a25ae20a5689e2a73697ea9c7e3e03814ed135bc75b54e08a00a"
+    },
+    "covers/day/cover_4.jpg": {
+      "bytes": 40842,
+      "sha256": "55cbeedf5e9f933f43caa09c0c0f4ffdd436c9d4c0b2912bf1071c3bbc79b2aa"
+    },
+    "covers/day/cover_5.jpg": {
+      "bytes": 35829,
+      "sha256": "68392eb92053f0c8a5ad4f8dc379f75bf1850c588c6006c60ad7b92baa1e7030"
+    },
+    "covers/day/cover_6.jpg": {
+      "bytes": 54116,
+      "sha256": "2fa0dd7dc5136531695b35b0e10c30120db26c50ef2ea6e8e2347c3a26796816"
+    },
+    "covers/night/cover_1.jpg": {
+      "bytes": 23711,
+      "sha256": "bc833c74f6c0aa5539eb230673397f528d60d0999c15aae7fa8b138dfec05356"
+    },
+    "covers/night/cover_2.jpg": {
+      "bytes": 24903,
+      "sha256": "6cbb9b35c269516a25aa638b416641697a15b04f172bdaf4623486f529404cfe"
+    },
+    "covers/night/cover_3.jpg": {
+      "bytes": 41989,
+      "sha256": "eb0f57a808ecd551eb35c8fb04589028a535f07a48a0101fb9e3ba207f6dbf24"
+    },
+    "covers/night/cover_4.jpg": {
+      "bytes": 25870,
+      "sha256": "f9442212ffaf11e17d94b0f0ceb5c290d2505f4f1c5971ab623123aa965a98a5"
+    },
+    "covers/night/cover_5.jpg": {
+      "bytes": 21523,
+      "sha256": "41b2fd0af208d378e6001a99973283e238907a09fe56dbf0bf99870c667f09ff"
+    },
+    "covers/night/cover_6.jpg": {
+      "bytes": 35258,
+      "sha256": "8aa1fbf137eeeb730cc620e48e0250f2e7a3d9c9060d9f3fdea7f99709da8ece"
+    },
+    "folder_covers/day/folder_cover_01.jpg": {
+      "bytes": 107257,
+      "sha256": "5f33e0ba18c684f3ce21fbd1e50bcc2dfa36688706b5893b81ce7096573fab23"
+    },
+    "folder_covers/day/folder_cover_02.jpg": {
+      "bytes": 108391,
+      "sha256": "e7853a25b90651257fb33fe807db5436835f2f2aefdb5123d7fcde817faaf403"
+    },
+    "folder_covers/day/folder_cover_03.jpg": {
+      "bytes": 113017,
+      "sha256": "c02837ab1ea6e148f16e4a9a493cd315c0b2bef3fa36adb3647182c705e6d8a6"
+    },
+    "folder_covers/day/folder_cover_04.jpg": {
+      "bytes": 105578,
+      "sha256": "88ffebe20a30b26a5c6cf5cac587dc0ed3097cba30845080285c33d284f4b661"
+    },
+    "folder_covers/day/folder_cover_05.jpg": {
+      "bytes": 122250,
+      "sha256": "37e331c27ef6051840a5f8f8ffb2a06a6d3d998f9dc1c6a170fe64b2d0b4d226"
+    },
+    "folder_covers/day/folder_cover_06.jpg": {
+      "bytes": 117263,
+      "sha256": "a5e51179e8107c3d930c7a352c38ab357e7fe1d180c2fb0168e0fc28df501e7b"
+    },
+    "folder_covers/day/folder_cover_07.jpg": {
+      "bytes": 113849,
+      "sha256": "63f0248df1079860781646e5291fdf2e14544c2b2820e443a8bf1220331dd372"
+    },
+    "folder_covers/day/folder_cover_08.jpg": {
+      "bytes": 107096,
+      "sha256": "dc451fd4a7cfb0a1b804b526c4bdbad68cc90d4c80ce3ccca46f455f1aaff16d"
+    },
+    "folder_covers/day/folder_cover_09.jpg": {
+      "bytes": 113710,
+      "sha256": "635b2db64988948957559dc4a16a9cd37dc0aa629ea489e18b601ae5d0317c42"
+    },
+    "folder_covers/day/folder_cover_10.jpg": {
+      "bytes": 114794,
+      "sha256": "a43e576daab2b194c06dac875f217122a368663f37bcc24864c14f30f9a223d6"
+    },
+    "folder_covers/day/folder_cover_11.jpg": {
+      "bytes": 103123,
+      "sha256": "a6472c2bb5796cd32963961f63271731ca22a5fd6815458e159446576fa1f090"
+    },
+    "folder_covers/day/folder_cover_12.jpg": {
+      "bytes": 109856,
+      "sha256": "a6d4496cfd0e53756940b0ce24d19783a513ed3023cbcf43cad096f336e74196"
+    },
+    "folder_covers/night/folder_cover_01.jpg": {
+      "bytes": 68699,
+      "sha256": "25033ce3f5e8ce7e11a64c3deddb87132578481a3a7d301bcbf2f225b148f36e"
+    },
+    "folder_covers/night/folder_cover_02.jpg": {
+      "bytes": 69741,
+      "sha256": "0ca151dc104b91489e03ed59983aa744dcb2c12f73e2438b4219829f4012cf46"
+    },
+    "folder_covers/night/folder_cover_03.jpg": {
+      "bytes": 72966,
+      "sha256": "1c3a225a657e602ab680084ceac2d4e5c197562cd2b12f486de9a150ae0c615e"
+    },
+    "folder_covers/night/folder_cover_04.jpg": {
+      "bytes": 67754,
+      "sha256": "1eb9b0374f475bfa2ce52084688ff96ecf619eed17dca1a6133c938b57a8133f"
+    },
+    "folder_covers/night/folder_cover_05.jpg": {
+      "bytes": 79117,
+      "sha256": "2b53528ac04e2f0a9f43c22bc49d67685ad7299404ea6f6f1f7c2c06949fa558"
+    },
+    "folder_covers/night/folder_cover_06.jpg": {
+      "bytes": 75587,
+      "sha256": "92ff9eb594a330c8334152f6c092647ffa8db64ab0107706dcbf48ee8fd63618"
+    },
+    "folder_covers/night/folder_cover_07.jpg": {
+      "bytes": 73105,
+      "sha256": "ec7aa9e02578c2b6872aa952ae37b508e74f1b6a80a749eee289c1e6abc6cb14"
+    },
+    "folder_covers/night/folder_cover_08.jpg": {
+      "bytes": 68624,
+      "sha256": "7434738d906b2a0c17d094a53c8e375198640c910d4e454b2872507e97ed05c2"
+    },
+    "folder_covers/night/folder_cover_09.jpg": {
+      "bytes": 73118,
+      "sha256": "ff28ce77caf39bff3382c7aea606b10a045084e1c90f79fab2caab75ca449730"
+    },
+    "folder_covers/night/folder_cover_10.jpg": {
+      "bytes": 74000,
+      "sha256": "f3006ebb087ed47aec4b70767c830521615a8f16cbc8a00e849fdfd3a699395a"
+    },
+    "folder_covers/night/folder_cover_11.jpg": {
+      "bytes": 66975,
+      "sha256": "06d544638b4e52a18677f4579576d920d0ff6db8f2d944cb7e3e6166a180720b"
+    },
+    "folder_covers/night/folder_cover_12.jpg": {
+      "bytes": 70423,
+      "sha256": "6a6279aa0e637d2bca7b7c2e8533d2da0628e228ad8ad24925d1eee53ab3c166"
+    },
+    "icons/day/bookshelf_normal.png": {
+      "bytes": 19442,
+      "sha256": "957d4723c05ce38e4f9bf09ff1dc73a64e0edbdb6b8597b4225b12e62763b9c7"
+    },
+    "icons/day/bookshelf_selected.png": {
+      "bytes": 21702,
+      "sha256": "eb469887a46facaeab4a9373e00581bad9c04966701a754f0dbceb31a592475f"
+    },
+    "icons/day/discovery_normal.png": {
+      "bytes": 21514,
+      "sha256": "09ae0e0f151de5fdedbaeb75e775c2a5268e58c2ec67b03110f349e8e5c4e045"
+    },
+    "icons/day/discovery_selected.png": {
+      "bytes": 24149,
+      "sha256": "cd26ee77a11f6aa009f6414955db4b371ea803e12d53a8d26e025c6256c95045"
+    },
+    "icons/day/my_normal.png": {
+      "bytes": 25790,
+      "sha256": "e5624fe9d1085b1d4db99d6e78685deace63a597485213fc17a08e11fc3dc6d5"
+    },
+    "icons/day/my_selected.png": {
+      "bytes": 29305,
+      "sha256": "adfebd141c1676e14877a2bc79de4cedd4d1a72d798ecd715f64f56e0743255a"
+    },
+    "icons/day/rss_normal.png": {
+      "bytes": 23873,
+      "sha256": "857e13d1aec31bb3c139c6ce64e372cddc75fea93f654a2851e36bcab444b599"
+    },
+    "icons/day/rss_selected.png": {
+      "bytes": 27168,
+      "sha256": "d17be9b3c89d2df0318539281e8aeda45470988e6bac04874159b5072407d6ba"
+    },
+    "icons/night/bookshelf_normal.png": {
+      "bytes": 19296,
+      "sha256": "db1c182495d311f74d27ff686e8d500aeda720e0dc5c14303920ed39ed2947f2"
+    },
+    "icons/night/bookshelf_selected.png": {
+      "bytes": 21702,
+      "sha256": "eb469887a46facaeab4a9373e00581bad9c04966701a754f0dbceb31a592475f"
+    },
+    "icons/night/discovery_normal.png": {
+      "bytes": 21446,
+      "sha256": "ef01b213cd06dba2fc7e15c742daf982b552a76186a0c54ac39d39fd540da2e9"
+    },
+    "icons/night/discovery_selected.png": {
+      "bytes": 24149,
+      "sha256": "cd26ee77a11f6aa009f6414955db4b371ea803e12d53a8d26e025c6256c95045"
+    },
+    "icons/night/my_normal.png": {
+      "bytes": 25826,
+      "sha256": "c533716558211b1e82f0341c2460a80aa3b3c7329f48b1ff77ac842502505531"
+    },
+    "icons/night/my_selected.png": {
+      "bytes": 29305,
+      "sha256": "adfebd141c1676e14877a2bc79de4cedd4d1a72d798ecd715f64f56e0743255a"
+    },
+    "icons/night/rss_normal.png": {
+      "bytes": 23960,
+      "sha256": "f3077031b6525e210c1e086be895e9436412a5a2f3b4b02fe5dc0361fe230612"
+    },
+    "icons/night/rss_selected.png": {
+      "bytes": 27168,
+      "sha256": "d17be9b3c89d2df0318539281e8aeda45470988e6bac04874159b5072407d6ba"
+    },
+    "icons/svg/bookshelf.svg": {
+      "bytes": 146859,
+      "sha256": "bc5b15892e9e94905fbfda1b8c46228de9e9d31b28f0265893bc96dcb60eaa64"
+    },
+    "icons/svg/discovery.svg": {
+      "bytes": 167875,
+      "sha256": "0b4513a9cb6771589490f569dc2b87da6641f73e92ca7d9cf672a8ae0c1d0fc3"
+    },
+    "icons/svg/my.svg": {
+      "bytes": 295039,
+      "sha256": "6461d3417c174eeccd05ec7f7bab2e720b8cece38f3d13e4245420a1d837f675"
+    },
+    "icons/svg/rss.svg": {
+      "bytes": 184769,
+      "sha256": "412a5e779ea9e072909c73a260a788e08304e961e532d3991d2cced44eec8074"
+    },
+    "theme/day/background.jpg": {
+      "bytes": 353330,
+      "sha256": "220dfe15a3a85eebbaa0a7a025641a3231ff9f693953646e14dc21f4753d7729"
+    },
+    "theme/day/book_info_background.jpg": {
+      "bytes": 233337,
+      "sha256": "161f92436ba1e1da5f25060d98e335f4ec67296b78438dce0f856fd2ea1f4260"
+    },
+    "theme/day/panel_background.jpg": {
+      "bytes": 32536,
+      "sha256": "2d2e67294ca31f4478cb5d26e0538d423f5a2c39bea0eae240cf1a0228e0dc5f"
+    },
+    "theme/night/background.jpg": {
+      "bytes": 256380,
+      "sha256": "3e07c59281ae49469fb7b1e95d7667a081ad36764b6d53ad635cc17ac5348b9a"
+    },
+    "theme/night/book_info_background.jpg": {
+      "bytes": 156405,
+      "sha256": "325d579efc3239df009326b45e4800a94172bd632e089c04a694a832671a0690"
+    },
+    "theme/night/panel_background.jpg": {
+      "bytes": 29631,
+      "sha256": "cbc85352ffc5b52e04718cf2f6e82c1836d82bafc5ca2923554a53b8e6a26b8e"
+    }
+  }
+}

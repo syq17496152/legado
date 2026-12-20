@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.WarningAmber
@@ -41,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.ui.widget.compose.AppUiTokens
+import io.legado.app.ui.widget.components.AppShapes
 
 /**
  * 扫码页覆盖层（qrcode/qrcode 优化 F188/F189 + 合规修复 A3-1/A3-2/A3-3）。
@@ -206,12 +206,12 @@ private fun DecodeFailedBanner(onRetryClick: () -> Unit) {
                 color = androidx.compose.ui.graphics.Color(
                     io.legado.app.lib.theme.rememberThemeUiPalette().cardColor
                 ).copy(alpha = 0.96f),
-                shape = RoundedCornerShape(12.dp),
+                shape = AppShapes.Button,
             )
             .border(
                 width = 1.dp,
                 color = AppUiTokens.danger.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(12.dp),
+                shape = AppShapes.Button,
             )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -226,7 +226,7 @@ private fun DecodeFailedBanner(onRetryClick: () -> Unit) {
                 imageVector = Icons.Filled.WarningAmber,
                 contentDescription = null,
                 tint = AppUiTokens.danger,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
         Spacer(Modifier.width(12.dp))
@@ -269,7 +269,7 @@ private fun DecodingCard(succeeded: Boolean, modifier: Modifier = Modifier) {
                 color = androidx.compose.ui.graphics.Color(
                     io.legado.app.lib.theme.rememberThemeUiPalette().cardColor
                 ).copy(alpha = 0.96f),
-                shape = RoundedCornerShape(16.dp),
+                shape = AppShapes.rounded(16),
             )
             .padding(horizontal = 26.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -327,7 +327,7 @@ private fun PermissionCard(
                 color = androidx.compose.ui.graphics.Color(
                     io.legado.app.lib.theme.rememberThemeUiPalette().cardColor
                 ).copy(alpha = 0.96f),
-                shape = RoundedCornerShape(18.dp),
+                shape = AppShapes.rounded(18),
             )
             .padding(horizontal = 20.dp, vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -363,7 +363,7 @@ private fun PermissionCard(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .background(color = accent, shape = RoundedCornerShape(12.dp))
+                    .background(color = accent, shape = AppShapes.Button)
                     .clickable(onClick = onGalleryClick)
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center,
@@ -383,7 +383,7 @@ private fun PermissionCard(
                         color = androidx.compose.ui.graphics.Color(
                             io.legado.app.lib.theme.rememberThemeUiPalette().tabBackgroundColor
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = AppShapes.Button,
                     )
                     .border(
                         width = 1.dp,
@@ -391,7 +391,7 @@ private fun PermissionCard(
                         color = androidx.compose.ui.graphics.Color(
                             io.legado.app.lib.theme.rememberThemeUiPalette().dividerColor
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = AppShapes.Button,
                     )
                     .clickable(onClick = onGrantClick)
                     .padding(vertical = 10.dp),

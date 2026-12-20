@@ -44,6 +44,8 @@ class HighlightRuleActivity :
     // Compose 桥接状态（双轨过渡：列表/搜索在 Compose 侧渲染）
     private var composeRules by mutableStateOf(listOf<HighlightRule>())
     private var composeSearchQuery by mutableStateOf("")
+    /** Rev3：LiveData 首次送达前 → 骨架占位，空态后置。 */
+    private val loading = mutableStateOf(true)
 
     /** R27：包文件选择器（SAF；导入包走「解压校验 → 全通过才写存储」） */
     private val packPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -58,6 +60,7 @@ class HighlightRuleActivity :
             LegadoTheme {
                 HighlightRuleScreen(
                     rules = composeRules,
+                    loading = loading.value,
                     searchQuery = composeSearchQuery,
                     onSearchQueryChange = { composeSearchQuery = it },
                     onBack = { finish() },
@@ -85,6 +88,7 @@ class HighlightRuleActivity :
     private fun observeData() {
         viewModel.rulesLiveData.observe(this) {
             composeRules = it
+            loading.value = false
         }
     }
 

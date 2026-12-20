@@ -80,10 +80,28 @@ object ThemePackageManager {
         get() = appCtx.externalFiles.getFile("themePackages")
 
     suspend fun load(isNightTheme: Boolean, containerId: String? = null, scope: String? = null): List<Entry> = withContext(IO) {
-        val local = importMutex.withLock {
+        val local = loadLocalMapForKit(isNightTheme)
+        val remote = loadRemoteOrCache(isNightTheme, containerId, scope).associateBy { it.dirName }
+        mergeEntriesForKit(isNightTheme, local, remote)
+    }
+
+    /** R43.5：本地快照（本地主题包 + 远端缓存，不联网）——主题页首屏立即上屏，再后台刷新远端。 */
+    suspend fun loadSnapshot(isNightTheme: Boolean, containerId: String? = null): List<Entry> = withContext(IO) {
+        val local = loadLocalMapForKit(isNightTheme)
+        val remote = readRemoteCache(isNightTheme, containerId).associateBy { it.dirName }
+        mergeEntriesForKit(isNightTheme, local, remote)
+    }
+
+    private suspend fun loadLocalMapForKit(isNightTheme: Boolean): Map<String, Entry> =
+        importMutex.withLock {
             loadLocal(isNightTheme).filterNot(::isBuiltinDuplicate).associateBy { it.dirName }
         }
-        val remote = loadRemoteOrCache(isNightTheme, containerId, scope).associateBy { it.dirName }
+
+    private fun mergeEntriesForKit(
+        isNightTheme: Boolean,
+        local: Map<String, Entry>,
+        remote: Map<String, Entry>
+    ): List<Entry> {
         val keys = local.keys + remote.keys
         val mergedEntries = keys.mapNotNull { key ->
             val localEntry = local[key]
@@ -93,13 +111,12 @@ object ThemePackageManager {
                     source = Source.BOTH,
                     remoteUpdatedAt = remoteEntry.remoteUpdatedAt
                 )
-
                 localEntry != null -> localEntry
                 remoteEntry != null -> remoteEntry
                 else -> null
             }
         }
-        sortEntries(listOf(builtinEntry(isNightTheme)) + mergedEntries)
+        return sortEntries(listOf(builtinEntry(isNightTheme)) + mergedEntries)
     }
 
     suspend fun loadLocalOnly(isNightTheme: Boolean): List<Entry> = withContext(IO) {
@@ -134,6 +151,17 @@ object ThemePackageManager {
     suspend fun addFromConfig(config: ThemeConfig.Config): Entry = withContext(IO) {
         importMutex.withLock { saveConfig(config) }
     }
+
+    /**
+     * 原地更新主题包配置（保留既有目录名，不新建重复主题）。
+     *
+     * folder-glass-page-transparency-20261209 AD-04：用于给「暗夜紫」等系统预设主题
+     * 补齐内置背景；`copyAssetsIntoPackage` 会把新背景复制进包目录并覆盖旧资产。
+     */
+    suspend fun updateConfigKeepingDir(entry: Entry, config: ThemeConfig.Config): Entry =
+        withContext(IO) {
+            importMutex.withLock { saveConfigInto(entry.dirName, config) }
+        }
 
     suspend fun themeExists(
         isNightTheme: Boolean,
@@ -279,6 +307,37 @@ object ThemePackageManager {
         AppCloudStorage.deleteThemePackage(entry.packageInfo.isNightTheme, entry.dirName, containerId, scope)
     }
 
+    /**
+     * R27.6：应用前按三档校验门复核本地主题包（旧包/云端下载包同样适用）：
+     * 拒绝则抛出可读原因；静默修复/钳制则应用修复后的配置，并返回一条仅观感提示（无提示返回 null）。
+     */
+    suspend fun applyWithHint(
+        context: Context,
+        entry: Entry,
+        switchNightMode: Boolean = false
+    ): String? {
+        val dir = entry.localDir ?: localDir(entry.packageInfo.isNightTheme, entry.dirName)
+        val manifestFile = File(dir, packageFileName)
+        val gated = if (entry.source != Source.BUILTIN && manifestFile.isFile) {
+            val gate = ThemeImportGate.validateManifest(manifestFile.readTextLimited(maxPackageManifestBytes))
+            if (gate.tier == ThemeImportGate.Tier.REJECTED) {
+                throw IllegalArgumentException(gate.message ?: ThemePackageValidator.REJECT_MESSAGE)
+            }
+            if (gate.tier != ThemeImportGate.Tier.UNCHANGED && gate.config != null) {
+                entry.copy(
+                    packageInfo = entry.packageInfo.copy(config = gate.config),
+                    validationHint = gate.hint
+                )
+            } else {
+                entry.copy(validationHint = gate.hint)
+            }
+        } else {
+            entry
+        }
+        apply(context, gated, switchNightMode)
+        return gated.validationHint
+    }
+
     suspend fun apply(
         context: Context,
         entry: Entry,
@@ -301,6 +360,16 @@ object ThemePackageManager {
 
     fun builtinEntryForKit(isNightTheme: Boolean): Entry {
         return builtinEntry(isNightTheme)
+    }
+
+    /** R44：内置默认主题目录名（供「默认」主题套装卡构造 ComponentRef，避免字符串漂移）。 */
+    fun builtinDirNameForKit(isNightTheme: Boolean): String {
+        return builtinDirName(isNightTheme)
+    }
+
+    /** R44：内置默认主题显示名（供「默认」主题套装卡构造 ComponentRef）。 */
+    fun builtinNameForKit(isNightTheme: Boolean): String {
+        return builtinName(isNightTheme)
     }
 
     fun isBuiltinThemeForKit(isNightTheme: Boolean, name: String): Boolean {
@@ -344,6 +413,14 @@ object ThemePackageManager {
                     if (!isBuiltinPackage(pkg)) {
                         return@withLock Entry(pkg, Source.LOCAL, localDir = dir)
                     }
+                }
+                // 导入包的 dirName 可能与 themeName 不同（如中文主题名 + ASCII 目录名）。
+                // 只按 dirName 找不到时会误判“主题不存在”并重复创建一个同名副本（2026-12-09 实测），
+                // 故补一次按包名精确匹配。
+                loadLocal(isNightTheme).firstOrNull { entry ->
+                    !isBuiltinPackage(entry.packageInfo) && entry.packageInfo.name == config.themeName
+                }?.let { entry ->
+                    return@withLock entry
                 }
                 saveConfig(config.copy(isNightTheme = isNightTheme))
             }
@@ -449,6 +526,14 @@ object ThemePackageManager {
             backgroundImgBlur = 0,
             bookInfoBackgroundImgPath = null,
             panelBackgroundImgPath = null,
+            // R41.2：显式面 token + 字体色（取值 = 原 SurfaceLadder 运行时推导值，视觉零回归；锁定 7 面×2 字色对比度）
+            cardColor = if (isNightTheme) "#313131" else "#FDFDFD",
+            mutedColor = if (isNightTheme) "#424242" else "#EDEDED",
+            searchFieldBackgroundColor = if (isNightTheme) "#424242" else "#EDEDED",
+            tabBackgroundColor = if (isNightTheme) "#424242" else "#EDEDED",
+            shelfColor = if (isNightTheme) "#212121" else "#F5F5F5",
+            uiFontColor = if (isNightTheme) "#EEEEEE" else "#212121",
+            titleFontColor = if (isNightTheme) "#FFFFFF" else "#121212",
             // theme-fontscale-daynight AD-02（2A）：内置主题字号统一 9（0.9 倍），应用主题后生效
             fontScale = 9
         )
@@ -468,6 +553,13 @@ object ThemePackageManager {
         val normalizedName = config.themeName.trim()
             .ifBlank { builtinName(config.isNightTheme) }
         val dirName = uniqueDirName(config.isNightTheme, normalizedName.normalizeFileName(), normalizedName)
+        return saveConfigInto(dirName, config)
+    }
+
+    /** 指定目录写入主题包（复用目录；供 [saveConfig] 与系统预设原地更新共用）。 */
+    private fun saveConfigInto(dirName: String, config: ThemeConfig.Config): Entry {
+        val normalizedName = config.themeName.trim()
+            .ifBlank { builtinName(config.isNightTheme) }
         val dir = localDir(config.isNightTheme, dirName).apply {
             if (!exists()) mkdirs()
         }
@@ -1081,7 +1173,13 @@ object ThemePackageManager {
             }
             require(packageFiles.size == 1) { "theme package contains multiple $packageFileName files" }
             val packageFile = packageFiles.single()
-            val pkg = GSON.fromJsonObject<Package>(packageFile.readTextLimited(maxPackageManifestBytes)).getOrThrow()
+            val manifestRaw = packageFile.readTextLimited(maxPackageManifestBytes)
+            // R27.6：导入三档校验（拒绝阻断 / 静默修复 / 仅观感钳制给一条提示）
+            val gate = ThemeImportGate.validateManifest(manifestRaw)
+            if (gate.tier == ThemeImportGate.Tier.REJECTED) {
+                throw IllegalArgumentException(gate.message ?: ThemePackageValidator.REJECT_MESSAGE)
+            }
+            val pkg = GSON.fromJsonObject<Package>(manifestRaw).getOrThrow()
             val dirName = safeImportedDirName(pkg)
             val parentDir = typeDir(pkg.isNightTheme).canonicalFile
             val targetDir = File(parentDir, dirName).canonicalFile
@@ -1099,7 +1197,8 @@ object ThemePackageManager {
                     ?: throw IllegalArgumentException(appCtx.getString(R.string.theme_config_file_missing))
                 val targetPackage = stagedPackage.copy(
                     dirName = dirName,
-                    updatedAt = if (remoteUpdatedAt == 0L) System.currentTimeMillis() else stagedPackage.updatedAt
+                    updatedAt = if (remoteUpdatedAt == 0L) System.currentTimeMillis() else stagedPackage.updatedAt,
+                    config = if (gate.tier != ThemeImportGate.Tier.UNCHANGED) gate.config ?: stagedPackage.config else stagedPackage.config
                 )
                 File(stagingDir, packageFileName).writeText(GSON.toJson(targetPackage))
                 val verifiedPackage = readPackage(stagingDir)
@@ -1120,7 +1219,8 @@ object ThemePackageManager {
                         installedPackage,
                         Source.LOCAL,
                         localDir = installedDir,
-                        remoteUpdatedAt = remoteUpdatedAt
+                        remoteUpdatedAt = remoteUpdatedAt,
+                        validationHint = gate.hint
                     )
                 }
                 // W4-5.18（R-NG-02）：主题包显式携带 preset ⇒ 导入即应用阅读设置；
@@ -1342,15 +1442,33 @@ object ThemePackageManager {
         }
         val config = resolveConfigPaths(entry.packageInfo, dir)
         return config.copy(
-            backgroundImgPath = localResourcePath(config.backgroundImgPath, backgroundDir(config.isNightTheme)),
+            backgroundImgPath = localResourcePath(
+                degradedLocalResource(config.backgroundImgPath, "背景图"),
+                backgroundDir(config.isNightTheme)
+            ),
             bookInfoBackgroundImgPath = localResourcePath(
-                config.bookInfoBackgroundImgPath,
+                degradedLocalResource(config.bookInfoBackgroundImgPath, "详情页背景"),
                 bookInfoBackgroundDir(config.isNightTheme)
             ),
-            panelBackgroundImgPath = localResourcePath(config.panelBackgroundImgPath, panelBackgroundDir(config.isNightTheme)),
-            uiFontPath = localResourcePath(config.uiFontPath),
-            titleFontPath = localResourcePath(config.titleFontPath)
+            panelBackgroundImgPath = localResourcePath(
+                degradedLocalResource(config.panelBackgroundImgPath, "卡片壁纸"),
+                panelBackgroundDir(config.isNightTheme)
+            ),
+            uiFontPath = localResourcePath(degradedLocalResource(config.uiFontPath, "界面字体")),
+            titleFontPath = localResourcePath(degradedLocalResource(config.titleFontPath, "标题字体"))
         )
+    }
+
+    /**
+     * 本机绝对路径但已不可读（旧 applicationId 目录残留、用户删除了图片/字体）时降级为空。
+     *
+     * 这类亏空只影响单个可选资源，不应让整个主题应用失败（2026-12-10 实测：存量主题跨包名
+     * 迁移后绝对路径失效，点“应用”直接报资源不可读）。http 资源仍走下载链路，失败照常提示。
+     */
+    private fun degradedLocalResource(path: String?, label: String): String? {
+        if (!isStaleAbsoluteResource(path) { isReadableOwnFile(File(it)) }) return path
+        AppLog.put("主题资源不可用，已降级跳过：$label ${File(path!!).name}")
+        return null
     }
 
     private suspend fun localResourcePath(path: String?, remoteCacheDir: File? = null): String? {
@@ -1523,7 +1641,9 @@ object ThemePackageManager {
         val packageInfo: Package,
         val source: Source,
         val localDir: File? = null,
-        val remoteUpdatedAt: Long = 0L
+        val remoteUpdatedAt: Long = 0L,
+        /** R27.6：三档校验中仅观感钳制时返回的一条用户提示（类型错/未知字段静默修复不置位） */
+        val validationHint: String? = null
     ) {
         val dirName: String get() = packageInfo.dirName
     }
@@ -1620,4 +1740,20 @@ object ThemePackageManager {
         REMOTE,
         BOTH
     }
+}
+
+/**
+ * 判定「本机绝对路径资源已失效」：非空、非 http、绝对路径且不可读。
+ *
+ * 纯函数（可单测）：只决定是否降级为空，不做 IO；读取判定由调用方注入，
+ * 以便单测覆盖“旧包名目录残留 / 文件被删”等场景而不依赖真实文件权限。
+ */
+internal fun isStaleAbsoluteResource(
+    path: String?,
+    readable: (String) -> Boolean
+): Boolean {
+    if (path.isNullOrBlank()) return false
+    if (path.startsWith("http", ignoreCase = true)) return false
+    if (!File(path).isAbsolute) return false
+    return !readable(path)
 }

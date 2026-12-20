@@ -24,6 +24,18 @@ object NotificationId {
     const val WebDavTask = 111
     // video-cache-and-multiep：书源视频缓存前台服务
     const val VideoCacheService = 115
+
+    // R23.5：备份/恢复前台服务
+    const val BackupService = 116
+
+    /** S3 容量满后的「改用 WebDAV 重试」通知 */
+    const val BackupServiceFallback = 117
+
+    /** R30.3 定时体检结果汇总通知 */
+    const val QualityAutoCheck = 118
+
+    /** R24.7 订阅新内容汇总通知 */
+    const val RssUpdateSummary = 119
     const val AutoTaskBookUpdateBase = 20000
     const val AutoTaskNotifyBase = 21000
     const val Download = 10000

@@ -2,6 +2,7 @@ package io.legado.app.ui.widget.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -74,6 +75,11 @@ data class MenuAction(
     @param:androidx.annotation.DrawableRes val iconRes: Int? = null,
     // W7.2：启用态（原 addActionButton isEnabled 切换承载，false 时图标不响应点击）
     val enabled: Boolean = true,
+    /**
+     * 行副标题（P1 3.5）：非空时该行升为 56dp 双行（标题 16sp + 副标题 13sp 次级色）。
+     * 仅 `AppMenuSheet` 渲染；`AppDropdownMenu` 保持单行（溢出菜单空间有限）。
+     */
+    val subtitle: String? = null,
     val onClick: () -> Unit
 )
 
@@ -124,16 +130,19 @@ fun AppMenuSheet(
                     color = action.tint ?: dialogStyle.secondaryText,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 10.dp)
+                        // P1 3.5：分组标签内距 24→16dp（与面板内容对齐，原 24 在窄屏偏左缩进）
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 )
             } else {
+                // P1 3.5：单行 48dp / 带副标题 56dp（双行：标题 16sp + 副标题 13sp 次级色）
+                val hasSubtitle = !action.subtitle.isNullOrBlank()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .clickable(onClick = action.onClick)
-                        .padding(horizontal = 24.dp)
+                        .height(if (hasSubtitle) 56.dp else 48.dp)
+                        .clickable(enabled = action.enabled, onClick = action.onClick)
+                        .padding(horizontal = 16.dp)
                 ) {
                     MenuActionIcon(
                         action = action,
@@ -141,15 +150,23 @@ fun AppMenuSheet(
                         // 图标与文字同源（不依赖 M3 是否把 contentColor 透传到 LocalContentColor）
                         defaultTint = dialogStyle.primaryText
                     )
-                    Spacer(modifier = Modifier.width(20.dp))
-                    Text(
-                        text = action.title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = action.tint ?: dialogStyle.primaryText,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = action.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = action.tint ?: dialogStyle.primaryText,
+                            maxLines = 1
+                        )
+                        if (hasSubtitle) {
+                            Text(
+                                text = action.subtitle.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = dialogStyle.secondaryText,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }

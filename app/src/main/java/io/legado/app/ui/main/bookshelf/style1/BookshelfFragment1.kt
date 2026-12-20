@@ -17,6 +17,7 @@ import io.legado.app.help.book.BookTagHelper
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.book.info.BookInfoNavigator
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
+import io.legado.app.ui.main.bookshelf.BookshelfLocalFilter
 import io.legado.app.ui.main.bookshelf.BookshelfScreen
 import io.legado.app.ui.main.bookshelf.BookshelfSnapshotStore
 import io.legado.app.ui.main.bookshelf.sortedByBook
@@ -70,15 +71,21 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     private var shelfListItemStyle by mutableIntStateOf(0)
     private var shelfIntroLines by mutableIntStateOf(2)
     private var shelfMargin by mutableIntStateOf(12)
+    // U77：文件夹拼图档位以 State 承载（原直读 AppConfig 致档位设置不即时生效）
+    private var shelfMosaicSize by mutableIntStateOf(AppConfig.folderMosaicSize)
     private var shelfShowUnread by mutableStateOf(false)
+    // U79：未读强调样式以 State 承载（避免 Compose 内直读 AppConfig 的脆弱接线）
+    private var shelfUnreadEmphasis by mutableStateOf(AppConfig.bookshelfUnreadEmphasis)
     private var shelfShowReadProgress by mutableStateOf(false)
     private var shelfShowLastUpdateTime by mutableStateOf(false)
 
     private fun refreshShelfRenderConfig() {
         shelfMargin = AppConfig.bookshelfMargin
+        shelfMosaicSize = AppConfig.folderMosaicSize
         shelfListItemStyle = AppConfig.bookshelfListItemStyle
         shelfIntroLines = AppConfig.bookshelfListIntroLines
         shelfShowUnread = AppConfig.showUnread
+        shelfUnreadEmphasis = AppConfig.bookshelfUnreadEmphasis
         shelfShowReadProgress = AppConfig.showBookshelfReadProgress
         shelfShowLastUpdateTime = AppConfig.showLastUpdateTime
         // showBookname/layout 属结构类，REFRESH 场景不变；但重读无副作用，保持一致
@@ -115,12 +122,18 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     private val selectedGroup: BookGroup?
         get() = groupList.firstOrNull { it.groupId == selectedGroupId }
 
-    /** 当前展示书籍：按所选书本标签（selectedBookTag）过滤当前分组书籍，空串=全部。 */
+    /**
+     * 当前展示书籍：书本标签过滤（selectedBookTag）+ R18.3 本地搜索过滤（书名/作者/分组）。
+     * 两者均在内存 List 上做，不触发任何查库。
+     */
     private val displayedBooks: List<Book>
-        get() = if (selectedBookTag.isBlank()) {
-            currentBooks
-        } else {
-            currentBooks.filter { BookTagHelper.has(it.customTag, selectedBookTag) }
+        get() {
+            val tagFiltered = if (selectedBookTag.isBlank()) {
+                currentBooks
+            } else {
+                currentBooks.filter { BookTagHelper.has(it.customTag, selectedBookTag) }
+            }
+            return BookshelfLocalFilter.filter(tagFiltered, bookshelfFilterQuery, groupList)
         }
 
     @Composable
@@ -128,6 +141,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
         BookshelfScreen(
             bookGroups = groupList,
             books = displayedBooks,
+            filtering = bookshelfFilterQuery.isNotBlank(),
             loading = loading,
             error = error,
             groupId = selectedGroupId,
@@ -138,7 +152,9 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
             listItemStyle = shelfListItemStyle,
             introLines = shelfIntroLines,
             margin = shelfMargin,
+            gridSize = shelfMosaicSize,
             showUnread = shelfShowUnread,
+            unreadEmphasis = shelfUnreadEmphasis,
             showReadProgress = shelfShowReadProgress,
             showLastUpdateTime = shelfShowLastUpdateTime,
             // 优化 3（F1 空态操作化）：空书架引导动作（既有菜单同源流程）
@@ -168,6 +184,8 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
             onBookLongClick = { book ->
                 BookInfoNavigator.open(requireContext(), book)
             },
+            // R6.4（T5）：列表滚动进度 → MainTopBarView 大标题收起（只改字号，动作位保持常驻）
+            onCollapseFractionChange = { topBar.setTitleCollapseFraction(it) },
         )
     }
 

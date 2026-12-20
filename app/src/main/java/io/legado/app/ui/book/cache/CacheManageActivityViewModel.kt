@@ -31,6 +31,7 @@ import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isVideo
+import io.legado.app.service.kernel.CacheManageKernel
 import io.legado.app.service.kernel.VideoCacheKernel
 import io.legado.app.model.CacheBook
 import io.legado.app.model.analyzeRule.AnalyzeUrl
@@ -47,6 +48,7 @@ import io.legado.app.utils.compress.SafeZipExtractor
 import io.legado.app.utils.compress.SafeZipLimits
 import io.legado.app.utils.compress.readTextLimited
 import io.legado.app.utils.isJsonArray
+import io.legado.app.help.book.CacheScanCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -55,6 +57,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import splitties.init.appCtx
 import java.io.File
 
@@ -65,9 +68,29 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
     val loadingLiveData = MutableLiveData<Boolean>()
 
     private var loadJob: Job? = null
-    private val selectedSourceKeys = loadSelectedSourceKeys()
+    /** ADR-05：源选择映射改惰性加载（在 IO 的 load 内首次读取，构造期不占主线程读盘）。 */
+    private var selectedSourceKeys: HashMap<String, String>? = null
     var mode: CacheManageMode = CacheManageMode.BOOK
         private set
+
+    private fun selectedSourceKeys(): HashMap<String, String> {
+        return selectedSourceKeys ?: loadSelectedSourceKeys().also { selectedSourceKeys = it }
+    }
+
+    private fun isSourceAvailable(book: Book, sourceOrigins: Set<String>): Boolean {
+        return book.isLocal || (book.origin.isNotBlank() && book.origin in sourceOrigins)
+    }
+
+    private fun activeCacheTaskBookUrls(): Set<String> {
+        val result = hashSetOf<String>()
+        AudioCacheTaskManager.states.value.values.forEach { state ->
+            if (state.active) result.add(state.bookUrl)
+        }
+        VideoCacheKernel.states.value.forEach { (url, progress) ->
+            if (progress.running) result.add(url)
+        }
+        return result
+    }
 
     fun isLoading(): Boolean = loadJob?.isActive == true
 
@@ -78,6 +101,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
     suspend fun loadBookCloudBackupItems(book: Book): List<CacheBookItem> {
         return withContext(Dispatchers.IO) {
             val targetMode = cacheModeForBook(book)
+            val sourceOrigins = CacheManageKernel.getAllBookSourceUrls()
             val currentBooks = getBooks(targetMode)
                 .filter { it.sameCacheBookAs(book, targetMode) }
             val currentBookUrls = currentBooks.mapTo(hashSetOf()) { it.bookUrl }
@@ -94,14 +118,15 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
                         book = current,
                         mode = targetMode,
                         knownManifest = manifestByBookUrl[current.bookUrl],
-                        cacheDirNames = cacheDirNames
+                        cacheDirNames = cacheDirNames,
+                        sourceOrigins = sourceOrigins,
                     )
                 }
                 .toList()
             val manifestItems = manifests
                 .asSequence()
                 .filterNot { currentBookUrls.contains(it.bookUrl) }
-                .mapNotNull { manifest -> buildCacheBookItem(manifest, targetMode) }
+                .mapNotNull { manifest -> buildCacheBookItem(manifest, targetMode, sourceOrigins) }
                 .toList()
             val localItems = currentItems + manifestItems
             val storageKey = AppCloudStorage.cacheStorageKey()
@@ -114,7 +139,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
                     CacheCloudIndexStore.writeLocal(it, storageKey)
                 }
             }
-            mergeRemoteItemsForBook(localItems, remoteIndex, targetMode, book)
+            mergeRemoteItemsForBook(localItems, remoteIndex, targetMode, book, sourceOrigins)
         }
     }
 
@@ -124,13 +149,34 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
         lateinit var job: Job
         job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             loadingLiveData.postValue(true)
+            var localPosted = false
             try {
-                val currentBooks = getBooks(mode)
-                val currentBookUrls = currentBooks.mapTo(hashSetOf()) { it.bookUrl }
+                // ADR-05：确保源选择映射在 IO 首次读取（构造期不读盘）
+                selectedSourceKeys()
+                val sourceOrigins = CacheManageKernel.getAllBookSourceUrls()
                 val cacheDirs = CacheManifestHelper.listCacheDirs()
                 val cacheDirNames = cacheDirs.mapTo(hashSetOf()) { it.name }
                 val manifests = CacheManifestHelper.listManifests(cacheDirs)
                 val manifestByBookUrl = manifests.associateBy { it.bookUrl }
+                // ADR-01：轻量候选（只读 bookUrl/name）匹配 目录 / manifest.bookUrl / 运行中任务
+                val activeTaskBookUrls = activeCacheTaskBookUrls()
+                val candidates = CacheManageKernel.getOnlineCacheCandidates(mode.bookType)
+                val matchedUrls = ArrayList<String>(candidates.size.coerceAtMost(256))
+                for (candidate in candidates) {
+                    if (candidate.bookUrl in activeTaskBookUrls ||
+                        manifestByBookUrl.containsKey(candidate.bookUrl) ||
+                        cacheDirNames.contains(candidate.folderName())
+                    ) {
+                        matchedUrls.add(candidate.bookUrl)
+                    }
+                }
+                // 仅对命中缓存的书取完整实体（IN 查询按 500 分片规避 SQLite 绑定上限）
+                val currentBooks = if (matchedUrls.isEmpty()) {
+                    emptyList()
+                } else {
+                    CacheManageKernel.getBooksByUrls(matchedUrls)
+                }
+                val currentBookUrls = currentBooks.mapTo(hashSetOf()) { it.bookUrl }
                 val currentItems = currentBooks
                     .asSequence()
                     .mapNotNull { book ->
@@ -138,7 +184,8 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
                             book = book,
                             mode = mode,
                             knownManifest = manifestByBookUrl[book.bookUrl],
-                            cacheDirNames = cacheDirNames
+                            cacheDirNames = cacheDirNames,
+                            sourceOrigins = sourceOrigins,
                         )
                     }
                     .toList()
@@ -146,18 +193,27 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
                     .asSequence()
                     .filter { it.matches(mode) }
                     .filterNot { currentBookUrls.contains(it.bookUrl) }
-                    .mapNotNull { manifest -> buildCacheBookItem(manifest, mode) }
+                    .mapNotNull { manifest -> buildCacheBookItem(manifest, mode, sourceOrigins) }
                     .toList()
                 val localItems = currentItems + manifestItems
                 ensureActive()
                 val storageKey = AppCloudStorage.cacheStorageKey()
-                val mirrorItems = mergeRemoteItems(localItems, CacheCloudIndexStore.readLocal(storageKey))
+                val mirrorItems = mergeRemoteItems(localItems, CacheCloudIndexStore.readLocal(storageKey), sourceOrigins)
                 postItems(mirrorItems, mode)
+                localPosted = true
+                // ADR-05：本地结果到达即结束 loading（云端索引下载不阻塞首屏）
+                loadingLiveData.postValue(false)
                 if (AppCloudStorage.isOk && NetworkUtils.isAvailable()) {
-                    val remoteIndex = AppCloudStorage.downloadCacheIndex().items
+                    val remoteIndex = withTimeoutOrNull(REMOTE_INDEX_TIMEOUT_MS) {
+                        AppCloudStorage.downloadCacheIndex().items
+                    } ?: return@launch
                     CacheCloudIndexStore.writeLocal(remoteIndex, storageKey)
                     ensureActive()
-                    postItems(mergeRemoteItems(localItems, remoteIndex), mode)
+                    val merged = withContext(Dispatchers.Default) {
+                        mergeRemoteItems(localItems, remoteIndex, sourceOrigins)
+                    }
+                    ensureActive()
+                    postItems(merged, mode)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -183,14 +239,15 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
     }
 
     fun selectSource(groupKey: String, sourceKey: String) {
-        selectedSourceKeys[groupKey] = sourceKey
+        selectedSourceKeys()[groupKey] = sourceKey
         saveSelectedSourceKeys()
         load()
     }
 
     private fun mergeRemoteItems(
         localItems: List<CacheBookItem>,
-        remoteIndex: List<CacheCloudIndexItem>
+        remoteIndex: List<CacheCloudIndexItem>,
+        sourceOrigins: Set<String>,
     ): List<CacheBookItem> {
         val flatLocalItems = flattenCacheItemsForGrouping(localItems)
         val localByKey = flatLocalItems.associateBy { it.cacheKey }
@@ -220,7 +277,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             .asSequence()
             .filter { it.mode == mode.name }
             .filterNot { localByKey.containsKey(it.cacheKey) }
-            .mapNotNull { buildRemoteCacheBookItem(it, mode) }
+            .mapNotNull { buildRemoteCacheBookItem(it, mode, sourceOrigins) }
             .forEach { merged += it }
         return groupByBook(merged)
     }
@@ -229,7 +286,8 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
         localItems: List<CacheBookItem>,
         remoteIndex: List<CacheCloudIndexItem>,
         mode: CacheManageMode,
-        book: Book
+        book: Book,
+        sourceOrigins: Set<String>,
     ): List<CacheBookItem> {
         val flatLocalItems = flattenCacheItemsForGrouping(localItems)
         val localByKey = flatLocalItems.associateBy { it.cacheKey }
@@ -259,7 +317,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
         remoteItems
             .asSequence()
             .filterNot { localByKey.containsKey(it.cacheKey) }
-            .mapNotNull { buildRemoteCacheBookItem(it, mode) }
+            .mapNotNull { buildRemoteCacheBookItem(it, mode, sourceOrigins) }
             .forEach { merged += it }
         return merged
             .distinctBy { it.cacheKey }
@@ -272,7 +330,8 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
 
     private fun buildRemoteCacheBookItem(
         remote: CacheCloudIndexItem,
-        mode: CacheManageMode
+        mode: CacheManageMode,
+        sourceOrigins: Set<String>,
     ): CacheBookItem? {
         if (remote.mode != mode.name) return null
         val book = Book(
@@ -301,7 +360,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             remoteCachedCount = remote.cachedChapterCount,
             localUpdatedAt = 0L,
             inBookshelf = appDb.bookDao.has(remote.bookUrl),
-            sourceAvailable = book.isLocal || book.getBookSource() != null,
+            sourceAvailable = isSourceAvailable(book, sourceOrigins),
             remoteAvailable = true,
             remoteUpdatedAt = remote.updatedAt,
             remoteZipFileName = remote.zipFileName
@@ -803,7 +862,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
                     )
                     .map { it.toSourceVariant() }
                 val groupKey = group.firstOrNull()?.groupKey ?: return@mapNotNull null
-                val selectedKey = selectedSourceKeys[groupKey]
+                val selectedKey = selectedSourceKeys()[groupKey]
                 val selected = group.firstOrNull { it.sourceKey == selectedKey }
                     ?: group.firstOrNull { it.taskState.isVisibleAudioTask() }
                     ?: group.maxWithOrNull(
@@ -840,14 +899,15 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
         book: Book,
         mode: CacheManageMode,
         knownManifest: CacheBookManifest? = null,
-        cacheDirNames: Set<String> = emptySet()
+        cacheDirNames: Set<String> = emptySet(),
+        sourceOrigins: Set<String> = emptySet(),
     ): CacheBookItem? {
         val taskState = AudioCacheTaskManager.snapshot(book.bookUrl)
         if (mode == CacheManageMode.VIDEO) {
-            return buildVideoCacheBookItem(book, cacheDirNames)
+            return buildVideoCacheBookItem(book, cacheDirNames, sourceOrigins)
         }
         if (mode == CacheManageMode.AUDIO) {
-            return buildAudioCacheBookItem(book, knownManifest, taskState)
+            return buildAudioCacheBookItem(book, knownManifest, taskState, sourceOrigins)
         }
         if (knownManifest == null &&
             taskState?.active != true &&
@@ -855,7 +915,6 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
         ) {
             return null
         }
-        val cacheNames = getCacheFileNames(book)
         val needsChapterList = book.totalChapterNum <= 0
         val manifest = knownManifest ?: CacheManifestHelper.read(book)
         val dbChapters = if (needsChapterList) {
@@ -866,7 +925,8 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
         val chapters = dbChapters.takeIf { it.isNotEmpty() }
             ?: manifest?.let(CacheManifestHelper::toChapters)
             ?: emptyList()
-        val rawCachedCount = getFastCachedCount(cacheNames)
+        // ADR-02：目录 .nb 计数走 mtime 缓存，避免每次进入全量 File.list() 构造 HashSet
+        val rawCachedCount = CacheScanCache.nbCount(BookHelp.getCacheDir(book))
         if (rawCachedCount <= 0 && taskState?.active != true) {
             CacheManifestHelper.delete(book)
             return null
@@ -889,7 +949,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             manifest = manifest,
             localUpdatedAt = resolveLocalUpdatedAt(book, manifest),
             inBookshelf = true,
-            sourceAvailable = book.isLocal || book.getBookSource() != null
+            sourceAvailable = isSourceAvailable(book, sourceOrigins)
         )
     }
 
@@ -901,7 +961,8 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
      */
     private fun buildVideoCacheBookItem(
         book: Book,
-        cacheDirNames: Set<String>
+        cacheDirNames: Set<String>,
+        sourceOrigins: Set<String>,
     ): CacheBookItem? {
         val progress = VideoCacheKernel.progressOf(book.bookUrl)
         val hasDir = cacheDirNames.contains(book.getFolderName())
@@ -927,14 +988,15 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             videoProgress = progress.takeIf { it.running || it.finished },
             manifest = null,
             inBookshelf = true,
-            sourceAvailable = book.isLocal || book.getBookSource() != null
+            sourceAvailable = isSourceAvailable(book, sourceOrigins)
         )
     }
 
     private fun buildAudioCacheBookItem(
         book: Book,
         manifest: CacheBookManifest?,
-        taskState: AudioCacheTaskState?
+        taskState: AudioCacheTaskState?,
+        sourceOrigins: Set<String>,
     ): CacheBookItem? {
         val hasVisibleTask = taskState.isVisibleAudioTask()
         if (manifest == null && !hasVisibleTask) return null
@@ -967,23 +1029,22 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             manifest = manifest,
             localUpdatedAt = resolveLocalUpdatedAt(book, manifest),
             inBookshelf = true,
-            sourceAvailable = book.isLocal || book.getBookSource() != null
+            sourceAvailable = isSourceAvailable(book, sourceOrigins)
         )
     }
 
     private fun buildCacheBookItem(
         manifest: CacheBookManifest,
-        mode: CacheManageMode
+        mode: CacheManageMode,
+        sourceOrigins: Set<String>,
     ): CacheBookItem? {
         val book = CacheManifestHelper.toBook(manifest)
-        val chapters = CacheManifestHelper.toChapters(manifest)
-        val cacheNames = getCacheFileNames(book)
+        // ADR-02：文本/漫画直接信任 manifest 已记录的 cached 计数，不再逐章重扫文件
         val rawCachedCount = if (mode == CacheManageMode.AUDIO) {
+            val chapters = CacheManifestHelper.toChapters(manifest)
             getAudioCachedCount(chapters, manifest.cachedIndexes())
         } else {
-            chapters.count {
-                isChapterCached(book, it, cacheNames, validateImageContent = false)
-            }
+            manifest.chapters.count { it.cached && !it.isVolume }
         }
         if (rawCachedCount <= 0) {
             if (mode == CacheManageMode.AUDIO) {
@@ -992,7 +1053,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             return null
         }
         val totalChapterCount = manifest.totalChapterNum.takeIf { it > 0 }
-            ?: chapters.size.takeIf { it > 0 }
+            ?: manifest.chapters.size.takeIf { it > 0 }
             ?: rawCachedCount
         return CacheBookItem(
             book = book,
@@ -1007,7 +1068,7 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             manifest = manifest,
             localUpdatedAt = resolveLocalUpdatedAt(book, manifest),
             inBookshelf = false,
-            sourceAvailable = book.isLocal || book.getBookSource() != null
+            sourceAvailable = isSourceAvailable(book, sourceOrigins)
         )
     }
 
@@ -1018,10 +1079,6 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
             ?.lastModified()
             ?: 0L
         return maxOf(manifestTime, dirTime)
-    }
-
-    private fun getFastCachedCount(cacheNames: Set<String>): Int {
-        return cacheNames.count { it.endsWith(".nb") }
     }
 
     private fun getAudioCachedCount(chapters: List<BookChapter>): Int {
@@ -1386,15 +1443,18 @@ class CacheManageActivityViewModel(application: Application) : BaseViewModel(app
     }
 
     private fun saveSelectedSourceKeys() {
-        if (selectedSourceKeys.isEmpty()) {
+        val keys = selectedSourceKeys()
+        if (keys.isEmpty()) {
             CacheManager.delete(SELECTED_SOURCE_CACHE_KEY)
         } else {
-            CacheManager.put(SELECTED_SOURCE_CACHE_KEY, GSON.toJson(selectedSourceKeys))
+            CacheManager.put(SELECTED_SOURCE_CACHE_KEY, GSON.toJson(keys))
         }
     }
 
     private companion object {
         private const val SELECTED_SOURCE_CACHE_KEY = "cacheManageSelectedSourceKeys"
+        /** 云端索引异步合并超时上限：超时保留本地结果，不阻塞首屏。 */
+        private const val REMOTE_INDEX_TIMEOUT_MS = 8_000L
 
         /** W2-3.6：单本离线字数重算的章节上限（防超大目录一次重算拖慢 IO）。 */
         private const val MAX_RECOMPUTE_CHAPTERS = 5_000

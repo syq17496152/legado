@@ -3,14 +3,18 @@ package io.legado.app.service.kernel
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.notification.DndWindow
+import io.legado.app.help.notification.NotificationCategory
 import io.legado.app.service.WebService
 import io.legado.app.ui.main.my.buildSettingsSections
 import io.legado.app.ui.main.my.buildSettingsSubSearchItems
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
+import io.legado.app.utils.getPrefLong
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
+import io.legado.app.utils.putPrefLong
 import io.legado.app.utils.putPrefString
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.withContext
@@ -211,6 +215,181 @@ object AppSettingsKernel {
     }
 
     // ============================================================ 内部偏好（三端文件夹顺序）
+
+    /**
+     * 文件夹毛玻璃配置写入（UI 统一入口，G-77：上层不得直接给 AppConfig 赋值）。
+     *
+     * 四个键均为 UI 外观偏好，非 Web/MCP 设置白名单；由 `rememberFolderGlassSpec`
+     * 监听默认 Pref 变化即时重组。
+     */
+    fun folderGlassSave(
+        enabled: Boolean,
+        level: Int,
+        panelLiquid: Boolean,
+        pageDim: Int = 0,
+    ) {
+        appCtx.putPrefBoolean(PreferKey.folderGlassEnabled, enabled)
+        appCtx.putPrefInt(PreferKey.folderGlassLevel, level.coerceIn(0, 100))
+        appCtx.putPrefBoolean(PreferKey.folderPanelLiquidGlass, panelLiquid)
+        appCtx.putPrefInt(PreferKey.folderGlassPageDim, folderGlassPageDimClamp(pageDim))
+    }
+
+    /** 页面底压暗钳位（0–100）；写入与单测共用同一口径。 */
+    internal fun folderGlassPageDimClamp(value: Int): Int = value.coerceIn(0, 100)
+
+    /**
+     * 底栏「显示文字」开关写入（UI 统一入口，G-77：上层不得直接给 AppConfig 赋值）。
+     *
+     * 默认关闭 = 保持改造前 icon-only 观感；开启后主壳把底栏切 labeled（62dp/22dp + 11sp）。
+     */
+    fun bottomBarShowLabelsSave(enabled: Boolean) {
+        appCtx.putPrefBoolean(PreferKey.bottomBarShowLabels, enabled)
+    }
+
+    /**
+     * 主界面底栏四栏目切换动画开关写入（UI 统一入口，G-77：上层不得直接写偏好）。
+     *
+     * 默认开启；关闭后书架/发现/订阅/我的四栏点击切换均为瞬时切页，开启恢复滑动过渡。
+     */
+    fun mainTabSwitchAnimationSave(enabled: Boolean) {
+        appCtx.putPrefBoolean(PreferKey.mainTabSwitchAnimation, enabled)
+    }
+
+    /**
+     * R48 封面统一页上次停留 Tab 写入（UI 统一入口，G-77：上层不得直接写偏好）。
+     *
+     * 值 `book` / `folder`，缺省 `book`；统一页入口无显式 extra 时读取该记忆。
+     */
+    fun coverManageLastTabSave(tab: String) {
+        appCtx.putPrefString(PreferKey.coverManageLastTab, tab)
+    }
+
+    /**
+     * R48 书籍封面图集模式写入（UI 统一入口，G-77：上层不得直接写偏好）。
+     *
+     * 复用既有 `coverCollectionModeDay/Night` 偏好键；值 `random` / `sequence` / `mixed`。
+     */
+    fun coverCollectionModeSave(isNight: Boolean, mode: String) {
+        val key = if (isNight) PreferKey.coverCollectionModeNight else PreferKey.coverCollectionModeDay
+        appCtx.putPrefString(key, mode)
+    }
+
+    /**
+     * 4.24「减弱视觉效果」写入（UI 统一入口，G-77：上层不得直接给 AppConfig 赋值）。
+     *
+     * 只写偏好，字段同步由 `AppConfig.onSharedPreferenceChanged` 负责（与 themeMode 同径），
+     * 避免出现「内核写 pref、AppConfig 字段还是旧值」的双写不一致。
+     */
+    fun reduceVisualEffectsSave(enabled: Boolean) {
+        appCtx.putPrefBoolean(PreferKey.reduceVisualEffects, enabled)
+    }
+
+    /**
+     * R30.5 书源列表评分徽标开关写入（UI 统一入口，G-77：上层不得直接写偏好）。
+     *
+     * 默认关（未写入即 false），只写偏好，分数来源仍是体检会话结果。
+     */
+    fun sourceQualityBadgeSave(enabled: Boolean) {
+        appCtx.putPrefBoolean(PreferKey.sourceQualityBadge, enabled)
+    }
+
+    /**
+     * R30.3 定时体检开关写入（UI 统一入口，G-77：上层不得直接写偏好）。
+     *
+     * 默认关（未写入即 false）；开启后由 AutoTaskService 每周触发一次体检。
+     */
+    fun qualityAutoCheckSave(enabled: Boolean) {
+        appCtx.putPrefBoolean(PreferKey.qualityAutoCheck, enabled)
+    }
+
+    /**
+     * R29.2 通知分场景开关写入（UI 统一入口，G-77：上层不得直接写偏好）。
+     *
+     * @return false = 未知场景 id（不写任何偏好）。
+     */
+    fun notificationCategorySave(categoryId: String, enabled: Boolean): Boolean {
+        val category = NotificationCategory.fromId(categoryId) ?: return false
+        when (category) {
+            NotificationCategory.DOWNLOAD_UPDATE ->
+                appCtx.putPrefBoolean(PreferKey.notifyDownloadUpdateEnabled, enabled)
+            NotificationCategory.RSS_UPDATE ->
+                appCtx.putPrefBoolean(PreferKey.notifyRssUpdateEnabled, enabled)
+            NotificationCategory.BACKUP ->
+                appCtx.putPrefBoolean(PreferKey.notifyBackupEnabled, enabled)
+            NotificationCategory.AUTO_TASK ->
+                appCtx.putPrefBoolean(PreferKey.notifyAutoTaskEnabled, enabled)
+            NotificationCategory.READ_ALOUD_CAST ->
+                appCtx.putPrefBoolean(PreferKey.notifyReadAloudCastEnabled, enabled)
+        }
+        return true
+    }
+
+    /**
+     * R29.3 免打扰开关与起止写入（UI 统一入口，G-77）。
+     *
+     * 起止分钟越界按 24h 取模归一（口径同 [DndWindow.normalizeMinute]）；传 null 表示不改该端。
+     */
+    fun dndSave(enabled: Boolean, startMinuteOfDay: Int? = null, endMinuteOfDay: Int? = null) {
+        appCtx.putPrefBoolean(PreferKey.dndEnabled, enabled)
+        startMinuteOfDay?.let {
+            appCtx.putPrefInt(PreferKey.dndStartMinute, DndWindow.normalizeMinute(it))
+        }
+        endMinuteOfDay?.let {
+            appCtx.putPrefInt(PreferKey.dndEndMinute, DndWindow.normalizeMinute(it))
+        }
+    }
+
+    /**
+     * R39.2 首屏效果总开关写入（唯一写口：UI 不得直写 `AppConfig.epubLoadingEnabled`，G-77）。
+     *
+     * 默认 true；关闭后进入阅读器不播放首屏加载模板，与欢迎页 `welcomeShowTime = 0` 互不干扰。
+     */
+    fun epubLoadingSave(enabled: Boolean) {
+        AppConfig.epubLoadingEnabled = enabled
+    }
+
+    /** R29.6 订阅提醒「静默 1 小时」写入（唯一写口；仅影响订阅提醒，其它场景通知不受影响）。 */
+    fun rssNotifySilenceSave(untilMs: Long) {
+        appCtx.putPrefLong(PreferKey.notifyRssSilentUntil, untilMs.coerceAtLeast(0L))
+    }
+
+    /** R29.6 首次通知权限引导：通知发送方置位（已询问 + 待前台请求）。 */
+    fun notifyPermissionPromptMarkAsked() {
+        appCtx.putPrefBoolean(PreferKey.notifyPermissionPromptAsked, true)
+        appCtx.putPrefBoolean(PreferKey.notifyPermissionPromptPending, true)
+    }
+
+    /** R29.6 首次通知权限引导：前台消费待请求标记（消费后清位，只问一次）。 */
+    fun notifyPermissionPromptConsume(): Boolean {
+        val pending = appCtx.getPrefBoolean(PreferKey.notifyPermissionPromptPending, false)
+        if (pending) {
+            appCtx.putPrefBoolean(PreferKey.notifyPermissionPromptPending, false)
+        }
+        return pending
+    }
+
+    /**
+     * R30.3 定时体检「低分自动禁用」开关写入（UI 统一入口，G-77）。
+     *
+     * 默认关；开启后仅对 FAILED 且分数 < 60 的源生效。
+     */
+    fun qualityAutoCheckAutoDisableSave(enabled: Boolean) {
+        appCtx.putPrefBoolean(PreferKey.qualityAutoCheckAutoDisable, enabled)
+    }
+
+    /**
+     * R25.3 手势示意「修改后一次性提示」已确认标记写入（UI 唯一入口，G-77）。
+     *
+     * 与 `videoGestureGuideShown` 同款：true 表示用户已确认提示，不再重复弹出。
+     */
+    fun readerGestureGuideShownSave(shown: Boolean) {
+        appCtx.putPrefBoolean(PreferKey.readerGestureGuideShown, shown)
+    }
+
+    /** R25.5：读屏悬浮翻页按钮开关（G-77：UI 写偏好唯一入口） */
+    fun readerA11yFloatingNavEnabledSave(enabled: Boolean) {
+        appCtx.putPrefBoolean(PreferKey.readerA11yFloatingNavEnabled, enabled)
+    }
 
     /** 允许 UI 经本内核读写的文件夹顺序键（内部状态，**不进** Web/MCP 白名单）。 */
     private val folderOrderKeys = setOf(PreferKey.exploreFolderOrder, PreferKey.rssFolderOrder)

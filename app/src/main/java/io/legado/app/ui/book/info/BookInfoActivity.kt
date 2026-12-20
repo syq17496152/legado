@@ -3,6 +3,7 @@ package io.legado.app.ui.book.info
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +18,7 @@ import android.widget.LinearLayout
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.graphics.ColorUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -95,6 +97,7 @@ import io.legado.app.help.webView.WebViewPool
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.lib.theme.bookInfoThemeBackgroundPath
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.model.BookCover
@@ -125,6 +128,8 @@ import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.ui.widget.dialog.VariableDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.ui.widget.text.ScrollTextView
+import io.legado.app.help.share.ShareEntry
+import io.legado.app.help.share.ShareLauncher
 import io.legado.app.utils.ConvertUtils
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.GSON
@@ -159,11 +164,6 @@ class BookInfoActivity :
     ChangeBookSourceDialog.CallBack,
     ChangeCoverDialog.CallBack,
     VariableDialog.Callback {
-
-    private companion object {
-        // 分享携带书籍 JSON 的安全阈值（Binder 事务上限约 1MB，chooser 包装再翻倍，300KB 保守安全）
-        private const val MAX_SHARE_BOOK_JSON = 300_000
-    }
 
     private val tocActivityResult = registerForActivityResult(TocActivityResult()) {
         it?.let {
@@ -447,28 +447,17 @@ class BookInfoActivity :
             title = getString(R.string.share),
             onClick = {
                 viewModel.getBook()?.let {
-                    val bookJson = GSON.toJson(it)
-                    // P0-fix(2026-08-16): 视频/大体量书的 JSON 可达数 MB（真机 TransactionTooLargeException:
-                    // data parcel size 4258840 bytes），超 Binder 事务上限 startActivity 直接闪退；
-                    // 超阈值降级为仅分享书源链接，不携带完整 JSON
-                    val shareStr = if (bookJson.length > MAX_SHARE_BOOK_JSON) {
-                        it.bookUrl
-                    } else {
-                        "${it.bookUrl}#$bookJson"
-                    }
+                    // R28.1：统一载荷（`bookUrl#json`，超阈值降级仅链接）由 ShareEntry 生成，页面不自拼分享串/Intent
+                    val payload = ShareEntry.forBook(it.bookUrl, GSON.toJson(it))
                     SourceCallBack.callBackBtn(
                         this,
                         SourceCallBack.CLICK_SHARE_BOOK,
                         source,
                         it,
                         null,
-                        result = shareStr
+                        result = payload.text
                     ) {
-                        val intent = Intent(Intent.ACTION_SEND)
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        intent.putExtra(Intent.EXTRA_TEXT, shareStr)
-                        intent.type = "text/plain"
-                        startActivity(Intent.createChooser(intent, it.name))
+                        ShareLauncher.share(this, payload, it.name)
                     }
                 }
             }
@@ -908,10 +897,48 @@ class BookInfoActivity :
     private fun showCover(book: Book) {
         binding.ivCover.load(book, false) {
             if (!AppConfig.isEInkMode) {
-                BookCover.loadBlur(this, book.getDisplayCover(), false, book.origin)
-                    .into(binding.bgBook)
+                // 图主题包（builtin-image-theme-package-20261209）：主题声明了详情页背景时优先使用，
+                // 未声明则保持既有「封面模糊图」行为（零回归）。
+                val themeBackground = bookInfoThemeBackgroundPath(this)
+                if (themeBackground != null) {
+                    Glide.with(this)
+                        .load(java.io.File(themeBackground))
+                        .centerCrop()
+                        .into(binding.bgBook)
+                } else {
+                    BookCover.loadBlur(this, book.getDisplayCover(), false, book.origin)
+                        .into(binding.bgBook)
+                }
+                // R2（AD-21）：底图遮罩与 Compose 版共用同一计算源
+                applyBackdropScrim(themeHasBackdrop = themeBackground != null)
             }
         }
+    }
+
+    /**
+     * R2：按 `BookInfoBackdropScrim` 给 `vw_bg` 上遮罩。
+     *
+     * 无主题底图 ⇒ 保留既有 `@color/transparent50` 平铺（零回归）；
+     * 有主题底图 ⇒ 用当前页背景色画三段垂直渐变（顶 8% / 中 12% / 底 36%，强度可被主题包缩放）。
+     */
+    private fun applyBackdropScrim(themeHasBackdrop: Boolean) {
+        val stops = BookInfoBackdropScrim.resolve(
+            themeHasBackdrop = themeHasBackdrop,
+            strength = BookInfoBackdropScrim.currentStrength(this)
+        )
+        if (stops.isFlat) {
+            binding.vwBg.setBackgroundResource(R.color.transparent50)
+            return
+        }
+        val base = backgroundColor
+        binding.vwBg.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(
+                ColorUtils.setAlphaComponent(base, (stops.top * 255).toInt()),
+                ColorUtils.setAlphaComponent(base, (stops.mid * 255).toInt()),
+                ColorUtils.setAlphaComponent(base, (stops.bottom * 255).toInt()),
+            )
+        )
     }
 
     private fun upLoading(isLoading: Boolean, chapterList: List<BookChapter>? = null) {

@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
@@ -419,7 +418,7 @@ private fun ResourceStatCard(
     modifier: Modifier = Modifier
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = AppShapes.rounded(14)
     val borderColor = when {
         selected -> palette.accent
         palette.border != null -> Color(palette.border)
@@ -492,7 +491,7 @@ private fun ToolChip(
         color = palette.accent,
         fontSize = 11.sp,
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(AppShapes.Capsule)
             .background(palette.accent.copy(alpha = 0.12f))
             .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 5.dp)
@@ -570,7 +569,7 @@ private fun ResourceRow(
                         color = palette.secondaryText,
                         fontSize = 10.sp,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
+                            .clip(AppShapes.rounded(5))
                             .background(palette.secondaryText.copy(alpha = 0.10f))
                             .padding(horizontal = 5.dp, vertical = 1.dp)
                     )
@@ -605,9 +604,9 @@ private fun ResourceEmptyState(
     ) {
         Box(
             modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .border(1.5.dp, borderColor, RoundedCornerShape(14.dp))
+                .size(48.dp)
+                .clip(AppShapes.rounded(14))
+                .border(1.5.dp, borderColor, AppShapes.rounded(14))
         )
         Text(
             text = title,

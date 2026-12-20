@@ -174,6 +174,25 @@ object NetworkUtils {
         return relativeUrl
     }
 
+    /**
+     * 媒体直链补全（源相对路径兼容）。
+     *
+     * 仅当 [content] 是「单行、无标签/引号、命中媒体特征」的 URL 时，按 [base] 绝对化；
+     * 多行 URL 列表、JSON、正文 HTML/文本一律原样返回（避免误伤）。
+     * 背景：视频书源 ruleContent 返回相对直链时，播放器无 base 无法解析，需在此统一补全。
+     */
+    fun resolveMediaUrl(base: String?, content: String): String {
+        val t = content.trim()
+        if (t.isEmpty()) return content
+        if (t.contains('\n') || t.contains('\r') || t.contains('<') || t.contains('"')) return content
+        if (t.isAbsUrl() || t.isDataUrl()) return t
+        if (!mediaUrlRegex.matches(t)) return content
+        return getAbsoluteURL(base, t)
+    }
+
+    private val mediaUrlRegex =
+        Regex("(?i).*(\\.m3u8|\\.mp4|\\.flv|\\.mkv|\\.ts|/hls/|/stream/)(\\?.*)?$")
+
     fun getBaseUrl(url: String?): String? {
         url ?: return null
         if (url.startsWith("http://", true)

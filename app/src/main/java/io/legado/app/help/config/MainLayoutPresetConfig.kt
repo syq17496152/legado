@@ -46,17 +46,27 @@ object MainLayoutPresetConfig {
         return appCtx.getPrefBoolean(PreferKey.defaultTopBarShowSearch, true)
     }
 
-    fun apply(context: Context, preset: String, notify: Boolean = true) {
-        val nextPreset = preset.takeIf { it in validPresets } ?: PRESET_DEFAULT
-        val topBarStyle = when (nextPreset) {
-            PRESET_REGULAR -> TopBarConfig.STYLE_REGULAR
-            else -> TopBarConfig.STYLE_DEFAULT
-        }
-        val bottomLayoutMode = when (nextPreset) {
+    /** 预设 → 底栏布局模式（纯函数，可单测）。 */
+    internal fun bottomLayoutModeOf(preset: String): String {
+        return when (preset) {
             PRESET_REGULAR -> "standard"
             PRESET_SIDEBAR -> "sidebar"
             else -> "floating"
         }
+    }
+
+    /** 预设 → 默认顶栏样式（纯函数，可单测）。 */
+    internal fun topBarStyleOf(preset: String): String {
+        return when (preset) {
+            PRESET_REGULAR -> TopBarConfig.STYLE_REGULAR
+            else -> TopBarConfig.STYLE_DEFAULT
+        }
+    }
+
+    fun apply(context: Context, preset: String, notify: Boolean = true) {
+        val nextPreset = preset.takeIf { it in validPresets } ?: PRESET_DEFAULT
+        val topBarStyle = topBarStyleOf(nextPreset)
+        val bottomLayoutMode = bottomLayoutModeOf(nextPreset)
         context.putPrefString(PreferKey.mainLayoutPreset, nextPreset)
         context.putPrefString(PreferKey.defaultTopBarStyle, topBarStyle)
         context.putPrefString(PreferKey.navigationBarPackageDay, NavigationBarIconConfig.DEFAULT_DIR_NAME)
@@ -66,7 +76,11 @@ object MainLayoutPresetConfig {
         context.putPrefBoolean(PreferKey.defaultTopBarShowSearch, true)
         AppConfig.bottomBarLayoutMode = bottomLayoutMode
         AppConfig.bottomBarSidebarGravity = "start"
-        AppConfig.bottomBarEffectMode = if (bottomLayoutMode == "standard") "solid" else "glass"
+        // 2026-12-13 修复「悬浮底栏毛玻璃凭空消失」：预设不再按布局写 effectMode。
+        // 原因：standard 模式在 MainActivity 里本就强制走实色壳（effectMode 对其无效），
+        // 而写 "solid" 会污染悬浮模式的偏好 —— 用户切过「常规」再切回「悬浮」后底栏仍是实色。
+        // 预设语义是「一键复位外观」，故统一复位为玻璃；用户随后可在导航栏管理里改回实色。
+        AppConfig.bottomBarEffectMode = "glass"
         if (bottomLayoutMode == "sidebar") {
             context.putPrefBoolean(PreferKey.mergeDiscoveryRss, false)
         }

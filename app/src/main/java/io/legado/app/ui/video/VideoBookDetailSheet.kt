@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -50,6 +49,7 @@ import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.AppUiTokens
 import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
+import io.legado.app.ui.widget.components.AppShapes
 
 /**
  * 视频书源详情底部抽屉（video-booksource-multiroute AD-06）
@@ -132,7 +132,7 @@ class VideoBookDetailSheet : ComposeDialogFragment() {
                     book = book,
                     modifier = Modifier
                         .width(72.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(AppShapes.Chip)
                 )
                 Column(Modifier.padding(start = 12.dp)) {
                     Text(
@@ -182,7 +182,7 @@ class VideoBookDetailSheet : ComposeDialogFragment() {
                         val selected = index == selectedRoute
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(AppShapes.rounded(16))
                                 .background(
                                     if (selected) palette.accent
                                     else palette.fieldSurface
@@ -227,7 +227,7 @@ class VideoBookDetailSheet : ComposeDialogFragment() {
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.accent,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(AppShapes.Button)
                         .clickable { descending = !descending }
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
@@ -247,7 +247,7 @@ class VideoBookDetailSheet : ComposeDialogFragment() {
                     val selected = rawIndex == currentEpisode
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(AppShapes.Chip)
                             .background(
                                 if (selected) palette.accent.copy(alpha = 0.15f)
                                 else palette.fieldSurface

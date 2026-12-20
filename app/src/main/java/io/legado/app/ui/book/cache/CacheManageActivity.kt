@@ -28,7 +28,6 @@ import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
-import io.legado.app.utils.cnCompare
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivityForBook
 import io.legado.app.utils.toastOnUi
@@ -58,7 +57,12 @@ class CacheManageActivity :
     override val viewModel by viewModels<CacheManageActivityViewModel>()
 
     private var audioTaskReloadJob: Job? = null
+    private var filterJob: Job? = null
     private var lastMissingTaskReloadAt = 0L
+    private var lastLoadAt = 0L
+    private var pendingReload = false
+    private var audioTasksSeeded = false
+    private var webDavTasksSeeded = false
     private val handledTerminalTaskReloads = hashSetOf<String>()
     private var cloudContainerId: String? = null
     private var rawItems: List<CacheBookItem> = emptyList()
@@ -85,7 +89,40 @@ class CacheManageActivity :
         if (initialSearchKey.isNotBlank()) {
             searchKey = initialSearchKey
         }
-        viewModel.load(CacheManageMode.BOOK)
+        // ADR-03：再次进入先同步渲染进程内快照（无空白/无骨架闪烁），随后后台静默刷新
+        prefillSnapshot(CacheManageMode.BOOK)
+        reloadNow(CacheManageMode.BOOK)
+    }
+
+    private fun prefillSnapshot(mode: CacheManageMode) {
+        val snapshot = CacheManageSnapshotStore.get(mode) ?: return
+        rawItems = snapshot.rawItems
+        displayItems = snapshot.displayItems
+        summaryTextState = getString(
+            R.string.cache_manage_summary_state,
+            snapshot.summary.bookCount,
+            snapshot.summary.cachedChapterCount
+        )
+        loadingState = false
+        if (searchKey.isNotBlank()) {
+            scheduleFilter(immediate = true)
+        }
+    }
+
+    private fun reloadNow(mode: CacheManageMode) {
+        lastLoadAt = System.currentTimeMillis()
+        viewModel.load(mode)
+    }
+
+    /** 终态任务触发的刷新：入口 300ms 窗口防抖 + 进行中合并 pending（ADR-05）。 */
+    private fun requestTerminalReload() {
+        val now = System.currentTimeMillis()
+        if (now - lastLoadAt < INITIAL_RELOAD_GUARD_MS) return
+        if (viewModel.isLoading()) {
+            pendingReload = true
+            return
+        }
+        reloadNow(viewModel.mode)
     }
 
     override fun onResume() {
@@ -207,8 +244,10 @@ class CacheManageActivity :
                 AppCloudStorage.selectContainer(S3ContainerScope.CACHE, container.id)
                 cloudContainerId = container.id
                 updateContainerMenu()
+                CacheManageSnapshotStore.clear()
+                loadingState = true
                 viewModel.clearDisplay()
-                viewModel.load()
+                reloadNow(viewModel.mode)
             }
         }
     }
@@ -216,7 +255,8 @@ class CacheManageActivity :
     private fun observeData() {
         viewModel.itemsLiveData.observe(this) { items ->
             rawItems = items
-            applyFilters()
+            // ADR-04：过滤排序下沉后台线程，主线程只接收结果
+            scheduleFilter(immediate = true)
         }
         viewModel.summaryLiveData.observe(this) { summary ->
             summaryTextState = getString(
@@ -224,9 +264,14 @@ class CacheManageActivity :
                 summary.bookCount,
                 summary.cachedChapterCount
             )
+            updateSnapshot()
         }
         viewModel.loadingLiveData.observe(this) { loading ->
             loadingState = loading
+            if (!loading && pendingReload) {
+                pendingReload = false
+                reloadNow(viewModel.mode)
+            }
         }
     }
 
@@ -234,7 +279,7 @@ class CacheManageActivity :
         val value = key.trim()
         if (searchKey == value) return
         searchKey = value
-        applyFilters()
+        scheduleFilter()
     }
 
     private fun showSortSelector() {
@@ -246,16 +291,40 @@ class CacheManageActivity :
             val mode = modes.getOrNull(index) ?: return@showComposeChoiceListDialog
             if (sortMode == mode) return@showComposeChoiceListDialog
             sortMode = mode
-            applyFilters()
+            scheduleFilter()
         }
     }
 
-    private fun applyFilters() {
-        displayItems = rawItems
-            .asSequence()
-            .filter { it.matchesSearch(searchKey) }
-            .sortedWith(sortMode.comparator())
-            .toList()
+    /** ADR-04：150ms 防抖 + 单飞取消；纯过滤排序在 Default 线程执行，主线程一次赋值。 */
+    private fun scheduleFilter(immediate: Boolean = false) {
+        filterJob?.cancel()
+        filterJob = lifecycleScope.launch {
+            if (!immediate) delay(FILTER_DEBOUNCE_MS)
+            val raw = rawItems
+            val key = searchKey
+            val sort = sortMode
+            val result = withContext(Dispatchers.Default) {
+                sortAndFilterCacheItems(raw, key, sort)
+            }
+            displayItems = result
+            updateSnapshot()
+        }
+    }
+
+    private fun updateSnapshot() {
+        val items = rawItems
+        CacheManageSnapshotStore.put(
+            CacheManageSnapshot(
+                mode = viewModel.mode,
+                rawItems = items,
+                displayItems = displayItems,
+                summary = CacheSummary(
+                    bookCount = items.size,
+                    cachedChapterCount = items.sumOf { it.cachedCount },
+                    mode = viewModel.mode,
+                ),
+            )
+        )
     }
 
     private fun observeTasks() {
@@ -267,7 +336,17 @@ class CacheManageActivity :
                 changed.forEach { key ->
                     states[key]?.let { audioStates[key] = it } ?: audioStates.remove(key)
                 }
-                if (viewModel.mode == CacheManageMode.AUDIO) {
+                if (!audioTasksSeeded) {
+                    // ADR-05：首次收集建立终态基线，历史终态不触发重复 load
+                    audioTasksSeeded = true
+                    states.values
+                        .filter { !it.active && it.status.isTerminalForListRefresh() }
+                        .forEach { state ->
+                            handledTerminalTaskReloads.add(
+                                "${state.bookUrl}:${state.status}:${state.completedChapters}:${state.totalChapters}"
+                            )
+                        }
+                } else if (viewModel.mode == CacheManageMode.AUDIO) {
                     reloadAudioItemsWhenNeeded(states)
                 }
             }
@@ -279,7 +358,17 @@ class CacheManageActivity :
                 changed.forEach { key ->
                     states[key]?.let { webDavStates[key] = it } ?: webDavStates.remove(key)
                 }
-                reloadItemsWhenWebDavTaskFinished(states)
+                if (!webDavTasksSeeded) {
+                    // ADR-05：新 Activity 首帧收集到的历史 COMPLETED 终态只进基线，不触发二次全量 load
+                    webDavTasksSeeded = true
+                    states.values
+                        .filter { !it.active && it.status.isTerminalForListRefresh() }
+                        .forEach { state ->
+                            handledTerminalTaskReloads.add("webdav:${state.key}:${state.type}:${state.status}")
+                        }
+                } else {
+                    reloadItemsWhenWebDavTaskFinished(states)
+                }
             }
         }
     }
@@ -290,7 +379,7 @@ class CacheManageActivity :
             .forEach { state ->
                 val key = "webdav:${state.key}:${state.type}:${state.status}"
                 if (handledTerminalTaskReloads.add(key)) {
-                    viewModel.load()
+                    requestTerminalReload()
                 }
             }
     }
@@ -342,9 +431,11 @@ class CacheManageActivity :
     private fun switchMode(mode: CacheManageMode) {
         if (viewModel.mode == mode) return
         modeState = mode
+        loadingState = true
         rawItems = emptyList()
-        applyFilters()
-        viewModel.load(mode)
+        displayItems = emptyList()
+        filterJob?.cancel()
+        reloadNow(mode)
     }
 
     private fun openChapters(item: CacheBookItem) {
@@ -658,7 +749,7 @@ class CacheManageActivity :
     }
 
     override fun onCacheChanged() {
-        viewModel.load()
+        reloadNow(viewModel.mode)
     }
 
     override fun openCacheChapter(book: Book, chapter: BookChapter) {
@@ -676,76 +767,11 @@ class CacheManageActivity :
     }
 }
 
-private fun CacheTaskStatus.isTerminalForListRefresh(): Boolean {
-    return this == CacheTaskStatus.COMPLETED ||
-        this == CacheTaskStatus.PAUSED ||
-        this == CacheTaskStatus.CANCELLED ||
-        this == CacheTaskStatus.FAILED
-}
-
-private fun WebDavTaskStatus.isTerminalForListRefresh(): Boolean {
-    return this == WebDavTaskStatus.COMPLETED ||
-        this == WebDavTaskStatus.CANCELLED ||
-        this == WebDavTaskStatus.FAILED
-}
-
+private const val FILTER_DEBOUNCE_MS = 150L
+private const val INITIAL_RELOAD_GUARD_MS = 300L
 private const val MISSING_TASK_RELOAD_INTERVAL_MS = 2500L
 private const val MISSING_TASK_RELOAD_DELAY_MS = 250L
 private const val TERMINAL_TASK_RELOAD_DELAY_MS = 600L
-
-enum class CacheManageSortMode(val titleRes: Int) {
-    RECENT(R.string.cache_manage_sort_time),
-    LAST_READ(R.string.cache_manage_sort_last_read),
-    NAME(R.string.cache_manage_sort_name);
-
-    fun comparator(): Comparator<CacheBookItem> {
-        return when (this) {
-            RECENT -> Comparator { o1, o2 ->
-                o2.lastCacheUpdatedAt().compareTo(o1.lastCacheUpdatedAt()).takeIf { it != 0 }
-                    ?: o1.book.name.cnCompare(o2.book.name).takeIf { it != 0 }
-                    ?: o1.sourceName.cnCompare(o2.sourceName)
-            }
-            LAST_READ -> Comparator { o1, o2 ->
-                o2.lastReadAt().compareTo(o1.lastReadAt()).takeIf { it != 0 }
-                    ?: o1.book.name.cnCompare(o2.book.name).takeIf { it != 0 }
-                    ?: o1.sourceName.cnCompare(o2.sourceName).takeIf { it != 0 }
-                    ?: o2.lastCacheUpdatedAt().compareTo(o1.lastCacheUpdatedAt())
-            }
-            NAME -> Comparator { o1, o2 ->
-                o1.book.name.cnCompare(o2.book.name).takeIf { it != 0 }
-                    ?: o1.sourceName.cnCompare(o2.sourceName).takeIf { it != 0 }
-                    ?: o2.lastCacheUpdatedAt().compareTo(o1.lastCacheUpdatedAt())
-            }
-        }
-    }
-}
-
-private fun CacheBookItem.matchesSearch(key: String): Boolean {
-    if (key.isBlank()) return true
-    return book.name.contains(key, ignoreCase = true) ||
-        book.author.contains(key, ignoreCase = true) ||
-        sourceName.contains(key, ignoreCase = true) ||
-        sourceVariants.any {
-            it.book.name.contains(key, ignoreCase = true) ||
-                it.book.author.contains(key, ignoreCase = true) ||
-                it.sourceName.contains(key, ignoreCase = true)
-        }
-}
-
-private fun CacheBookItem.lastCacheUpdatedAt(): Long {
-    val variantTime = sourceVariants.maxOfOrNull {
-        maxOf(it.localUpdatedAt, it.remoteUpdatedAt)
-    } ?: 0L
-    return maxOf(localUpdatedAt, remoteUpdatedAt, variantTime)
-}
-
-private fun CacheBookItem.lastReadAt(): Long {
-    val variantTime = sourceVariants.maxOfOrNull { variant ->
-        variant.book.durChapterTime.takeIf { variant.inBookshelf } ?: 0L
-    } ?: 0L
-    val itemTime = book.durChapterTime.takeIf { inBookshelf } ?: 0L
-    return maxOf(itemTime, variantTime)
-}
 
 private fun CacheBookItem.hasLockedCacheTask(): Boolean {
     if (AudioCacheTaskManager.snapshot(book.bookUrl).locksCacheActions()) return true
@@ -758,12 +784,4 @@ private fun CacheBookItem.hasLockedCacheTask(): Boolean {
 
 private fun AudioCacheTaskState?.locksCacheActions(): Boolean {
     return this?.active == true || this?.status == CacheTaskStatus.PAUSED
-}
-
-private fun CacheDeleteTarget.canDelete(item: CacheBookItem): Boolean {
-    return when (this) {
-        CacheDeleteTarget.LOCAL -> item.localCachedCount > 0
-        CacheDeleteTarget.REMOTE -> item.hasRemoteCache()
-        CacheDeleteTarget.BOTH -> item.localCachedCount > 0 || item.hasRemoteCache()
-    }
 }

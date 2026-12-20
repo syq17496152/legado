@@ -7,9 +7,7 @@ import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,7 +19,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AllInclusive
@@ -67,20 +64,24 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.search.SearchResultFilter
+import io.legado.app.help.search.SearchHistoryRepository
 import io.legado.app.help.video.VideoPlaylistHolder
 import io.legado.app.lib.theme.Selector
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.SearchBookOpenHelper
 import io.legado.app.ui.book.info.BookInfoNavigator
+import io.legado.app.service.kernel.BookSourceKernel
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.anima.RefreshProgressBar
 import io.legado.app.ui.widget.components.AppDropdownMenu
-import io.legado.app.ui.widget.components.AppFilterChip
+import io.legado.app.ui.widget.components.AppTagNavRow
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.components.MenuAction
 import io.legado.app.ui.widget.components.SettingsSearchBar
+import io.legado.app.ui.widget.compose.AppGlassBlurDefaults
+import io.legado.app.ui.widget.compose.appGlassBlur
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.distinctByStableKey
@@ -112,7 +113,7 @@ import splitties.init.appCtx
  *
  * **一处用户可感变化（已登记 updateLog）**：原页顶部的原生 `SearchView` + 独立菜单按钮，
  * 换为全站搜索类页面统一的 `GlassTopAppBar` + `SettingsSearchBar` + `AppDropdownMenu`
- * （与兄弟页 `activity_search_content` / `activity_rss_search` 同构；本源分组 chips 换共享 `AppFilterChip`）。
+ * （与兄弟页 `activity_search_content` / `activity_rss_search` 同构；本源分组 chips 走小药丸轨 `AppTagNavRow`）。
  */
 class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
     SearchScopeDialog.Callback, SearchSecondaryFilterDialog.CallBack {
@@ -128,6 +129,7 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
 
     // 搜索结果列表已 Compose 化(SearchResultScreen)，用快照状态驱动，替代原 SearchAdapter。
     private val searchResults = mutableStateListOf<SearchBook>()
+    private var searchResultsDedupeJob: Job? = null
     private val bookshelfTick = mutableIntStateOf(0)
     private val resultScrollToTopSignal = mutableIntStateOf(0)
     // F73：状态条可见性（搜索开始置位、用户改动关键词复位），避免空结果时「搜过了」这一事实无表达
@@ -136,6 +138,8 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
     // LiveData 在组合中直读不建立订阅，结束后不会触发重组 ⇒ 状态条永远停在「搜索中」（真机实测）。
     // 由 observe 回调写入快照态，组合随状态变更重组。
     private var searchRunning by mutableStateOf(false)
+    /** R35 B9：是否存在可用书源（区分「没书源」与「没搜到」两个空态语义） */
+    private var hasSearchableSource by mutableStateOf(true)
     // F74/F75：状态条上的两个开关状态。**初值不能在这里读偏好**——属性初始化在 Activity
     // 构造期执行，早于 `attachBaseContext()`，此时 `ContextWrapper.getPackageName()` 为 null
     // ⇒ getPrefBoolean 直接 NPE 崩进程（真机实测）。故先给安全默认值，在 onActivityCreated 里读盘。
@@ -228,7 +232,7 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
      *  · 原 `content_view`（纯容器）+ `compose_results` → `Box(weight(1f))` + `SearchResultScreen`
      *    （本页从未使用任何内容状态切换能力 ⇒ 原 XML 该处只是普通容器，行为等价）
      *  · `hsv_source_group_bar` + `ll_source_group_tags`（程序化 TextView chips）
-     *    → 悬浮 `Row(horizontalScroll)` + 共享 `AppFilterChip`（其 KDoc 明文本页原 chip 同口径 ⇒ 单源收敛）
+     *    → 悬浮 `AppTagNavRow`（小药丸轨，筛选语义；R16 由大药丸 `AppFilterChip` 迁移而来）
      *  · `ll_input_help`(gone + clickable 挡点击) + `compose_input_help` → 条件组合 + 挡点击 overlay
      *  · `fb_start_stop`（mini FAB / 搜索中转「停止」、可继续转「继续」）→ `AndroidView` 托管同配置 FAB
      */
@@ -246,6 +250,14 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
             val focusManager = LocalFocusManager.current
             // 原 finish() 的 `searchView.hasFocus()` 分支等价：输入法展开时返回先收键盘（不退出页面）
             BackHandler(enabled = imeInset > 0) { focusManager.clearFocus() }
+            // R35 B9：订阅可用书源集，空结果时据此区分「没有书源」与「没有搜到」
+            LaunchedEffect(Unit) {
+                kotlin.runCatching {
+                    BookSourceKernel.enabledSourcesFlow().collect {
+                        hasSearchableSource = it.isNotEmpty()
+                    }
+                }
+            }
             LaunchedEffect(autoFocusSignal) {
                 // 原 receiptIntent 的 `searchEditText?.requestFocus()`：进入页面自动聚焦搜索框（弹出输入法）
                 if (autoFocusSignal > 0) searchFocusRequester.requestFocus()
@@ -326,23 +338,43 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
                                 visibleInputHelp(false)
                             }
                         }
-                        SearchResultScreen(
-                            books = searchResults,
-                            isLoading = searchRunning,
-                            hasMore = viewModel.hasMore,
-                            scrollToTopSignal = resultScrollToTopSignal.intValue,
-                            bookshelfTick = bookshelfTick.intValue,
-                            isInBookshelf = { isInBookshelf(it) },
-                            lifecycle = lifecycle,
-                            onBookClick = { showBookInfo(it) },
-                            onLoadMore = { scrollToBottom() },
-                            // F73/F74/F75：结果状态条（计数 / 精准搜索 / 紧凑密度）
-                            showSummary = resultSummaryVisible,
-                            precisionSearch = precisionSearchEnabled,
-                            compactMode = compactSearchResult,
-                            onTogglePrecisionSearch = { togglePrecisionSearch() },
-                            onToggleCompactMode = { toggleCompactSearchResult() }
-                        )
+                        // R6.1（M2 搜索浮层）：输入帮助浮层盖住结果时，把底层结果磨砂化。
+                        // 只包结果列表（不包停止 FAB）：模糊是「浮层背后」的语义，FAB 是操作入口，
+                        // 糊掉会变成「点了也不知道点的是啥」。API<31/减弱效果/墨水屏时 appGlassBlur
+                        // 原样返回 ⇒ 与改造前像素一致。
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (inputHelpVisible) {
+                                        Modifier.appGlassBlur(AppGlassBlurDefaults.Overlay)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        ) {
+                            SearchResultScreen(
+                                books = searchResults,
+                                isLoading = searchRunning,
+                                hasMore = viewModel.hasMore,
+                                scrollToTopSignal = resultScrollToTopSignal.intValue,
+                                bookshelfTick = bookshelfTick.intValue,
+                                isInBookshelf = { isInBookshelf(it) },
+                                lifecycle = lifecycle,
+                                onBookClick = { showBookInfo(it) },
+                                onLoadMore = { scrollToBottom() },
+                                // F73/F74/F75：结果状态条（计数 / 精准搜索 / 紧凑密度）
+                                showSummary = resultSummaryVisible,
+                                // R35 B9：空态语义（没有书源 / 没有搜到），不再整片空白
+                                query = composeSearchQuery,
+                                hasEnabledSources = hasSearchableSource,
+                                onOpenSourceManage = { startActivity<BookSourceActivity>() },
+                                precisionSearch = precisionSearchEnabled,
+                                compactMode = compactSearchResult,
+                                onTogglePrecisionSearch = { togglePrecisionSearch() },
+                                onToggleCompactMode = { toggleCompactSearchResult() }
+                            )
+                        }
                         // 输入帮助覆盖层（搜索历史 + 书架命中）：沿用原 ll_input_help 的边距语义
                         // （底部 inset + 分组条可见时再抬升一个分组条高）
                         if (inputHelpVisible) {
@@ -386,32 +418,32 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
                     }
                 }
                 // ---- 源分组 chips（原 hsv_source_group_bar：底部悬浮、不占内容布局空间）----
+                // R16 / tasks 16.6：分组筛选 = 小药丸轨（AppTagNavRow），不再是「选择」语义的大药丸
                 if (groupBarVisible) {
-                    Row(
+                    val allSourceLabel = getString(R.string.all_source)
+                    AppTagNavRow(
+                        items = listOf(allSourceLabel) + sourceGroups,
+                        selectedIndices = buildSet {
+                            if (selectedGroupNames.isEmpty()) add(0)
+                            sourceGroups.forEachIndexed { index, group ->
+                                if (selectedGroupNames.contains(group)) add(index + 1)
+                            }
+                        },
+                        onSelected = { index ->
+                            if (index == 0) {
+                                viewModel.searchScope.update("")
+                            } else {
+                                sourceGroups.getOrNull(index - 1)?.let { viewModel.searchScope.update(it) }
+                            }
+                        },
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
                             // 顺序不可倒：inset 内边距必须写在 height 之前，才是「把条抬起来」而不是「压扁条」
                             .padding(bottom = with(density) { bottomInset.toDp() })
                             .height(46.dp)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AppFilterChip(
-                            text = getString(R.string.all_source),
-                            selected = selectedGroupNames.isEmpty(),
-                            onClick = { viewModel.searchScope.update("") }
-                        )
-                        sourceGroups.forEach { group ->
-                            AppFilterChip(
-                                text = group,
-                                selected = selectedGroupNames.contains(group),
-                                onClick = { viewModel.searchScope.update(group) }
-                            )
-                        }
-                    }
+                            .padding(horizontal = 12.dp)
+                    )
                 }
             }
         }
@@ -603,16 +635,23 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
                 searchFinally()
             }
         }
-        viewModel.searchBookLiveData.observe(this) {
-            // 新搜索会以更短的列表重置(流式追加则只增长)，据此判断是否需要回到顶部。
-            val isFreshSearch = it.size < searchResults.size ||
-                (it.isNotEmpty() && searchResults.isNotEmpty() && it.first().bookUrl != searchResults.first().bookUrl)
-            // 同一 (源|bookUrl) 重复会让 Compose LazyColumn key 撞车崩溃 ⇒ 渲染前去重
-            val unique = it.distinctByStableKey()
-            searchResults.clear()
-            searchResults.addAll(unique)
-            if (isFreshSearch) {
-                resultScrollToTopSignal.intValue++
+        viewModel.searchBookLiveData.observe(this) { list ->
+            // Rev3：去重下沉 Default，避免大结果集在主线程全量遍历；取消旧任务防止乱序覆盖
+            searchResultsDedupeJob?.cancel()
+            searchResultsDedupeJob = lifecycleScope.launch {
+                // 同一 (源|bookUrl) 重复会让 Compose LazyColumn key 撞车崩溃 ⇒ 渲染前去重
+                val unique = withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    list.distinctByStableKey()
+                }
+                // 新搜索会以更短的列表重置(流式追加则只增长)，据此判断是否需要回到顶部。
+                val isFreshSearch = unique.size < searchResults.size ||
+                    (unique.isNotEmpty() && searchResults.isNotEmpty() &&
+                        unique.first().bookUrl != searchResults.first().bookUrl)
+                searchResults.clear()
+                searchResults.addAll(unique)
+                if (isFreshSearch) {
+                    resultScrollToTopSignal.intValue++
+                }
             }
         }
         lifecycleScope.launch {
@@ -722,8 +761,12 @@ class SearchActivity : VMBaseActivity<ViewBinding, SearchViewModel>(),
         historyFlowJob?.cancel()
         historyFlowJob = lifecycleScope.launch {
             when {
-                key.isNullOrBlank() -> appDb.searchKeywordDao.flowByTime(0)
-                else -> appDb.searchKeywordDao.flowSearch(0, key)
+                // R23.1：历史读写统一走 SearchHistoryRepository（页面不再写 type 字面量）
+                key.isNullOrBlank() ->
+                    SearchHistoryRepository.flowByTime(SearchHistoryRepository.Scene.BOOK)
+
+                else ->
+                    SearchHistoryRepository.flowSearch(SearchHistoryRepository.Scene.BOOK, key)
             }.catch {
                 AppLog.put("搜索界面获取搜索历史数据失败\n${it.localizedMessage}", it)
             }.flowOn(IO).conflate().collect {

@@ -10,6 +10,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.text.TextPaint
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -56,6 +60,7 @@ import io.legado.app.help.CoverThumbnailCache
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.CoverCollectionManager
 import io.legado.app.help.config.CoverCollectionManager.isRealCoverPath
+import io.legado.app.ui.widget.components.AppMotion
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.lib.theme.backgroundColor
@@ -239,10 +244,13 @@ fun BookCoverImage(
         ).joinToString("|")
     }
     var bitmap by remember(loadKey, defaultBitmap) { mutableStateOf(defaultBitmap) }
+    // P2 4.15 / D12：真封面首次到达时淡入（占位 → 真图不硬切）；E-Ink 下时长归零
+    var coverLoaded by remember(loadKey) { mutableStateOf(false) }
 
     DisposableEffect(loadKey, context, fragment, lifecycle) {
         var active = true
         bitmap = defaultBitmap
+        coverLoaded = false
         if (!(AppConfig.useDefaultCover && !forcePath)) {
             val thumbFile = if (useThumb) CoverThumbnailCache.existing(context, thumbKey) else null
             val target = object : CustomTarget<Bitmap>() {
@@ -255,6 +263,8 @@ fun BookCoverImage(
                 override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) {
                     if (active && !resource.isRecycled) {
                         bitmap = resource
+                        // 只有真图到达才触发淡入（占位图切换不触发，避免闪白）
+                        coverLoaded = true
                     }
                 }
 
@@ -352,7 +362,10 @@ fun BookCoverImage(
     val currentOnBoundsChanged by rememberUpdatedState(onBoundsChanged)
     val themeSignature = rememberThemeUiPalette().signature
     val coverShadowEnabled = remember(themeSignature) { AppConfig.bookCoverShadow }
-    val shape = RoundedCornerShape(cornerRadius ?: style.radiusDp.dp)
+    // 阴影绘制与内容裁剪必须同径：调用方覆盖圆角时（如文件夹拼图 5/4/3dp），
+    // 阴影/CLEAR 仍用 DETAIL 12dp 会在角落残留黑色像素（ui-micro-defect-audit-202610）。
+    val effectiveRadiusDp = coverRadiusDp(style.radiusDp, cornerRadius)
+    val shape = RoundedCornerShape(effectiveRadiusDp)
     val frameModifier = modifier
         .then(if (fillBounds) Modifier else Modifier.aspectRatio(BOOK_COVER_ASPECT_RATIO))
         .then(
@@ -364,14 +377,28 @@ fun BookCoverImage(
                 Modifier
             }
         )
-        .coverOuterShadow(style, coverShadowEnabled)
+        .coverOuterShadow(style, coverShadowEnabled, effectiveRadiusDp)
         .clip(shape)
 
+    val coverAlpha = remember(loadKey) { Animatable(1f) }
+    LaunchedEffect(coverLoaded) {
+        if (coverLoaded) {
+            coverAlpha.snapTo(0f)
+            coverAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = AppMotion.ms(AppMotion.FAST_MS, !AppConfig.isEInkMode)
+                )
+            )
+        }
+    }
     Box(modifier = frameModifier) {
         Image(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = coverAlpha.value },
             contentScale = ContentScale.Crop
         )
         if (drawNameOverlay && BookCover.drawBookName && !cleanName.isNullOrBlank()) {
@@ -384,13 +411,22 @@ fun BookCoverImage(
     }
 }
 
+/**
+ * 封面实际生效圆角：调用方覆盖优先，否则沿用 [CoverImageView.CoverStyle.radiusDp]。
+ *
+ * 阴影与裁剪共用该值，避免"清除半径 > 裁剪半径"导致四角残留黑色（纯函数，可单测）。
+ */
+internal fun coverRadiusDp(styleRadiusDp: Float, override: Dp?): Dp =
+    override ?: styleRadiusDp.dp
+
 private fun Modifier.coverOuterShadow(
     style: CoverImageView.CoverStyle,
-    enabled: Boolean
+    enabled: Boolean,
+    radiusDp: Dp
 ): Modifier {
     if (!enabled || style.elevationDp <= 0f) return this
     return drawWithCache {
-        val radius = style.radiusDp.dp.toPx()
+        val radius = radiusDp.toPx()
         val blurRadius = maxOf(1f, style.elevationDp.dp.toPx() * 1.35f)
         val spread = blurRadius * 2.5f
         val shadowAlpha = (0.10f + style.elevationDp * 0.018f).coerceIn(0.12f, 0.22f)

@@ -32,6 +32,8 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.bookshelf.compose.BookshelfListItemStyle
 import io.legado.app.ui.main.bookshelf.compose.rememberBookshelfListRenderConfig
 import io.legado.app.ui.widget.components.AppFilterChip
+import io.legado.app.ui.widget.components.AppEmptyState
+import io.legado.app.ui.widget.components.EmptyKind
 import io.legado.app.ui.widget.compose.ComposeLazyListFastScroller
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.SearchBookListItem
@@ -39,6 +41,32 @@ import io.legado.app.ui.widget.compose.SearchBookPreviewOverlay
 import io.legado.app.ui.widget.compose.SearchBookPreviewState
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.utils.stableSearchBookKey
+
+/**
+ * R35 B9：搜索结果空态语义（纯函数）。
+ *
+ * 修复前：`books` 为空时 `LazyColumn` 渲染 0 项 ⇒ 结果区整片空白，用户分不清
+ * 「没搜到」与「没可用书源」。按三语义（R22.3）拆开：
+ * - 未输入/搜索中/有结果 → 不出空态（`NONE`）；
+ * - 没有任何可用书源 → `SOURCE`（引导去书源管理）；
+ * - 有书源但没命中 → `RESULT`（提示换关键词）。
+ */
+enum class SearchEmptyKind {
+    NONE,
+    SOURCE,
+    RESULT
+}
+
+fun searchEmptyKind(
+    query: String,
+    isLoading: Boolean,
+    resultCount: Int,
+    hasEnabledSources: Boolean
+): SearchEmptyKind = when {
+    query.isBlank() || isLoading || resultCount > 0 -> SearchEmptyKind.NONE
+    !hasEnabledSources -> SearchEmptyKind.SOURCE
+    else -> SearchEmptyKind.RESULT
+}
 
 /**
  * 搜索结果列表的 Compose 实现，复用与发现页一致的 [BookListCardSurface] 卡片骨架与
@@ -64,6 +92,12 @@ fun SearchResultScreen(
     modifier: Modifier = Modifier,
     /** F73：是否展示状态条（搜过即展示，含 0 命中——空结果同样是「搜过了」这一事实） */
     showSummary: Boolean = false,
+    /** R35 B9：当前搜索词（空串 = 尚未输入 ⇒ 不出空态） */
+    query: String = "",
+    /** R35 B9：是否存在可用书源（区分「没书源」与「没搜到」） */
+    hasEnabledSources: Boolean = true,
+    /** R35 B9：无可用书源空态的主行动（跳书源管理） */
+    onOpenSourceManage: () -> Unit = {},
     precisionSearch: Boolean = false,
     compactMode: Boolean = false,
     onTogglePrecisionSearch: () -> Unit = {},
@@ -102,30 +136,44 @@ fun SearchResultScreen(
                 )
             }
             Box(modifier = Modifier.weight(1f)) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 86.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (rounded) 4.dp else 2.dp)
-                ) {
-                    itemsIndexed(
-                        items = books,
-                        key = { _, book -> book.stableSearchBookKey() }
-                    ) { _, book ->
-                        val inBookshelf = remember(book.bookUrl, bookshelfTick) { isInBookshelf(book) }
-                        SearchBookListItem(
-                            book = book,
-                            inBookshelf = inBookshelf,
-                            rounded = rounded,
-                            compact = compactMode,
-                            renderConfig = renderConfig,
-                            lifecycle = lifecycle,
-                            showOriginCount = true,
-                            onClick = { onBookClick(book) },
-                            onPreview = { bounds ->
-                                previewState = SearchBookPreviewState(book, bounds)
-                            }
+                when (searchEmptyKind(query, isLoading, books.size, hasEnabledSources)) {
+                    SearchEmptyKind.SOURCE -> AppEmptyState(
+                        kind = EmptyKind.SOURCE,
+                        modifier = Modifier.fillMaxSize(),
+                        primaryAction = io.legado.app.ui.widget.components.EmptyStateAction(
+                            label = stringResource(R.string.book_source_manage),
+                            onClick = onOpenSourceManage
                         )
+                    )
+                    SearchEmptyKind.RESULT -> AppEmptyState(
+                        kind = EmptyKind.RESULT,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    SearchEmptyKind.NONE -> LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 86.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (rounded) 4.dp else 2.dp)
+                    ) {
+                        itemsIndexed(
+                            items = books,
+                            key = { _, book -> book.stableSearchBookKey() }
+                        ) { _, book ->
+                            val inBookshelf = remember(book.bookUrl, bookshelfTick) { isInBookshelf(book) }
+                            SearchBookListItem(
+                                book = book,
+                                inBookshelf = inBookshelf,
+                                rounded = rounded,
+                                compact = compactMode,
+                                renderConfig = renderConfig,
+                                lifecycle = lifecycle,
+                                showOriginCount = true,
+                                onClick = { onBookClick(book) },
+                                onPreview = { bounds ->
+                                    previewState = SearchBookPreviewState(book, bounds)
+                                }
+                            )
+                        }
                     }
                 }
                 ComposeLazyListFastScroller(

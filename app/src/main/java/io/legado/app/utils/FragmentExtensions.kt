@@ -25,6 +25,7 @@ import io.legado.app.ui.book.audio.AudioPlayActivity
 import io.legado.app.ui.video.VideoPlayerActivity
 import io.legado.app.ui.book.manga.ReadMangaActivity
 import io.legado.app.ui.book.read.ReadBookActivity
+import io.legado.app.ui.widget.components.ActivityMotion
 import io.legado.app.ui.widget.dialog.TextDialog
 
 inline fun <reified T : DialogFragment> Fragment.showDialogFragment(
@@ -90,6 +91,8 @@ inline fun <reified T : Activity> Fragment.startActivity(
     configIntent: Intent.() -> Unit = {}
 ) {
     startActivity(Intent(requireContext(), T::class.java).apply(configIntent))
+    // R3（AD-22）：统一页面转场（Fragment 内发起也走同一入口）
+    ActivityMotion.apply(requireActivity())
 }
 
 fun Fragment.startActivityForBook(
@@ -107,6 +110,7 @@ fun Fragment.startActivityForBook(
     intent.putExtra("bookUrl", book.bookUrl)
     intent.apply(configIntent)
     startActivity(intent)
+    ActivityMotion.apply(requireActivity())
 }
 
 fun Fragment.showHelp(fileName: String) {

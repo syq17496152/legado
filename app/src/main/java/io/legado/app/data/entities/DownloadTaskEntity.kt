@@ -1,6 +1,7 @@
 package io.legado.app.data.entities
 
 import android.os.Parcelable
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import kotlinx.parcelize.Parcelize
@@ -43,6 +44,16 @@ data class DownloadTaskEntity(
     val localPath: String? = null,
     /** 下载目标目录（FR-11 可配置），为 null 用默认公有 Downloads/Legado */
     val targetDir: String? = null,
+    /**
+     * 下载场景枚举 name：VIDEO / APP_UPDATE / OTHER（R21.1）。
+     * 默认 OTHER 让旧记录与旧调用点行为不变，仅应用更新显式写 APP_UPDATE。
+     *
+     * `@ColumnInfo(defaultValue = "OTHER")` **必须与迁移 124→125 的 `DEFAULT 'OTHER'` 成对**
+     * （同 118→119 `cachePinned` 口径）：否则升级库带列默认值、实体期望无默认值，
+     * Room 运行时 schema 校验会报 `Migration didn't properly handle`。
+     */
+    @ColumnInfo(defaultValue = "OTHER")
+    val scene: String = "OTHER",
     /** 任务创建时间 */
     val startTime: Long = System.currentTimeMillis()
 ) : Parcelable

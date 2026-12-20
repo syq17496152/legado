@@ -135,7 +135,7 @@ fun PingTestScreen(
                         trailingIcon = {
                             if (host.isNotEmpty()) {
                                 IconButton(onClick = { host = "" }) {
-                                    Icon(Icons.Default.Clear, contentDescription = "清除", modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Clear, contentDescription = "清除", modifier = Modifier.size(20.dp))
                                 }
                             }
                         }
@@ -580,7 +580,7 @@ private fun PingResultItem(result: PingResult) {
                     imageVector = if (result.success) Icons.Default.CheckCircle else Icons.Default.Cancel,
                     contentDescription = null,
                     tint = if (result.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(

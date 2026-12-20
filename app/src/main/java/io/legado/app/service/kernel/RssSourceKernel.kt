@@ -13,7 +13,9 @@ import io.legado.app.help.rss.OpmlImporter
 import io.legado.app.help.rss.OpmlParseResult
 import io.legado.app.help.rss.OpmlParser
 import io.legado.app.help.rss.RssReadRecordMarker
+import io.legado.app.help.source.SourceGrouping
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.help.source.SourceQueryCache
 import io.legado.app.model.DimState
 import io.legado.app.model.SourceQualityChecker
 import io.legado.app.model.rss.Rss
@@ -29,7 +31,8 @@ import kotlinx.coroutines.withTimeout
 /**
  * 订阅源域业务内核（web-mcp-productization 一期 · 2.3.1 / REQ-1-201 · REQ-1-202）。
  *
- * 契约同 [BookSourceKernel]；删源同样委派 [SourceHelp.deleteRssSources]（内部已接入回收站）。
+ * 契约同 [BookSourceKernel]；删源同样委派 [SourceHelp.deleteRssSources]（彻底删除，不入回收站）。
+ * 可恢复删除只走 [moveSourcesToRecycleBin]（显式「移入回收站」强制入库后删除）。
  */
 object RssSourceKernel {
 
@@ -40,6 +43,13 @@ object RssSourceKernel {
 
     suspend fun source(url: String): RssSource? =
         withContext(IO) { appDb.rssSourceDao.getByKey(url) }
+
+    /**
+     * 订阅文件夹首屏轻量投影（ADR-09）：仅取展示/分组/菜单判定字段，不加载规则大字段。
+     * 完整实体通过 [source] 按需读取。
+     */
+    suspend fun enabledFolderParts(): List<io.legado.app.data.entities.RssSourceFolderItem> =
+        withContext(IO) { appDb.rssSourceDao.enabledFolderParts() }
 
     /** 按 url 批量取订阅源（导入页比对本地已存在项；UI 不得直连 DAO —— G-77）。 */
     suspend fun sourcesByUrls(urls: List<String>): List<RssSource> {
@@ -83,8 +93,15 @@ object RssSourceKernel {
         return saved
     }
 
+    /** 删源：彻底删除（不入回收站），委派 [SourceHelp.deleteRssSources]。 */
     suspend fun deleteSources(sources: List<RssSource>) {
         withContext(IO) { SourceHelp.deleteRssSources(sources) }
+    }
+
+    /** 批量移入回收站（强制回收，复用 [SourceHelp.moveRssSourcesToRecycleBin]）。 */
+    suspend fun moveSourcesToRecycleBin(sources: List<RssSource>) {
+        if (sources.isEmpty()) return
+        withContext(IO) { SourceHelp.moveRssSourcesToRecycleBin(sources) }
     }
 
     /** 源身份是否完整（口径同 [BookSourceKernel.hasValidIdentity]）。 */
@@ -162,7 +179,7 @@ object RssSourceKernel {
 
     /** 批量启用 / 停用订阅源。 */
     suspend fun setEnabled(urls: List<String>, enabled: Boolean): Int = withContext(IO) {
-        urls.count { url ->
+        val count = urls.count { url ->
             if (appDb.rssSourceDao.getByKey(url) == null) {
                 false
             } else {
@@ -170,6 +187,17 @@ object RssSourceKernel {
                 true
             }
         }
+        // 写源后立即失效查询缓存，避免 2s TTL 内读到旧启停态（与 SourceHelp.enableSource 同口径）
+        SourceQueryCache.invalidate()
+        count
+    }
+
+    /** 置顶：把订阅源 customOrder 设为当前最小值 - 1（文件夹成员按 customOrder 升序展示）。 */
+    suspend fun moveToTop(url: String): Boolean {
+        val source = source(url) ?: return false
+        val next = minOrder() - 1
+        updateSources(listOf(source.copy(customOrder = next)))
+        return true
     }
 
     /**
@@ -351,12 +379,30 @@ object RssSourceKernel {
     suspend fun updateSources(sources: List<RssSource>) {
         if (sources.isEmpty()) return
         withContext(IO) { appDb.rssSourceDao.update(*sources.toTypedArray()) }
+        // 写源后立即失效查询缓存，避免 2s TTL 内读到旧源状态
+        SourceQueryCache.invalidate()
     }
 
     /** 经典订阅文件夹：单归属移动到目标分组。 */
     suspend fun moveSourceToGroup(sourceUrl: String, targetGroup: String): Boolean {
         val source = source(sourceUrl) ?: return false
         source.sourceGroup = targetGroup
+        updateSources(listOf(source))
+        return true
+    }
+
+    /**
+     * 文件夹成员「移出」：仅把 `group` 标签从该源分组字段中移除，保留其它分组。
+     *
+     * 必须读最新 DB 行（文件夹网格持有的轻量投影可能陈旧）；已不在该组或无变化返回 false（幂等）。
+     */
+    suspend fun removeSourceFromGroup(sourceUrl: String, group: String): Boolean {
+        val source = source(sourceUrl) ?: return false
+        val raw = source.sourceGroup.orEmpty()
+        if (!SourceGrouping.containsGroup(raw, group)) return false
+        val next = SourceGrouping.removeGroup(raw, group)
+        if (next == raw) return false
+        source.sourceGroup = next
         updateSources(listOf(source))
         return true
     }
@@ -416,6 +462,9 @@ object RssSourceKernel {
         return true
     }
 
+    /** 文件夹「解散」：沿用 [deleteGroup] 口径（移除该分组标签、保留其它分组 + 删封面，源保留）。 */
+    suspend fun dissolveGroup(group: String): Boolean = deleteGroup(group)
+
     /** 设置/清除订阅分组自定义封面（UI 不得直连 DAO —— G-77）。 */
     suspend fun setGroupCover(group: String, cover: String?) = withContext(IO) {
         if (cover.isNullOrBlank()) {
@@ -474,6 +523,10 @@ object RssSourceKernel {
     /** 含指定分组的源（DAO `like %group%` 同口径；管理页改/删分组用）。 */
     suspend fun sourcesByGroup(group: String): List<RssSource> =
         withContext(IO) { appDb.rssSourceDao.getByGroup(group) }
+
+    /** 某分组下**精确归属**的订阅源（逗号拆分精确包含，排除 `like` 子串误伤）。 */
+    suspend fun exactSourcesInGroup(group: String): List<RssSource> =
+        sourcesByGroup(group).filter { SourceGrouping.containsGroup(it.sourceGroup, group) }
 
     /**
      * 编辑保存整链：删除旧源 → （源 URL 变更时）迁移收藏/文章 origin + 清该源变量缓存 → 写入新源。

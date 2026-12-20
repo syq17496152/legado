@@ -293,6 +293,20 @@ class TopBarManageActivity : BaseActivity<ViewBinding>(),
     private fun loadPackages() {
         val version = ++loadVersion
         lifecycleScope.launch {
+            // R43.5 两段式：先展示本地快照（本地包 + 远端缓存，不联网），首屏不等远端 4s 超时
+            val snapshot = kotlin.runCatching {
+                withContext(Dispatchers.IO) {
+                    TopBarConfig.loadSnapshot(
+                        this@TopBarManageActivity, isNightMode, cloudContainerId, CLOUD_SCOPE
+                    )
+                }
+            }.getOrNull()
+            if (snapshot != null && version == loadVersion && !isFinishing && !isDestroyed) {
+                entriesState = snapshot
+                activeDirNameState = TopBarConfig.activeDirName(isNightMode)
+                summaryTextState = getString(R.string.top_bar_manage_summary)
+            }
+            // 后台刷新远端并合并
             kotlin.runCatching {
                 withContext(Dispatchers.IO) {
                     TopBarConfig.loadEntries(
@@ -310,7 +324,10 @@ class TopBarManageActivity : BaseActivity<ViewBinding>(),
                 summaryTextState = getString(R.string.top_bar_manage_summary)
             }.onFailure {
                 if (version != loadVersion || isFinishing || isDestroyed) return@onFailure
-                summaryTextState = it.localizedMessage.orEmpty()
+                // 已有本地快照则保留可用列表，仅错误提示摘要；本地为空才把错误直接呈现
+                if (entriesState.isEmpty()) {
+                    summaryTextState = it.localizedMessage.orEmpty()
+                }
             }
         }
     }

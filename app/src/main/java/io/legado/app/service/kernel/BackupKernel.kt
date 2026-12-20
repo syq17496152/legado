@@ -229,6 +229,8 @@ object BackupKernel {
             writeListToJson(appDb.ttsCastingTemplateDao.all(), "ttsCastingTemplates.json", webBackupPath)
             Backup.stageCoverGallery(webBackupPath)
             Backup.stageRuntimeSourceCaches(webBackupPath)
+            // TV 版 V1（Phase 4.4）：频道配置（Web 备份硬编码全集 ⇒ 不走选择器也要显式登记）
+            Backup.stageTvChannels(webBackupPath)
             // W4 / REQ-17（AD-08）：订阅已读记录（四处同名同文件铁律的第 ④ 处）
             // Web 备份硬编码全集、不走选择器 ⇒ 选择器加了新条目它不会自动跟上，必须在此显式登记
             writeListToJson(appDb.rssReadRecordDao.getRecords(), "rssReadRecord.json", webBackupPath)

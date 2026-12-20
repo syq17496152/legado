@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.info.compose
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -26,6 +27,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.layout.ContentScale
+import io.legado.app.lib.theme.rememberThemeBookInfoBackground
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -135,9 +138,26 @@ fun BookInfoModernRoute(
         onDismiss = { showTopMenu = false }
     )
 
-    Scaffold(
-        modifier = modifier,
-        containerColor = palette.settings.page,
+    // 图主题包详情页背景（builtin-image-theme-package-20261209）：有则铺图并让 Scaffold 透明，
+    // 无则保持原 containerColor（零回归）。
+    val themeBg = rememberThemeBookInfoBackground()
+    Box(modifier = modifier.fillMaxSize()) {
+        if (themeBg != null) {
+            Image(
+                bitmap = themeBg,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.settings.page.copy(alpha = 0.22f))
+            )
+        }
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = if (themeBg != null) Color.Transparent else palette.settings.page,
         topBar = {
             GlassTopAppBar(
                 // design §1.2：顶栏标题固定为「书籍信息」，书名由 HEADER 卡片承载
@@ -253,6 +273,7 @@ fun BookInfoModernRoute(
                 )
             }
         }
+    }
     }
 }
 
@@ -553,7 +574,7 @@ private fun ModernMetaRow(
             painter = painterResource(iconRes),
             contentDescription = null,
             tint = accents.accent,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(

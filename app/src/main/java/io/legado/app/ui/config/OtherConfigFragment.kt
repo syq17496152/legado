@@ -2,7 +2,6 @@ package io.legado.app.ui.config
 
 import android.content.ComponentName
 import android.content.pm.PackageManager
-import android.widget.Toast
 import androidx.core.view.postDelayed
 import androidx.fragment.app.activityViewModels
 import com.jeremyliao.liveeventbus.LiveEventBus
@@ -31,6 +30,7 @@ import io.legado.app.ui.config.compose.SettingItemSpec
 import io.legado.app.ui.config.compose.SettingPageSpec
 import io.legado.app.ui.config.compose.SettingSectionSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
+import io.legado.app.ui.config.notification.NotificationSettingsActivity
 import io.legado.app.ui.debug.DebugToolsActivity
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
@@ -38,19 +38,21 @@ import io.legado.app.ui.widget.compose.showComposeNumberPickerDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.isJsonObject
+import io.legado.app.utils.longToastOnUi
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.putPrefString
 import io.legado.app.utils.removePref
 import io.legado.app.utils.restart
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
+import io.legado.app.utils.toastOnUi
 import splitties.init.appCtx
 
 /**
  * 其它设置
  * L-E3 S2 → E3 7.11al 升级：内容区 Compose 化（ComposeSettingFragment，对齐 Archive）。
  * 保留主项目增强：showDiscovery/showRss、updateToVariant、searchThreadCount/updateCacheThreadCount/
- * rssParseConcurrency/imageLoadConcurrency、debugLogFloatingBall、sourceRecycleBinEnabled、debug_tools 调试工具入口、
+ * rssParseConcurrency/imageLoadConcurrency、debugLogFloatingBall、debug_tools 调试工具入口、
  * 老用户线程数迁移一次性提示（migratedThreadCountJustDone）。
  * 注意：legacy 单线程数 threadCount 已迁移为搜索/更新缓存分离配置，不再展示。
  */
@@ -85,7 +87,7 @@ class OtherConfigFragment : ComposeSettingFragment() {
         if (AppConfig.migratedThreadCountJustDone) {
             AppConfig.migratedThreadCountJustDone = false
             context?.let {
-                Toast.makeText(it, R.string.migrated_thread_count_toast, Toast.LENGTH_LONG).show()
+                it.longToastOnUi(R.string.migrated_thread_count_toast)
             }
         }
     }
@@ -148,6 +150,18 @@ class OtherConfigFragment : ComposeSettingFragment() {
                         )
                     )
                 ),
+                // R29.2：通知与提醒（挂现有设置分组内的子页，不新增顶层页）
+                SettingSectionSpec(
+                    title = getString(R.string.notification_settings),
+                    items = listOf(
+                        SettingActionSpec(
+                            key = KEY_NOTIFICATION_SETTINGS,
+                            title = getString(R.string.notification_settings),
+                            summary = getString(R.string.notification_settings_summary),
+                            onClick = { startActivity<NotificationSettingsActivity>() }
+                        )
+                    )
+                ),
                 SettingSectionSpec(
                     title = getString(R.string.other_setting),
                     items = otherSettingItems()
@@ -165,14 +179,14 @@ class OtherConfigFragment : ComposeSettingFragment() {
             PreferKey.searchThreadCount -> {
                 postEvent(PreferKey.searchThreadCount, "")
                 context?.let {
-                    Toast.makeText(it, R.string.search_thread_count_toast, Toast.LENGTH_SHORT).show()
+                    it.toastOnUi(R.string.search_thread_count_toast)
                 }
             }
 
             PreferKey.updateCacheThreadCount -> {
                 postEvent(PreferKey.updateCacheThreadCount, "")
                 context?.let {
-                    Toast.makeText(it, R.string.update_cache_thread_count_toast, Toast.LENGTH_SHORT).show()
+                    it.toastOnUi(R.string.update_cache_thread_count_toast)
                 }
             }
 
@@ -515,7 +529,7 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 summary = getString(R.string.record_debug_log),
                 defaultValue = false
             ),
-            // 调试日志悬浮球 / 规则回收站 / 调试工具已按 AD-12/6.2 迁入「精准管理 → 日志与诊断」
+            // 调试日志悬浮球 / 回收站 / 调试工具已按 AD-12/6.2 迁入「精准管理 → 日志与诊断」
             switch(
                 key = PreferKey.recordHeapDump,
                 title = getString(R.string.record_heap_dump_t),
@@ -723,6 +737,7 @@ class OtherConfigFragment : ComposeSettingFragment() {
         private const val KEY_LANGUAGE = "language"
         private const val KEY_LOCAL_PASSWORD = "localPassword"
         private const val KEY_MEDIA_BUTTON_ON_EXIT = "mediaButtonOnExit"
+        private const val KEY_NOTIFICATION_SETTINGS = "notificationSettings"
         private const val KEY_AUTO_UPDATE_VARIANT = "autoUpdateVariant"
 
         private val DEFAULT_USER_AGENT =

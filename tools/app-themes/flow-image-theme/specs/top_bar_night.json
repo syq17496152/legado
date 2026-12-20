@@ -1,0 +1,15 @@
+{
+  "name": "流光幻境顶栏",
+  "isNightMode": true,
+  "style": "regular",
+  "tagBarColor": -14012330,
+  "tagBarAlpha": 88,
+  "tagSelectedColor": -30080,
+  "tagSelectedAlpha": 100,
+  "wallpaperAlpha": 100,
+  "cornerScale": 1.1,
+  "expandFiltersByDefault": false,
+  "hideFilterToggleWhenExpanded": false,
+  "showSearchInDefaultStyle": false,
+  "updatedAt": 0
+}

@@ -1,12 +1,16 @@
 package io.legado.app.ui.book.read
 
 import android.content.Context
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.PopupWindow
+import io.legado.app.R
 import io.legado.app.databinding.PopupHighlightActionBinding
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.themeCardColorOrDefault
 
 /**
  * F-P1-2 高亮规则系统（借鉴阅读T）
@@ -22,6 +26,15 @@ class HighlightActionMenu(context: Context, private val callBack: CallBack) :
 
     init {
         contentView = binding.root
+        // AD-07：XML 静态底（`shape_card_view`→`@color/background_card`）与 `@color/primaryText`
+        // 不随装扮主题，改运行时主题卡片底 + 主题正文色
+        binding.root.background = GradientDrawable().apply {
+            cornerRadius = context.resources.getDimension(R.dimen.corner_medium)
+            setColor(context.themeCardColorOrDefault())
+        }
+        val textColor = context.primaryTextColor
+        listOf(binding.tvStyle, binding.tvNote, binding.tvBatch, binding.tvCopy)
+            .forEach { it.setTextColor(textColor) }
         isTouchable = true
         isOutsideTouchable = true
         isFocusable = false

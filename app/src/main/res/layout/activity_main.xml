@@ -44,6 +44,7 @@
             android:layout_width="0dp"
             android:layout_height="@dimen/main_bottom_bar_height"
             android:elevation="@dimen/main_bottom_bar_elevation"
+            android:importantForAccessibility="no"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
@@ -108,6 +109,8 @@
                 android:paddingStart="@dimen/main_bottom_nav_horizontal_padding"
                 android:paddingEnd="@dimen/main_bottom_nav_horizontal_padding"
                 app:itemIconSize="@dimen/main_bottom_nav_icon_size"
+                app:itemTextAppearanceActive="@style/TextAppearance.Legado.BottomNav"
+                app:itemTextAppearanceInactive="@style/TextAppearance.Legado.BottomNav"
                 app:labelVisibilityMode="unlabeled"
                 app:menu="@menu/main_bnv" />
 
@@ -450,7 +453,7 @@
                     android:singleLine="true"
                     android:text="@string/search"
                     android:textColor="@color/secondaryText"
-                    android:textSize="16sp" />
+                    android:textSize="14sp" />
 
             </LinearLayout>
 

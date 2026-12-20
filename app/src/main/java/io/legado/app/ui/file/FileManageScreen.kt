@@ -175,7 +175,7 @@ private fun PathBar(pathSegments: List<String>, onJumpPath: (Int) -> Unit) {
                             contentDescription = null,
                             // R28（2026-09-23）：路径分隔图标改走面 token secondaryText（原取 M3 派生键 outline）
                             tint = io.legado.app.ui.widget.compose.AppUiTokens.settingPalette().secondaryText,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

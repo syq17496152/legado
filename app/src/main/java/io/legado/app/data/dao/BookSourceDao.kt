@@ -292,6 +292,10 @@ interface BookSourceDao {
     @Query("select * from book_sources where bookSourceUrl = :key")
     fun getBookSource(key: String): BookSource?
 
+    /** 缓存管理批量判定书源是否存在（ADR-01）：只读 url 列，替代逐条 getBookSource runBlocking。 */
+    @Query("select bookSourceUrl from book_sources")
+    fun getAllBookSourceUrls(): List<String>
+
     /** JS 单文件书源脚本（纯脚本导入/调试/导出用，零规则书源读取） */
     @Query("select mainJs from book_sources where bookSourceUrl = :key")
     fun getMainJs(key: String): String?

@@ -2,8 +2,10 @@ package io.legado.app.ui.rss.source.manage
 
 import android.os.Bundle
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import androidx.viewbinding.ViewBinding
 import io.legado.app.R
@@ -32,6 +34,7 @@ import io.legado.app.ui.widget.compose.AppManagementScaffold
 import io.legado.app.ui.widget.compose.replaceAt
 import io.legado.app.ui.widget.compose.replaceByIndex
 import io.legado.app.ui.widget.compose.showComposeActionListDialog
+import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeSuggestionTextInputDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
@@ -70,6 +73,10 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
     private var sourceFlowJob: Job? = null
     private var groups = arrayListOf<String>()
     private val sourcesState = mutableStateListOf<RssSource>()
+    /** Rev3：列表首次加载完成前为 true（仅首次；搜索输入不重置），用于骨架/空态门控。 */
+    private val listLoading = mutableStateOf(true)
+    /** Rev3：列表内容实际变更时递增，驱动 Screen 当帧同步 orderedSources（替代 O(N) 签名拼接）。 */
+    internal var rssDataVersion by mutableStateOf(0)
     private val selectedUrls = mutableStateOf<Set<String>>(emptySet())
     private val isSelectMode = mutableStateOf(false)
     private val searchQueryState = mutableStateOf("")
@@ -201,6 +208,8 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
                 ) {
                     RssSourceScreen(
                         sources = sourcesState,
+                        loading = listLoading.value,
+                        dataVersion = rssDataVersion,
                         selectedUrls = selectedUrls.value,
                         isSelectMode = isSelectMode.value,
                         reorderEnabled = searchQueryState.value.isBlank(),
@@ -332,13 +341,15 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
      * 质量体检范围选择（与书源管理同构；体检只读不写库）
      */
     private fun showQualityReportScopeDialog() {
-        val options = arrayOf(
+        val options = listOf(
             getString(R.string.quality_report_scope_all),
             getString(R.string.quality_report_scope_selected)
         )
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle(R.string.quality_report_title)
-            .setItems(options) { _, which ->
+        // R10.3：原生 AlertDialog（setItems）→ Compose 选择弹层
+        showComposeChoiceListDialog(
+            title = getString(R.string.quality_report_title),
+            labels = options,
+            onSelected = { which ->
                 lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     val sources = when (which) {
                         1 -> RssSourceKernel.sourcesByUrls(selectedUrls.value.toList())
@@ -358,8 +369,7 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
                     }
                 }
             }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        )
     }
 
     private fun initGroupFlow() {
@@ -526,9 +536,12 @@ class RssSourceActivity : VMBaseActivity<ViewBinding, RssSourceViewModel>() {
                     RssSourceKernel.flowSearch(searchKey)
                 }
             }.catch {
+                listLoading.value = false
                 AppLog.put("订阅源管理界面更新数据出错", it)
             }.flowOn(IO).conflate().collect {
-                sourcesState.replaceByIndex(it, ::sameRssSourceListContent)
+                val changed = sourcesState.replaceByIndex(it, ::sameRssSourceListContent)
+                if (changed) rssDataVersion++
+                listLoading.value = false
                 val currentUrls = it.mapTo(mutableSetOf()) { source -> source.sourceUrl }
                 selectedUrls.value = selectedUrls.value.filter { url -> url in currentUrls }.toSet()
                 isSelectMode.value = selectedUrls.value.isNotEmpty()

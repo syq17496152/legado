@@ -16,6 +16,11 @@ import androidx.activity.addCallback
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.viewbinding.ViewBinding
 import io.legado.app.R
 import io.legado.app.constant.AppConst
@@ -23,7 +28,11 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.Theme
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.AppearanceKitManager
 import io.legado.app.help.config.ThemeConfig
+import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.perf.StartupTrace
+import io.legado.app.utils.postEvent
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.primaryColor
@@ -91,12 +100,15 @@ abstract class BaseActivity<VB : ViewBinding>(
 
     @SuppressLint("ObsoleteSdkInt")
     override fun onCreate(savedInstanceState: Bundle?) {
+        StartupTrace.mark("act.${javaClass.simpleName}.enter")
         window.decorView.disableAutoFill()
         initTheme()
         super.onCreate(savedInstanceState)
         setupSystemBar()
         setContentView(binding.root)
+        StartupTrace.mark("act.${javaClass.simpleName}.contentSet")
         upBackgroundImage()
+        StartupTrace.mark("act.${javaClass.simpleName}.bgDone")
         lastThemeToken = ThemeStore.valuesChanged(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             (findViewById<View>(R.id.title_bar) as? TitleBar)
@@ -111,7 +123,7 @@ abstract class BaseActivity<VB : ViewBinding>(
         // recreateOnThemeChange 豁免，改刷系统栏与背景图（Compose 侧经 ThemeSync 即时换肤）
         observeEvent<String>(EventBus.RECREATE) {
             if (recreateOnThemeChange) {
-                recreate()
+                scheduleRecreate()
             } else {
                 // T2（theme-arch-gap）：豁免页不重建，重刷窗口底色（initTheme 只在
                 // onCreate 走）+ 系统栏 + 背景图；Compose 侧经 ThemeSync 即时换肤
@@ -121,8 +133,58 @@ abstract class BaseActivity<VB : ViewBinding>(
             }
         }
         onActivityCreated(savedInstanceState)
+        // 套件日夜投影自愈（5.6 实测缺陷）：套件应用只投影当前模式，另一模式留待切换时投影；
+        // 冷启动不走切换回调 ⇒ 若上次在「非图套件 + 夜间」组合下退出，夜间主题记录仍是旧图套件
+        // ⇒ 页面底图残留。此处比对「当前模式已应用主题」与「套件绑定」不一致时补投影一次。
+        Coroutine.async {
+            runCatching {
+                if (AppearanceKitManager.ensureCurrentModeTheme(this@BaseActivity)) {
+                    postEvent(EventBus.RECREATE, "")
+                }
+            }.onFailure {
+                AppLog.put("ensureCurrentModeTheme failed\n${it.localizedMessage}", it)
+            }
+        }
         // R-32：高刷新率开关此前无生效点，窗口统一在此按显示模式申请最高刷新率
         applyRefreshRate()
+    }
+
+    /**
+     * 重建调度器（合并 + 延后一帧，逻辑见 [RecreateDeferrer]）。
+     *
+     * 真机崩溃铁证（Android 17 / Compose 1.10.5 / 打开详情页、阅读页）：
+     * `ManagedValuesStore tried to enter composition twice` —— 栈内无任何业务帧。
+     * 本页若在首帧前/同一帧内被 `recreate()`，旧 Compose 根的销毁→新根重建会与
+     * retain 生命周期存储的帧末回调交错 ⇒ 二次进入直接抛异常。
+     * `postOnAnimation` 落在下一帧动画阶段，此时本帧组合与帧末回调均已执行完毕。
+     */
+    private val recreateDeferrer by lazy {
+        RecreateDeferrer(
+            postNextFrame = { action -> window.decorView.postOnAnimation(action) },
+            canRecreate = { !isFinishing && !isDestroyed },
+            recreate = { recreateNow() }
+        )
+    }
+
+    private fun scheduleRecreate() = recreateDeferrer.schedule()
+
+    /**
+     * 重建入口统一收敛（2026-12-15 同类风险排查）。
+     *
+     * 除 `EventBus.RECREATE` 外，多处会直接调 `recreate()`：
+     * 日夜模式 `AppCompatDelegate.setDefaultNightMode`（API 28+ 经 `ActivityCompat.recreate` 调到本方法）、
+     * 字号/行距等设置页、`ExploreShowActivity` / 视频页的重建分支等——它们同样可能与
+     * Compose retain 的帧末回调交错。故在基类统一改走延后调度，禁止绕过。
+     *
+     * 注意：真正执行系统重建只走 [recreateNow]（`super.recreate()`），避免自递归。
+     */
+    override fun recreate() {
+        scheduleRecreate()
+    }
+
+    /** 仅由 [RecreateDeferrer] 在下一帧调用：直连系统实现，绕过上面的收敛入口。 */
+    private fun recreateNow() {
+        super.recreate()
     }
 
     /**
@@ -292,25 +354,29 @@ abstract class BaseActivity<VB : ViewBinding>(
         }
     }
 
+    /** R43.5：背景图异步加载代际，丢弃过期回填（如加载中主题已切换/页面重建）。 */
+    private val bgLoadGeneration = AtomicInteger(0)
+
     open fun upBackgroundImage() {
         // 对齐 Archive 三分支：无图（或 E-Ink）→ 恢复清 tint+实色底，避免旧图/tint 残留；
         // 有图 → 清 tint 后铺底图；加载失败 → 回落实色底不留半态。
         // 管理族宿主无图时保持现状（tint 钩子由 applyWindowBackgroundColor 内部分支处理）
         if (!imageBg) {
+            bgLoadGeneration.incrementAndGet()
             if (!manageBackgroundAlphaEnabled()) {
                 applyWindowBackgroundColor()
             }
             return
         }
         if (AppConfig.isEInkMode) {
+            bgLoadGeneration.incrementAndGet()
             applyWindowBackgroundColor()
             return
         }
-        // T2（theme-arch-gap）背景图回落四件套：
-        // ①getBgImage 返 null（未设置/背景不可用）时回落清 decorView 自定义背景，
-        //   恢复实色底（修旧图残留）②OOM/异常时同样回落不保留半态
-        val drawable: Drawable? = try {
-            ThemeConfig.getBgImage(this, windowManager.windowSize)
+        // R43.5：缓存快路径（命中直接铺，不重复解码/模糊）；未命中先铺底色/tint，IO 解码+模糊后主线程回填
+        val metrics = windowManager.windowSize
+        val cached: Drawable? = try {
+            ThemeConfig.getBgImageCachedOnly(this, metrics)
         } catch (_: OutOfMemoryError) {
             toastOnUi("背景图片太大,内存溢出")
             null
@@ -318,12 +384,31 @@ abstract class BaseActivity<VB : ViewBinding>(
             AppLog.put("加载背景出错\n${e.localizedMessage}", e)
             null
         }
-        if (drawable != null) {
+        if (cached != null) {
+            bgLoadGeneration.incrementAndGet()
             ViewCompat.setBackgroundTintList(window.decorView, null)
-            window.decorView.background = drawable
-        } else {
-            window.decorView.background = null
-            applyWindowBackgroundColor()
+            window.decorView.background = cached
+            return
+        }
+        // 冷路径：先铺 fallback/tint，避免整屏解码+模糊（如磨砂 blur 12/18）阻塞首帧
+        window.decorView.background = null
+        applyWindowBackgroundColor()
+        val generation = bgLoadGeneration.incrementAndGet()
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { ThemeConfig.preloadBgImage(applicationContext, metrics) }.getOrDefault(false)
+            }
+            if (generation != bgLoadGeneration.get() || isFinishing || isDestroyed) return@launch
+            if (!ok) {
+                window.decorView.background = null
+                applyWindowBackgroundColor()
+                return@launch
+            }
+            val loaded = runCatching {
+                ThemeConfig.getBgImageCachedOnly(this@BaseActivity, metrics)
+            }.getOrNull() ?: return@launch
+            ViewCompat.setBackgroundTintList(window.decorView, null)
+            window.decorView.background = loaded
         }
     }
 

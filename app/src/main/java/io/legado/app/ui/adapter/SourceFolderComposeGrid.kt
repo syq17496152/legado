@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Icon
@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.base.mainBottomBarContentPadding
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.FolderCoverManager
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.rememberThemeUiPalette
 import io.legado.app.lib.theme.titleTypeface
@@ -58,6 +59,8 @@ fun SourceFolderComposeGrid(
     margin: Int,
     onFolderClick: (FolderItem) -> Unit,
     onFolderLongClick: (FolderItem) -> Unit,
+    /** R45：文件夹封面集合 per-folder key 页面前缀（书源/订阅页可按需传不同前缀，默认 sourceFolder）。 */
+    folderKeyPrefix: String = "sourceFolder",
 ) {
     val context = LocalContext.current
     val themeUiPalette = rememberThemeUiPalette()
@@ -71,7 +74,7 @@ fun SourceFolderComposeGrid(
         horizontalArrangement = Arrangement.spacedBy(m),
         verticalArrangement = Arrangement.spacedBy(m),
     ) {
-        items(items, key = { it.groupKey }) { item ->
+        itemsIndexed(items, key = { _, it -> it.groupKey }) { folderIndex, item ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -92,6 +95,8 @@ fun SourceFolderComposeGrid(
                         cover = covers[item.groupKey],
                         coverBg = coverBg,
                         secondaryText = palette.secondaryText,
+                        folderKey = "$folderKeyPrefix:${item.groupKey}",
+                        folderIndex = folderIndex,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -118,20 +123,30 @@ fun SourceFolderComposeGrid(
 }
 
 /**
- * 文件夹封面：有自定义封面时加载 BookCover，否则 FolderOpen 图标（取色归位 AD-07 同型）。
+ * 文件夹封面：自定义封面 > 主题文件夹封面（R42 / FolderCoverManager）> FolderOpen 图标（取色归位 AD-07 同型）。
  */
 @Composable
 private fun SourceFolderCover(
     cover: String?,
     coverBg: Color,
     secondaryText: Color,
+    folderKey: String? = null,
+    folderIndex: Int = -1,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    // R45：读取 ThemeSync.version 建立 Compose 失效依赖，设置/指定变更后即时重算
+    val coverSyncVersion = io.legado.app.ui.theme.ThemeSync.version
+    val themeFolderCover = if (coverSyncVersion >= 0L) {
+        FolderCoverManager.currentCoverPath(AppConfig.isNightTheme, folderKey, folderIndex)
+    } else {
+        null
+    }
+    val effectiveCover = FolderCoverManager.resolveFolderCoverPath(cover, themeFolderCover)
     Box(
         modifier = modifier.background(coverBg),
     ) {
-        if (cover.isNullOrBlank()) {
+        if (effectiveCover.isNullOrBlank()) {
             Icon(
                 imageVector = Icons.Filled.FolderOpen,
                 contentDescription = null,
@@ -149,7 +164,7 @@ private fun SourceFolderCover(
                     }
                 },
                 update = { view ->
-                    BookCover.load(context, cover).into(view)
+                    BookCover.load(context, effectiveCover).into(view)
                 },
             )
         }

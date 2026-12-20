@@ -11,6 +11,7 @@ import io.legado.app.utils.ACache
 import io.legado.app.utils.GSON
 import io.legado.app.utils.InfoMap
 import io.legado.app.utils.MD5Utils
+import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.printOnDebug
@@ -27,6 +28,23 @@ import java.util.concurrent.ConcurrentHashMap
 private val mutexMap by lazy { ConcurrentHashMap<String, Mutex>() }
 private val exploreKindsMap by lazy { ConcurrentHashMap<String, List<ExploreKind>>() }
 private val aCache by lazy { ACache.get("explore") }
+
+/**
+ * `bookUrlPattern` 规范化（老源兼容）。
+ *
+ * `bookUrlPattern` 是正则，用于「加书链路」匹配**绝对书页 URL**，纯路径模式（如 `/book/\d+`）永远匹配不到。
+ * 这里对「非空、非 `NONE`、不含 `http`」的纯路径模式补上 `^https?://<源 host>`，使其可生效；
+ * 已含协议或完整正则的模式原样保留，**不覆盖作者意图**。
+ */
+fun BookSource.normalizeBookUrlPattern(): BookSource {
+    val pattern = bookUrlPattern
+    if (pattern.isNullOrBlank() || pattern.equals("NONE", ignoreCase = true)) return this
+    if (pattern.contains("http", ignoreCase = true)) return this
+    val host = NetworkUtils.getBaseUrl(bookSourceUrl)?.removePrefix("http://")?.removePrefix("https://")
+        ?: return this
+    bookUrlPattern = "^https?://${Regex.escape(host)}${pattern.removePrefix("^")}"
+    return this
+}
 
 private fun BookSource.getExploreKindsKey(): String {
     val sourceState = listOf(

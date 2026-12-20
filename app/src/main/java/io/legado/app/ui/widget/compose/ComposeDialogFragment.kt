@@ -1,9 +1,11 @@
 package io.legado.app.ui.widget.compose
 
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.app.Dialog
 import androidx.activity.ComponentDialog
@@ -81,6 +83,7 @@ abstract class ComposeDialogFragment : DialogFragment() {
             if (AppConfig.isEInkMode) {
                 window.decorView.setBackgroundKeepPadding(R.color.transparent)
             }
+            applyBackdropBlur(window)
         }
         if (AppConfig.isEInkMode) {
             applyEInkDialogBorder()
@@ -111,6 +114,30 @@ abstract class ComposeDialogFragment : DialogFragment() {
             dismissAllowingStateLoss()
         }
         return true
+    }
+
+    /**
+     * R6.1（M2 弹层背板）：API 31+ 且未降级时，让弹层背后的页面真正磨砂。
+     *
+     * 为什么不是 Compose `Modifier.blur`：DialogFragment 是**独立窗口**，`Modifier.blur` 只模糊
+     * 本节点绘制的内容（也就是弹框自己），糊不到背后的宿主页面；平台跨窗口模糊由系统合成器完成，
+     * 是唯一能磨到底层的路径（`FLAG_BLUR_BEHIND` + `setBackgroundBlurRadius`）。
+     *
+     * 降级一律**不调用**（视觉与改造前完全一致，仍只有 dim 遮罩）：API < 31 / 墨水屏 /
+     * 开启「减弱视觉效果」/ 系统关闭跨窗口模糊（省电模式等）。半径复用
+     * [AppGlassBlurDefaults.Overlay]（24dp），与设计规范同一档位，禁止此处另写数值。
+     */
+    private fun applyBackdropBlur(window: Window) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (AppConfig.isEInkMode) return
+        val radiusDp = AppGlassBlurDefaults.Overlay.value
+        if (!AppGlassBlurSpec.shouldBlur(Build.VERSION.SDK_INT, AppConfig.reduceVisualEffects, radiusDp)) {
+            return
+        }
+        // 系统侧允许（部分机型省电/低端机默认关闭跨窗口模糊）才设，避免无效 flag 带来的测量抖动
+        if (!windowManager.isCrossWindowBlurEnabled) return
+        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        window.setBackgroundBlurRadius(radiusDp.dpToPx().toInt())
     }
 
     private fun applyEInkDialogBorder() {

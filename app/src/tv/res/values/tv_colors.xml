@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  TV 视觉取色（R-10 §9.1 K1-TV）
+  来源：docs/specs/tv-client-20261207/tv-ui-visual-spec.md §1.1（深色平面，默认值可被主题覆盖）
+  约束：TV 源码只允许引用本文件 token，禁止裸 hex / Color(0x...) / Color.White（G-02 扩 TV 后生效）
+  对比度：#FFFFFF on #0A0C10 ≈ 19.4:1；#AEB7C6 on #141821 ≈ 8.9:1（三米可读）
+-->
+<resources>
+    <color name="tv_bg_base">#0A0C10</color>
+    <color name="tv_bg_surface">#141821</color>
+    <color name="tv_bg_elevated">#1C2230</color>
+    <color name="tv_text_primary">#FFFFFF</color>
+    <color name="tv_text_secondary">#AEB7C6</color>
+    <color name="tv_text_tertiary">#7C8698</color>
+    <color name="tv_accent">#4C8DFF</color>
+    <color name="tv_focus_ring">#FFFFFF</color>
+    <color name="tv_state_error">#FF6B6B</color>
+    <color name="tv_state_warning">#FFB020</color>
+    <color name="tv_state_success">#37D67A</color>
+</resources>

@@ -1,0 +1,14 @@
+/* 绒绒布艺 · 仅保留进页过渡；毛绒与织纹全部来自静态真实图片。 */
+.fw-top, .fw-paper, .fw-bottom { transition: opacity .45s ease-out; }
+.fw-paper { transition-delay: .08s; }
+[data-reader-entry="pending"] .fw-top,
+[data-reader-entry="pending"] .fw-paper,
+[data-reader-entry="pending"] .fw-bottom { opacity: 0; transition: none; }
+
+html[data-reader-motion="paused"] .fw-page,
+html[data-reader-motion="paused"] .fw-page * { animation-play-state: paused; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fw-page, .fw-page * { animation: none !important; }
+  .fw-top, .fw-paper, .fw-bottom { transition: none !important; opacity: 1 !important; }
+}

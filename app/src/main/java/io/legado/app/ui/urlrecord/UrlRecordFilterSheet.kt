@@ -80,6 +80,8 @@ class UrlRecordFilterSheet : ComposeDialogFragment() {
                     } else {
                         categories.getOrNull(selectedCategoryIndex).orEmpty()
                     },
+                    // 分类/取值列表均为 LazyColumn：关闭框架外层 verticalScroll，避免无限高度约束崩溃
+                    scrollContent = false,
                     content = {
                         val palette = style.toMiuixPalette()
                         when {

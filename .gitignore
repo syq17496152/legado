@@ -85,6 +85,7 @@ build_temp.bat
 # 项目记忆：本地权威源，**不入库**（D-02）。主文件 + .bak 轮转 + archived 快照均为本地；
 # 需要跨机追溯时用 output/ 下的脱敏快照（output/ 本身也被忽略）。
 .trae/memory/cache/
+.trae/memory/quality_state/
 .trae/memory/_raw_migration.md
 .trae/memory/*.bak
 # 注：ai_memory_main.md 与 archived/ 均为本地（不入库），详见上方 D-02 说明。
@@ -117,6 +118,25 @@ scripts/publish_config.json
 /.trae/skills/legado-source-creator/references/source-analysis/*.md
 /.trae/skills/legado-source-creator/references/special-scenarios/*.md
 /ai_tests/scripts/*.py
+!/ai_tests/scripts/audit_shape_literals.py
+!/ai_tests/scripts/gen_tokens.py
+!/ai_tests/scripts/audit_contrast.py
+!/ai_tests/scripts/audit_ui_diff.py
+!/ai_tests/scripts/audit_tab_unification.py
+# G-88/G-89 热区与 RTL 绝对方向门禁（R19.2/R19.4）
+!/ai_tests/scripts/audit_touch_target.py
+!/ai_tests/scripts/audit_rtl_usage.py
+# R22.2 英文/大字体静态预检（预检报告型，不做阻断）
+!/ai_tests/scripts/audit_i18n_layout.py
+# G-90 冷启动性能门禁（R20.4，deliver/device 档）
+!/ai_tests/scripts/perf_coldstart.py
+# G-86 i18n 四语键集门禁 + 术语核对（R1 / AD-20）
+!/ai_tests/scripts/audit_i18n_keys.py
+!/ai_tests/scripts/check_i18n_glossary.py
+# R8.0 XML 引用审计（二期，含 ViewBinding 口径）
+!/ai_tests/scripts/audit_layout_usage.py
+# R10.2 字号 token 棘轮（存量只减不增）
+!/ai_tests/scripts/audit_typography_hardcode.py
 !/ai_tests/scripts/pick_verified_source.py
 !/ai_tests/scripts/l2_verify_precise_manage.py
 !/ai_tests/scripts/verify_no_crash.py
@@ -145,6 +165,8 @@ scripts/publish_config.json
 !/ai_tests/scripts/l2_verify_book_info_modern.py
 # G-48 device 档的实际巡检底座（audit_device_patrol.py 以子进程调用）⇒ 必须入库，否则换机/新克隆 G-48 恒 FAIL
 !/ai_tests/scripts/patrol_source_engine_census.py
+# G-82 TV 隔离门禁（注册表 active 脚本必须入库，否则 G-59 恒 FAIL）
+!/ai_tests/scripts/audit_tv_flavor_isolation.py
 # opencode 运行时产物
 .opencode/goals/
 /docs/specs/rss-image-decrypt-optimization/*.md

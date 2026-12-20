@@ -67,6 +67,7 @@ import io.legado.app.ui.config.compose.SettingItemSpec
 import io.legado.app.ui.config.compose.SettingSliderSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.widget.components.AppTabRow
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.AppThemedStepperSlider
@@ -1439,7 +1440,7 @@ class ReadAloudConfigDialog() : ComposeDialogFragment(),
                 scrollContent = false,
                 content = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GroupTabBar(style)
+                        GroupTabBar()
                         refreshTick.intValue
                         val items = remember(refreshTick.intValue, selectedGroup) {
                             itemsForGroup(selectedGroup)
@@ -1469,53 +1470,19 @@ class ReadAloudConfigDialog() : ComposeDialogFragment(),
         }
     }
 
+    /**
+     * R14 Tab 归一（2026-12-14）：删除自绘 `GroupTabPill`（40dp / 18% 淡底 / actionRadius），
+     * 改用唯一 Tab 实现 [AppTabRow]（36dp 胶囊 / 13sp / 选中实心强调色 + 反色文字）。
+     */
     @Composable
-    private fun GroupTabBar(style: AppDialogStyle) {
-        Row(
+    private fun GroupTabBar() {
+        val groups = ReadAloudConfigGroup.values().toList()
+        AppTabRow(
+            items = groups.map { it.title },
+            selectedIndex = groups.indexOf(selectedGroup),
+            onSelected = { index -> selectGroup(groups[index]) },
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ReadAloudConfigGroup.values().forEach { group ->
-                GroupTabPill(
-                    text = group.title,
-                    selected = selectedGroup == group,
-                    style = style,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    selectGroup(group)
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun GroupTabPill(
-        text: String,
-        selected: Boolean,
-        style: AppDialogStyle,
-        modifier: Modifier = Modifier,
-        onClick: () -> Unit
-    ) {
-        LegadoMiuixCard(
-            modifier = modifier
-                .height(40.dp)
-                .clickable(onClick = onClick),
-            color = if (selected) style.accent.copy(alpha = 0.18f) else style.fieldSurface,
-            contentColor = if (selected) style.accent else style.primaryText,
-            cornerRadius = style.actionRadius,
-            insidePadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            Text(
-                text = text,
-                color = if (selected) style.accent else style.primaryText,
-                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        )
     }
 
     @Composable

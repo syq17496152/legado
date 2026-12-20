@@ -6,9 +6,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.RssFeed
-import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,8 +20,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.data.entities.RssSource
+import io.legado.app.ui.widget.components.AppEmptyState
+import io.legado.app.ui.widget.components.EmptyKind
 import io.legado.app.ui.widget.components.EmptyStateAction
-import io.legado.app.ui.widget.components.EmptyStatePlaceholder
+import io.legado.app.ui.widget.components.ShelfListSkeleton
 import io.legado.app.ui.widget.compose.AppManagementLazyColumn
 import io.legado.app.ui.widget.compose.AppManagementListRow
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
@@ -48,26 +47,18 @@ internal fun RssSourceScreen(
     onAdd: () -> Unit,
     onImportOnline: () -> Unit,
     onClearSearch: () -> Unit,
-    sourceMenuActions: (RssSource) -> List<AppManagementMenuAction>
+    sourceMenuActions: (RssSource) -> List<AppManagementMenuAction>,
+    /** Rev3：首次加载中（仅首次，搜索输入不重置）→ 骨架占位，空态后置。 */
+    loading: Boolean = false,
+    /** Rev3：列表内容版本（宿主 replaceByIndex 实际变更时递增），驱动当帧同步替代巨型签名串。 */
+    dataVersion: Int = 0
 ) {
     val palette = rememberAppManagementPalette()
     val lazyListState = rememberLazyListState()
-    val sourceSnapshot = sources.toList()
-    val sourcesSignature = sourceSnapshot.joinToString(separator = "\u001F") {
-        listOf(
-            it.sourceUrl,
-            it.sourceName,
-            it.sourceGroup.orEmpty(),
-            it.sourceComment.orEmpty(),
-            it.enabled,
-            it.customOrder,
-            it.loginUrl.orEmpty(),
-            it.type
-        ).joinToString(separator = "\u001E")
-    }
-    var orderedSources by remember { mutableStateOf(sourceSnapshot, referentialEqualityPolicy()) }
-    LaunchedEffect(reorderEnabled, sourcesSignature) {
-        orderedSources = sourceSnapshot
+    // Rev3：移除每次重组构建的 O(N) joinToString 签名串；改为整型版本信号 + 同帧快照
+    val versionedSources = remember(dataVersion) { sources.toList() }
+    var orderedSources by remember(dataVersion, reorderEnabled) {
+        mutableStateOf(versionedSources, referentialEqualityPolicy())
     }
     val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
         orderedSources = orderedSources.toMutableList().apply {
@@ -98,13 +89,22 @@ internal fun RssSourceScreen(
     ) {
         // F157 空态双语义：原实现列表为空时页面全白，用户无法区分"库是空的"与"搜索没匹配"。
         // 空库 → 给可立即脱困的「添加订阅源 / 网络导入」；有搜索词 → 给「清空搜索」纠偏。
-        if (sources.isEmpty()) {
+        // Rev3：首次加载中显示骨架，不在数据到达前误闪空态。
+        if (loading && versionedSources.isEmpty()) {
+            item(key = "__rss_source_loading__") {
+                ShelfListSkeleton(
+                    compact = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else if (versionedSources.isEmpty()) {
             item(key = "__rss_source_empty__") {
                 if (searchQuery.isBlank()) {
-                    EmptyStatePlaceholder(
-                        icon = Icons.Default.RssFeed,
+                    // R22.4：空态统一走 AppEmptyState(SOURCE)，保留「添加 + 网络导入」多动作
+                    AppEmptyState(
+                        kind = EmptyKind.SOURCE,
                         title = stringResource(R.string.rss_source_empty_title),
-                        subtitle = stringResource(R.string.rss_source_empty_subtitle),
+                        description = stringResource(R.string.rss_source_empty_subtitle),
                         primaryAction = EmptyStateAction(
                             label = stringResource(R.string.add),
                             onClick = onAdd
@@ -118,10 +118,11 @@ internal fun RssSourceScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    EmptyStatePlaceholder(
-                        icon = Icons.Default.SearchOff,
+                    // R22.4：搜索无匹配必须走 RESULT
+                    AppEmptyState(
+                        kind = EmptyKind.RESULT,
                         title = stringResource(R.string.rss_source_no_match_title),
-                        subtitle = stringResource(R.string.rss_source_no_match_subtitle, searchQuery),
+                        description = stringResource(R.string.rss_source_no_match_subtitle, searchQuery),
                         primaryAction = EmptyStateAction(
                             label = stringResource(R.string.rss_source_clear_search),
                             onClick = onClearSearch
@@ -155,7 +156,7 @@ internal fun RssSourceScreen(
             }
         } else {
             items(
-                items = sources,
+                items = versionedSources,
                 key = { it.sourceUrl },
                 contentType = { "rssSource" }
             ) { source ->

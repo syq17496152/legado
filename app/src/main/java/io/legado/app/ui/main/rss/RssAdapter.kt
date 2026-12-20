@@ -14,6 +14,7 @@ import io.legado.app.data.entities.RssSource
 import io.legado.app.databinding.ItemRssBinding
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
+import io.legado.app.help.source.getAbsoluteIcon
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.titleTypeface
@@ -57,7 +58,7 @@ class RssAdapter(
                 if (unreadOrigins.contains(item.sourceUrl)) View.VISIBLE else View.GONE
             val options = RequestOptions()
                 .set(OkHttpModelLoader.sourceOriginOption, item.sourceUrl)
-            ImageLoader.load(fragment, lifecycle, item.sourceIcon)
+            ImageLoader.load(fragment, lifecycle, item.getAbsoluteIcon())
                 .apply(options)
                 .centerCrop()
                 .placeholder(R.drawable.image_rss)

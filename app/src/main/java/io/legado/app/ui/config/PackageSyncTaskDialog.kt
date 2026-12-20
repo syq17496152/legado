@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +45,7 @@ import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.utils.showDialogFragment
+import io.legado.app.ui.widget.components.AppShapes
 
 /**
  * 云端同步任务进度弹框（my-compose-full W6.3：原 AndroidAlertBuilder+编程式 View 列表
@@ -87,6 +87,10 @@ class PackageSyncTaskDialog : ComposeDialogFragment() {
                     .sortedWith(compareBy<WebDavTaskState> { it.status.sortOrder() }.thenBy { it.bookName })
                 AppDialogFrame(
                     title = stringResource(R.string.package_sync_task_title),
+                    // 内容自带 LazyColumn（任务列表）：必须关闭框架的外层 verticalScroll，
+                    // 否则 LazyColumn 会收到无限高度约束并抛
+                    // "Vertically scrollable component was measured with an infinity maximum height constraints"
+                    scrollContent = false,
                     content = {
                         if (tasks.isEmpty()) {
                             Text(
@@ -130,7 +134,7 @@ private fun PackageSyncTaskRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(AppShapes.rounded(10))
             .background(style.fieldSurface)
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
@@ -148,7 +152,7 @@ private fun PackageSyncTaskRow(
                 color = style.accent,
                 fontSize = 12.sp,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(AppShapes.Chip)
                     .background(style.accent.copy(alpha = 0.1f))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             )

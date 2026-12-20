@@ -189,6 +189,12 @@ class WelcomeConfigFragment : ComposeSettingFragment() {
                 if (index == 0) {
                     removePref(key)
                     BookCover.upDefaultCover()
+                    // 日/夜欢迎图都删空后关闭“自定义欢迎”，避免仍被判定为自定义欢迎页
+                    if (shouldDisableCustomWelcome(AppConfig.welcomeImage, AppConfig.welcomeImageDark)) {
+                        updateBooleanSetting(PreferKey.customWelcome, false)
+                    }
+                    // 让摘要立即刷新，否则删除后仍显示旧路径，看起来像“删不掉”
+                    refreshSettings()
                 } else {
                     launchImagePicker(requestCode)
                 }
@@ -280,3 +286,7 @@ class WelcomeConfigFragment : ComposeSettingFragment() {
         }
     }
 }
+
+/** 日间与夜间欢迎图都为空时，自定义欢迎应自动关闭（否则欢迎页仍按“自定义”分支渲染）。 */
+internal fun shouldDisableCustomWelcome(dayImage: String?, nightImage: String?): Boolean =
+    dayImage.isNullOrBlank() && nightImage.isNullOrBlank()

@@ -2,6 +2,7 @@ package io.legado.app.ui.book.read.config
 
 import io.legado.app.ui.widget.components.AppShapes
 import android.content.DialogInterface
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
@@ -9,7 +10,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.ImageView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -46,11 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.viewinterop.AndroidView
-import io.legado.app.ui.widget.compose.releaseComposeImage
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +60,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.toColorInt
-import androidx.appcompat.widget.AppCompatImageView
 import com.jaredrummler.android.colorpicker.ColorPickerDialog
 import io.legado.app.R
 import io.legado.app.constant.AppLog
@@ -69,8 +70,8 @@ import io.legado.app.constant.EventBus
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.DefaultData
 import io.legado.app.help.book.isImage
+import io.legado.app.help.config.PresetBackgrounds
 import io.legado.app.help.config.ReadBookConfig
-import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.http.addHeaders
 import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.newCallResponseBody
@@ -79,6 +80,9 @@ import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.model.ReadBook
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.ui.book.read.ReadBookActivity
+import io.legado.app.utils.BitmapUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import io.legado.app.ui.widget.compose.rememberAppDialogStyle
@@ -116,7 +120,6 @@ import java.io.FileOutputStream
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlin.coroutines.CoroutineContext
 import splitties.init.appCtx
@@ -408,7 +411,7 @@ class BgTextConfigDialog() : ComposeDialogFragment() {
             ) {
                 Box(
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(20.dp)
                         .clip(AppShapes.rounded(5))
                         .background(color)
                 )
@@ -485,7 +488,7 @@ class BgTextConfigDialog() : ComposeDialogFragment() {
                     painter = painterResource(iconRes),
                     contentDescription = text,
                     tint = if (danger) style.danger else style.primaryText,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
@@ -680,20 +683,29 @@ class BgTextConfigDialog() : ComposeDialogFragment() {
 
     @Composable
     private fun PresetBackgroundPreview(imageName: String, modifier: Modifier = Modifier) {
-        AndroidView(
-            modifier = modifier,
-            factory = { viewContext ->
-                AppCompatImageView(viewContext).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                }
-            },
-            update = { imageView ->
-                ImageLoader.load(imageView.context, "file:///android_asset/bg/$imageName")
-                    .centerCrop()
-                    .into(imageView)
-            },
-            onRelease = { it.releaseComposeImage() }
-        )
+        val context = LocalContext.current
+        // 与阅读页同源解码路径：assets/bg 是 file:///android_asset 形式，
+        // Glide 的 File 加载会失败露出黑底，这里直接复用 BitmapUtils 降采样解码。
+        val bitmap by produceState<Bitmap?>(initialValue = null, imageName) {
+            value = withContext(Dispatchers.IO) {
+                kotlin.runCatching {
+                    BitmapUtils.decodeAssetsBitmap(
+                        context, PresetBackgrounds.assetPath(imageName), 240, 420
+                    )
+                }.getOrNull()
+            }
+        }
+        val current = bitmap
+        if (current != null) {
+            Image(
+                bitmap = current.asImageBitmap(),
+                contentDescription = imageName,
+                contentScale = ContentScale.Crop,
+                modifier = modifier
+            )
+        } else {
+            Box(modifier)
+        }
     }
 
     private fun editStyleName() {

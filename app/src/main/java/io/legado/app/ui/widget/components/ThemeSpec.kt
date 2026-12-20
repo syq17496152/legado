@@ -23,7 +23,14 @@ data class ThemeSpec(
     val background: Color,
     val textPrimary: Color,
     val textSecondary: Color,
-    val isLight: Boolean
+    val isLight: Boolean,
+    /**
+     * R40.5：主题包中性面锚点（`ThemeUiPalette.cardColor`）。非 null 时 surface 族以它为基准推导，
+     * 避免 M3 弹层容器仅由 backgroundColor 推导而残留旧主题色调；null 保持原推导零变化。
+     */
+    val surfaceAnchor: Color? = null,
+    /** R40.5：主题包次级表面锚点（`ThemeUiPalette.tabBackgroundColor`）；null 时按旧公式推导。 */
+    val surfaceVariantAnchor: Color? = null
 )
 
 /**
@@ -56,8 +63,10 @@ fun ThemeSpec.toM3Scheme(): ColorScheme {
     val secondaryC = secondary
 
     val neutral = if (isLight) Color.White else Color.Black
-    val surface = lerp(bg, neutral, if (isLight) 0.08f else 0.10f)
-    val surfaceVariant = lerp(bg, onBg, if (isLight) 0.05f else 0.14f)
+    // R40.5：主题包有自定义卡片/次级面时以它们为锚点，弹层 M3 容器不再只由 backgroundColor 推导
+    val cardAnchor = surfaceAnchor
+    val surface = cardAnchor ?: lerp(bg, neutral, if (isLight) 0.08f else 0.10f)
+    val surfaceVariant = surfaceVariantAnchor ?: lerp(bg, onBg, if (isLight) 0.05f else 0.14f)
     val outline = lerp(bg, onBg, if (isLight) 0.22f else 0.24f)
 
     val onPrimary = contrastOn(primaryC)
@@ -66,10 +75,11 @@ fun ThemeSpec.toM3Scheme(): ColorScheme {
     // 补全槽位推导（视频设置面板开关/单选弹框随主题的关键）
     val primaryContainer = lerp(surface, primaryC, if (isLight) 0.12f else 0.30f)
     // 亮色层级幅度 0.04-0.14（light-theme-contrast-fix AD-06：原 0.02-0.08 与背景同色观感，层级不可辨）
-    val surfaceContainerLowest = lerp(bg, neutral, if (isLight) 0.04f else 0.06f)
-    val surfaceContainerLow = lerp(bg, neutral, if (isLight) 0.06f else 0.08f)
-    val surfaceContainerHigh = lerp(bg, neutral, if (isLight) 0.10f else 0.16f)
-    val surfaceContainerHighest = lerp(bg, neutral, if (isLight) 0.14f else 0.20f)
+    val surfaceBase = cardAnchor ?: bg
+    val surfaceContainerLowest = lerp(surfaceBase, neutral, if (isLight) 0.04f else 0.06f)
+    val surfaceContainerLow = lerp(surfaceBase, neutral, if (isLight) 0.06f else 0.08f)
+    val surfaceContainerHigh = lerp(surfaceBase, neutral, if (isLight) 0.10f else 0.16f)
+    val surfaceContainerHighest = lerp(surfaceBase, neutral, if (isLight) 0.14f else 0.20f)
     // R28/AD-14（2026-09-23）：error 收敛到 danger 语义色**单源** `AppSemanticColors.Danger`。
     // 改造前为硬编码的浅红/深红字面色值（不随主题）+ 亮底取白、暗底取黑的内联推导
     // ⇒ 与 ui-standards/color.md §7.1「danger 真值单源」冲突：所有消费 error 键的组件

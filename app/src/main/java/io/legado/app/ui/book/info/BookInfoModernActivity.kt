@@ -71,11 +71,15 @@ import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.main.ai.AiImageGalleryActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.MenuAction
+import io.legado.app.lib.theme.accentColor
+import io.legado.app.ui.widget.refresh.applyAppRefreshStyle
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.ui.widget.dialog.VariableDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
+import io.legado.app.help.share.ShareEntry
+import io.legado.app.help.share.ShareLauncher
 import io.legado.app.utils.GSON
 import io.legado.app.utils.StartActivityContract
 import io.legado.app.utils.observeEvent
@@ -112,8 +116,13 @@ class BookInfoModernActivity :
     override val binding: ViewBinding by lazy {
         composeView = ComposeView(this)
         refreshLayout = SwipeRefreshLayout(this).apply {
+            // R11.5：详情页下拉指示器接入单源样式（与书架/订阅同色同偏移）
+            applyAppRefreshStyle(accentColor)
+            // 子视图必须插到 index 0：转圈是 SwipeRefreshLayout 构造期加入的 0 号子视图，
+            // 追加进来的不透明 Compose 内容会把它整块盖住（详见 BookshelfScreen 同处注释）。
             addView(
                 composeView,
+                0,
                 ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -1045,26 +1054,17 @@ class BookInfoModernActivity :
 
     private fun shareBook() {
         val book = viewModel.getBook() ?: return
-        val bookJson = GSON.toJson(book)
-        // 视频/大体量书 JSON 可达数 MB（Binder 事务上限），超阈值降级为仅分享书源链接
-        val shareStr = if (bookJson.length > MAX_SHARE_BOOK_JSON) {
-            book.bookUrl
-        } else {
-            "${book.bookUrl}#$bookJson"
-        }
+        // R28.1：统一载荷（`bookUrl#json`，超阈值降级仅链接）由 ShareEntry 生成，页面不自拼分享串/Intent
+        val payload = ShareEntry.forBook(book.bookUrl, GSON.toJson(book))
         SourceCallBack.callBackBtn(
             this,
             SourceCallBack.CLICK_SHARE_BOOK,
             viewModel.bookSource,
             book,
             null,
-            result = shareStr
+            result = payload.text
         ) {
-            val intent = Intent(Intent.ACTION_SEND)
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            intent.putExtra(Intent.EXTRA_TEXT, shareStr)
-            intent.type = "text/plain"
-            startActivity(Intent.createChooser(intent, book.name))
+            ShareLauncher.share(this, payload, book.name)
         }
     }
 
@@ -1108,6 +1108,3 @@ class BookInfoModernActivity :
         }
     }
 }
-
-/** 分享书籍 JSON 的长度上限（超限降级为仅分享链接，同经典页口径） */
-private const val MAX_SHARE_BOOK_JSON = 300_000

@@ -162,6 +162,24 @@ object TopBarConfig {
         } else {
             emptyMap()
         }
+        return mergeEntries(context, isNight, local, remote)
+    }
+
+    /**
+     * R43.5：本地快照（本地包 + 远端缓存，不联网）——供子页面首屏立即上屏，再后台刷新远端。
+     */
+    suspend fun loadSnapshot(context: Context, isNight: Boolean, containerId: String? = null, scope: String? = null): List<Entry> {
+        val local = loadLocal(isNight).associateBy { it.dirName }
+        val remote = readRemoteCache(isNight, containerId).associateBy { it.dirName }
+        return mergeEntries(context, isNight, local, remote)
+    }
+
+    private fun mergeEntries(
+        context: Context,
+        isNight: Boolean,
+        local: Map<String, Entry>,
+        remote: Map<String, Entry>
+    ): List<Entry> {
         val entries = linkedMapOf<String, Entry>()
         entries[DEFAULT_DIR_NAME] = defaultEntry(context, isNight)
         (local.keys + remote.keys).forEach { key ->

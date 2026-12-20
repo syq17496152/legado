@@ -48,6 +48,7 @@ import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.R
 import io.legado.app.ui.widget.ModernActionPopup
+import io.legado.app.ui.widget.components.AppTabRow
 import androidx.compose.material3.MaterialTheme
 import io.legado.app.ui.theme.bodyTertiary
 
@@ -81,7 +82,6 @@ fun AppPackageManageScreen(
                 if (showDayNightTabs) {
                     AppPackageManageTabs(
                         isNightMode = isNightMode,
-                        palette = palette,
                         onSwitch = onSwitchDayNight
                     )
                 }
@@ -384,70 +384,24 @@ private fun AppPackageManageMoreButton(
     )
 }
 
+/**
+ * R14 Tab 归一（2026-12-14）：删除自绘 `AppPackageManageTabButton`（34dp + 14% 淡底 + 12dp 圆角），
+ * 改用唯一 Tab 实现 [AppTabRow]（36dp 胶囊 / 13sp / 选中实心强调色 + 反色文字）。
+ */
 @Composable
 private fun AppPackageManageTabs(
     isNightMode: Boolean,
-    palette: AppManagementPalette,
     onSwitch: (Boolean) -> Unit
 ) {
-    AppManagementCard(
-        palette = palette,
-        modifier = Modifier.fillMaxWidth(),
-        insidePadding = PaddingValues(4.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            AppPackageManageTabButton(
-                text = stringResource(R.string.theme_day),
-                selected = !isNightMode,
-                palette = palette,
-                onClick = { onSwitch(false) },
-                modifier = Modifier.weight(1f)
-            )
-            AppPackageManageTabButton(
-                text = stringResource(R.string.theme_night),
-                selected = isNightMode,
-                palette = palette,
-                onClick = { onSwitch(true) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AppPackageManageTabButton(
-    text: String,
-    selected: Boolean,
-    palette: AppManagementPalette,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .height(34.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(palette.miuix.actionRadius ?: 12.dp),
-        color = if (selected) palette.settings.accent.copy(alpha = 0.14f) else Color.Transparent,
-        contentColor = if (selected) palette.settings.accent else palette.settings.primaryText,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = text,
-                color = if (selected) palette.settings.accent else palette.settings.primaryText,
-                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
+    AppTabRow(
+        items = listOf(
+            stringResource(R.string.theme_day),
+            stringResource(R.string.theme_night)
+        ),
+        selectedIndex = if (isNightMode) 1 else 0,
+        onSelected = { index -> onSwitch(index == 1) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    )
 }

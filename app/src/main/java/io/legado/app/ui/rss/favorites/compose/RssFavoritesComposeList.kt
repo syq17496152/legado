@@ -1,17 +1,11 @@
 package io.legado.app.ui.rss.favorites.compose
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import io.legado.app.R
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssStar
 import io.legado.app.ui.rss.article.compose.RssArticleImageQuery
@@ -48,23 +42,17 @@ fun RssStarComposeList(
             items = items,
             key = { _, star -> "${star.origin}|${star.link}" }
         ) { _, star ->
-            Column(modifier = Modifier.fillMaxWidth()) {
-                RssArticleListRow(
-                    title = star.title,
-                    pubDate = star.pubDate,
-                    read = false,
-                    origin = star.origin,
-                    link = star.link,
-                    queryImage = RssStarImageQuery,
-                    onClick = { onItemClick(star) },
-                    onLongClick = { onItemLongClick(star) }
-                )
-                // 原 `VerticalDivider`（DividerItemDecoration）在相邻两项之间画线
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = colorResource(R.color.bg_divider_line)
-                )
-            }
+            // 2026-12-19 用户反馈：行间 `bg_divider_line` 分隔黑条特别丑 ⇒ 与文章列表样式 0 一致不画分隔线
+            RssArticleListRow(
+                title = star.title,
+                pubDate = star.pubDate,
+                read = false,
+                origin = star.origin,
+                link = star.link,
+                queryImage = RssStarImageQuery,
+                onClick = { onItemClick(star) },
+                onLongClick = { onItemLongClick(star) }
+            )
         }
     }
 }

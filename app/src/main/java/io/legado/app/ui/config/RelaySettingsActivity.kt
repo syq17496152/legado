@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +65,9 @@ import io.legado.app.service.relay.RelayConnectionState
 import io.legado.app.service.relay.RelayControlClient
 import io.legado.app.service.relay.RelaySecretStore
 import io.legado.app.service.relay.RelayService
+import io.legado.app.service.relay.RelayShareRecord
 import io.legado.app.service.relay.RelayShareResult
+import io.legado.app.service.relay.RelayShareStore
 import io.legado.app.service.relay.RelayStateRepository
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.GlassTopAppBar
@@ -97,6 +100,15 @@ class RelaySettingsActivity : BaseActivity<ViewBinding>() {
         }
     }
 
+    /**
+     * R9（2026-12-14）：本页属管理族但此前**未**接背景透明度 ⇒ 同主题包下与其它管理页「有的透底图、有的不透」。
+     * 置 true 后走 `BaseActivity` tint 分支；内容层已是 `palette.settings.page`（含 alpha），两层一致。
+     */
+    override fun manageBackgroundAlphaEnabled(): Boolean = true
+
+    /** R28.5：本机持久化分享清单的界面态（Compose 直接读 value 触发重组） */
+    private lateinit var shareListState: MutableState<List<RelayShareRecord>>
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         val prefs = defaultSharedPreferences
         val identityId = if (RelaySecretStore.isSupported) {
@@ -112,6 +124,7 @@ class RelaySettingsActivity : BaseActivity<ViewBinding>() {
         } else {
             ""
         }
+        shareListState = mutableStateOf(RelayShareStore.list(this))
         val composeView = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             layoutParams = ViewGroup.LayoutParams(
@@ -137,6 +150,8 @@ class RelaySettingsActivity : BaseActivity<ViewBinding>() {
                         onCopyShare = { sendToClip(it) },
                         onShareQr = { shareWithQr(it, getString(R.string.public_web_relay_share_qr)) },
                         onRevokeShare = ::revokeShare,
+                        shareRecords = shareListState.value,
+                        onRevokeAllShares = ::confirmRevokeAllShares,
                         onTest = ::testConnection,
                         onShareOptionsChange = { permanent, progressSync ->
                             prefs.edit()
@@ -284,6 +299,10 @@ class RelaySettingsActivity : BaseActivity<ViewBinding>() {
                     }
                 }
             }
+            // R28.5：创建成功即写入本机持久化清单（id/时间/链接/失效时间），供「我的分享」与断电吊销使用
+            result.getOrNull()?.let { created ->
+                shareListState.value = RelayShareStore.add(this@RelaySettingsActivity, created)
+            }
             onResult(
                 result.getOrNull(),
                 result.exceptionOrNull()?.message ?: getString(R.string.public_web_relay_share_created)
@@ -301,8 +320,20 @@ class RelaySettingsActivity : BaseActivity<ViewBinding>() {
                     }
                 }
             }
-            onResult(result.isSuccess, result.exceptionOrNull()?.message ?: getString(R.string.public_web_relay_share_revoked))
+            if (result.isSuccess) {
+                shareListState.value = RelayShareStore.remove(this@RelaySettingsActivity, id)
+            }
+            onResult(
+                result.isSuccess,
+                result.exceptionOrNull()?.let { RelayShareActions.failureMessage(this@RelaySettingsActivity, it) }
+                    ?: getString(R.string.public_web_relay_share_revoked)
+            )
         }
+    }
+
+    /** R28.5 撤销全部：二次确认与批处理见 RelayShareActions */
+    private fun confirmRevokeAllShares() {
+        RelayShareActions.confirmRevokeAll(this, shareListState.value) { shareListState.value = it }
     }
 }
 
@@ -323,6 +354,8 @@ private fun RelaySettingsScreen(
     onCopyShare: (String) -> Unit,
     onShareQr: (String) -> Unit,
     onRevokeShare: (String, (Boolean, String) -> Unit) -> Unit,
+    shareRecords: List<RelayShareRecord>,
+    onRevokeAllShares: () -> Unit,
     onTest: (String, String) -> Unit,
     onShareOptionsChange: (Boolean, Boolean) -> Unit,
     onOpenBatterySettings: () -> Unit
@@ -584,6 +617,16 @@ private fun RelaySettingsScreen(
                             )
                         }
                     }
+
+                    // R28.5「我的分享」区块（实现见 RelaySharesSection.kt，抽离保持 G-38 行数上限）
+                    RelaySharesSection(
+                        palette = palette,
+                        shareRecords = shareRecords,
+                        onCopyShare = onCopyShare,
+                        onRevokeShare = onRevokeShare,
+                        onRevokeMessage = { operationMessage = it },
+                        onRevokeAllShares = onRevokeAllShares
+                    )
 
                     AppSettingSectionTitle(
                         title = stringResource(R.string.public_web_relay_security),

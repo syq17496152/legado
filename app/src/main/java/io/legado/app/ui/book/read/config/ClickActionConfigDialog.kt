@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.reader.ReaderGestureGuide
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.AppDialogStyle
@@ -61,8 +62,10 @@ import io.legado.app.ui.widget.compose.LegadoMiuixChoiceRow
 import io.legado.app.ui.widget.compose.LegadoMiuixFloatingPanel
 import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.toMiuixPalette
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.putPrefInt
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import io.legado.app.ui.theme.bodySecondary
 import io.legado.app.ui.theme.bodyLargeX
 
@@ -159,6 +162,12 @@ class ClickActionConfigDialog : ComposeDialogFragment() {
             mutableStateOf(clickSlots.map { it.currentValue() })
         }
         var activeSlotIndex by remember { mutableStateOf<Int?>(null) }
+        // R25.3：改动绑定后的一次性说明（沿用 videoGestureGuideShown：确认后写 true 不再重复）
+        var guideHintVisible by remember { mutableStateOf(false) }
+        // R25.5：读屏悬浮翻页按钮开关（默认开）
+        var a11yNavEnabled by remember {
+            mutableStateOf(getPrefBoolean(PreferKey.readerA11yFloatingNavEnabled, true))
+        }
         SideEffect {
             closeActionPicker = {
                 if (activeSlotIndex == null) {
@@ -192,6 +201,40 @@ class ClickActionConfigDialog : ComposeDialogFragment() {
                     onSlotClick = { activeSlotIndex = it },
                     modifier = Modifier.weight(1f)
                 )
+                // R25.3：手势示意页常驻说明（九宫格各格已显示当前绑定动作）
+                Text(
+                    text = stringResource(R.string.reader_gesture_guide_hint),
+                    color = style.primaryText.copy(alpha = 0.78f),
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                // R25.5：读屏开启时的悬浮翻页按钮开关（48dp 触控高度；写偏好经内核唯一入口）
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.reader_a11y_nav_toggle),
+                        color = style.primaryText.copy(alpha = 0.78f),
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = a11yNavEnabled,
+                        onCheckedChange = { enabled ->
+                            a11yNavEnabled = enabled
+                            io.legado.app.service.kernel.AppSettingsKernel
+                                .readerA11yFloatingNavEnabledSave(enabled)
+                        }
+                    )
+                }
             }
 
             activeSlotIndex?.let { slotIndex ->
@@ -202,15 +245,59 @@ class ClickActionConfigDialog : ComposeDialogFragment() {
                     onDismiss = { activeSlotIndex = null },
                     onSelected = { action ->
                         val slot = clickSlots.getOrNull(slotIndex) ?: return@ActionPickerOverlay
+                        val previous = values.getOrNull(slotIndex)
                         putPrefInt(slot.prefKey, action)
                         values = values.toMutableList().apply {
                             if (slotIndex in indices) {
                                 this[slotIndex] = action
                             }
                         }
+                        // R25.3：仅在真正改动且用户尚未确认过提示时弹一次
+                        if (previous != action && ReaderGestureGuide.shouldShowHint(
+                                getPrefBoolean(PreferKey.readerGestureGuideShown, false)
+                            )
+                        ) {
+                            guideHintVisible = true
+                        }
                         activeSlotIndex = null
                     }
                 )
+            }
+
+            if (guideHintVisible) {
+                LegadoMiuixCard(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(6.dp),
+                    color = style.surface,
+                    contentColor = style.primaryText,
+                    cornerRadius = style.actionRadius,
+                    insidePadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.reader_gesture_updated_hint),
+                            color = style.primaryText,
+                            fontSize = MaterialTheme.typography.bodySecondary.fontSize,
+                            lineHeight = 20.sp
+                        )
+                        Text(
+                            text = stringResource(R.string.ok),
+                            color = style.accent,
+                            fontSize = MaterialTheme.typography.bodySecondary.fontSize,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .clickable {
+                                    // G-77：写偏好经内核唯一入口
+                                    io.legado.app.service.kernel.AppSettingsKernel
+                                        .readerGestureGuideShownSave(true)
+                                    guideHintVisible = false
+                                }
+                        )
+                    }
+                }
             }
         }
     }

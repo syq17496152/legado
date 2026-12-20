@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TV 桌面显示名（覆盖 main 同名资源；主 manifest 用 ${app_name} 占位符） -->
+    <string name="app_name">阅读M TV</string>
+</resources>

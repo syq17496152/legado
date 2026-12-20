@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -27,6 +26,7 @@ import io.legado.app.ui.widget.compose.AppManagementAction
 import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.AppManagementScaffold
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.components.AppShapes
 import androidx.compose.foundation.ExperimentalFoundationApi
 
 /**
@@ -96,7 +96,7 @@ private fun CoverImageCell(
     androidx.compose.foundation.layout.Box(
         modifier = Modifier
             .aspectRatio(0.75f)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(AppShapes.Chip)
             .combinedClickable(onClick = {}, onLongClick = onDelete)
     ) {
         AndroidView(

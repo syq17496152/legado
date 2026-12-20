@@ -18,9 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.os.bundleOf
+import io.legado.app.R
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.localBook.epubcore.template.EpubReaderTemplate
@@ -95,7 +97,7 @@ class ReaderTemplatePreviewDialog : ComposeDialogFragment() {
                         ).coerceIn(PreviewMinHeightDp, PreviewMaxHeightDp).dp
                     AppDialogFrame(
                         title = title,
-                        message = "示例章节按正式渲染链路预演：滚动模板可直接上下滑动，分页模板用下方按钮翻页。",
+                        message = stringResource(R.string.uiux_b4_reader_preview_demo_message),
                         scrollContent = false,
                         content = {
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -210,7 +212,11 @@ class ReaderTemplatePreviewDialog : ComposeDialogFragment() {
         // 与阅读页同口径取排版参数 ⇒ 预览所见即所得（字号/行高/字色都跟随用户当前阅读设置）
         val sizePx = ReadBookConfig.textSize.toFloat().spToPx().coerceAtLeast(1f)
         engine.render(
-            chapter = ChapterRef(chapterIndex = 0, chapterHref = PreviewChapterHref, title = "样例章节"),
+            chapter = ChapterRef(
+                chapterIndex = 0,
+                chapterHref = PreviewChapterHref,
+                title = view.context.getString(R.string.uiux_b4_reader_preview_sample_chapter)
+            ),
             position = null,
             config = RenderConfig(
                 pageWidthPx = width,

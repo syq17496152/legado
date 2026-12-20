@@ -29,7 +29,8 @@ object DatabaseMigrations {
             migration_109_110, migration_110_111, migration_111_112, migration_112_113,
             migration_113_114, migration_114_115, migration_115_116, migration_116_117,
             migration_117_118, migration_118_119, migration_119_120, migration_120_121,
-            migration_121_122, migration_122_123, migration_123_124
+            migration_121_122, migration_122_123, migration_123_124, migration_124_125,
+            migration_125_126
         )
     }
 
@@ -997,7 +998,7 @@ object DatabaseMigrations {
 
 
     /**
-     * B7: 101→102 新增 source_recycle_bin 表（规则回收站）
+     * B7: 101→102 新增 source_recycle_bin 表（回收站）
      */
     private val migration_101_102 = object : Migration(101, 102) {
         override fun migrate(db: SupportSQLiteDatabase) {
@@ -2005,6 +2006,41 @@ object DatabaseMigrations {
             }.onFailure { e ->
                 AppLog.put("AppDatabase Migration 123→124: 重建 book_search_fts 失败: ${e.message}")
             }
+        }
+    }
+
+    /**
+     * 124 → 125（R21.1 下载场景）：`download_tasks` 新增 `scene`（VIDEO / APP_UPDATE / OTHER）。
+     * 存量任务一律落 `OTHER`，与改造前行为一致。
+     */
+    private val migration_124_125 = object : Migration(124, 125) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            kotlin.runCatching {
+                db.execSQL("ALTER TABLE `download_tasks` ADD COLUMN `scene` TEXT NOT NULL DEFAULT 'OTHER'")
+                AppLog.put("AppDatabase Migration 124→125: download_tasks 新增 scene 成功")
+            }.onFailure { e ->
+                AppLog.put("AppDatabase Migration 124→125: download_tasks 新增 scene 失败: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * 125 → 126（R24.5 订阅定时刷新）：`rssSources` 新增 4 列（只加列，回退安全）。
+     *
+     * - `updateInterval`：定时刷新间隔小时（0 = 关闭；存量源默认关闭 ⇒ 零打扰）
+     * - `notifyNew`：有新内容时是否提醒（默认 false）
+     * - `lastRefreshTime`：上次内容刷新完成时间（0 = 从未；不复用既有 `lastUpdateTime` 规则版本时间）
+     * - `lastNotifyTime`：上次新内容提醒时间（同源 24h 去重）
+     *
+     * 直接 `execSQL` 不吞异常：列没加上会在 Room schema 校验时立刻暴露，避免静默带病上线。
+     */
+    private val migration_125_126 = object : Migration(125, 126) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `rssSources` ADD COLUMN `updateInterval` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `rssSources` ADD COLUMN `notifyNew` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `rssSources` ADD COLUMN `lastRefreshTime` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `rssSources` ADD COLUMN `lastNotifyTime` INTEGER NOT NULL DEFAULT 0")
+            AppLog.put("AppDatabase Migration 125→126: rssSources 新增 4 列（定时刷新/提醒）成功")
         }
     }
 

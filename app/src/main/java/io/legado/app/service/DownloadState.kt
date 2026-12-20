@@ -61,7 +61,9 @@ data class DownloadTask(
     /** 下载请求头 JSON（防盗链 Referer/Cookie 等），续传/恢复时复用 */
     val headersJson: String? = null,
     /** B8：实际落盘目录（attempt 起始记录，删除清理优先使用，防目录变更错位） */
-    val targetDir: String? = null
+    val targetDir: String? = null,
+    /** R21.1：下载场景（应用更新在管理页带「应用更新」标签并可回跳安装） */
+    val scene: DownloadScene = DownloadScene.OTHER
 )
 
 object DownloadState {
@@ -163,7 +165,8 @@ object DownloadState {
         fileName: String,
         taskType: DownloadTaskType = DownloadTaskType.DIRECT,
         startTime: Long = System.currentTimeMillis(),
-        headersJson: String? = null
+        headersJson: String? = null,
+        scene: DownloadScene = DownloadScene.OTHER
     ): Long {
         val entity = DownloadTaskEntity(
             url = url,
@@ -171,12 +174,13 @@ object DownloadState {
             taskType = taskType.name,
             headersJson = headersJson,
             status = DownloadStatus.WAITING.name,
+            scene = scene.name,
             startTime = startTime
         )
         val id = appDb.downloadTaskDao.insert(entity)
         val task = DownloadTask(
             id = id, url = url, fileName = fileName, startTime = startTime,
-            taskType = taskType, status = DownloadStatus.WAITING
+            taskType = taskType, status = DownloadStatus.WAITING, scene = scene
         )
         taskMap.value = taskMap.value + (id to task)
         return id
@@ -325,7 +329,8 @@ object DownloadState {
                 localPath = entity.localPath,
                 errorCode = entity.errorCode,
                 headersJson = entity.headersJson,
-                targetDir = entity.targetDir
+                targetDir = entity.targetDir,
+                scene = DownloadScene.ofName(entity.scene)
             )
             rebuilt[task.id] = task
             if (wasActive) autoResume.add(task.id)

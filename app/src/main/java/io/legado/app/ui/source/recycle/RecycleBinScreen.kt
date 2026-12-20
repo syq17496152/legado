@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,12 +27,10 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.RssFeed
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,7 +38,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -51,10 +47,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
 import io.legado.app.help.source.SourceRecycleBinHelp
-import io.legado.app.ui.widget.RoundedTagBarView
+import io.legado.app.ui.widget.components.AppTabSpec
+import io.legado.app.ui.widget.components.AppTabStrip
 import io.legado.app.ui.widget.components.ConfirmDialog
+import io.legado.app.ui.widget.components.AppEmptyState
+import io.legado.app.ui.widget.components.EmptyKind
 import io.legado.app.ui.widget.components.EmptyStateAction
-import io.legado.app.ui.widget.components.EmptyStatePlaceholder
 import io.legado.app.ui.widget.components.ShelfListSkeleton
 import io.legado.app.ui.widget.compose.AppManagementAction
 import io.legado.app.ui.widget.compose.AppManagementLazyColumn
@@ -81,10 +79,10 @@ data class RecycleBinDisplayItem(
 /**
  * 回收站页（产品化二期）。
  *
- * - 顶部分类 Tab：复用下载页 `RoundedTagBarView`，固定 8 项（全部 + 7 类，含计数）
+ * - 顶部分类 Tab：大药丸轨 `AppTabStrip`（与下载管理等页内 Tab 同源），固定 8 项（全部 + 7 类，含计数）
  * - 全局搜索：由 `AppManagementScaffold` 内置 search 承载，输入即跨分类
  * - 行：类型图标 + 分组名 + 详情；还原冲突三态（覆盖/跳过/保留两者）
- * - 右上角溢出菜单：回收站设置（开关）、排序、清空、帮助
+ * - 右上角溢出菜单：排序、清空、帮助（回收站恒启用，无开关）
  * - 空态：操作引导 + 去书源管理快捷入口
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -95,7 +93,6 @@ fun RecycleBinScreen(
     typeCounts: Map<String, Int>,
     query: String,
     sortAsc: Boolean,
-    recycleBinEnabled: Boolean,
     isLoading: Boolean,
     pendingRestoreItems: List<RecycleBinDisplayItem>,
     selectionCount: Int,
@@ -103,7 +100,6 @@ fun RecycleBinScreen(
     onTypeFilterChange: (String?) -> Unit,
     onQueryChange: (String) -> Unit,
     onSortToggle: () -> Unit,
-    onRecycleBinEnabledChange: (Boolean) -> Unit,
     onOpenSourceManage: () -> Unit,
     onToggleSelect: (Int, Boolean) -> Unit,
     onSelectAll: (Boolean) -> Unit,
@@ -124,7 +120,6 @@ fun RecycleBinScreen(
     var deleteItem by remember { mutableStateOf<RecycleBinDisplayItem?>(null) }
     var deleteSelectionVisible by remember { mutableStateOf(false) }
     var emptyConfirmVisible by remember { mutableStateOf(false) }
-    var settingsVisible by remember { mutableStateOf(false) }
     var detailItem by remember { mutableStateOf<RecycleBinDisplayItem?>(null) }
 
     val allSelected = items.isNotEmpty() && items.all { it.isSelected }
@@ -136,7 +131,6 @@ fun RecycleBinScreen(
         if (typeFilter == null) R.string.recycle_bin_empty_msg else R.string.recycle_bin_empty_type_msg
     )
     val helpLabel = stringResource(R.string.help)
-    val settingsLabel = stringResource(R.string.recycle_bin_settings)
     val sortLabel = stringResource(
         if (sortAsc) R.string.recycle_bin_sort_old_first else R.string.recycle_bin_sort_new_first
     )
@@ -159,11 +153,6 @@ fun RecycleBinScreen(
                 text = moreMenuLabel,
                 menuActions = {
                     listOf(
-                        AppManagementMenuAction(
-                            text = settingsLabel,
-                            icon = Icons.Default.Settings,
-                            onClick = { settingsVisible = true }
-                        ),
                         AppManagementMenuAction(
                             text = sortLabel,
                             icon = Icons.Default.Sort,
@@ -199,18 +188,18 @@ fun RecycleBinScreen(
         onInvertSelection = onRevertSelection
     ) { _ ->
         Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-            // 顶部分类 Tab（与下载页同源组件）；回收站整体为空时不展示
+            // 顶部分类 Tab：页内互斥 Tab 属**大药丸轨**（R16 双轨裁定），统一定 AppTabStrip
+            // （外观单源 AppTabSpec：36dp/18dp/13sp/8dp/无底栏）；回收站整体为空时不展示
             if (!isLoading && totalCount > 0) {
                 AndroidView(
                     factory = { ctx ->
-                        RoundedTagBarView(ctx).apply {
-                            setOnTagClickListener { index ->
+                        AppTabStrip(ctx).apply {
+                            onSelected = { index ->
                                 RecycleBinFilters.typeOrder.getOrNull(index)?.let(onTypeFilterChange)
                             }
                         }
                     },
                     update = { view ->
-                        view.applyTopBarStyle()
                         val labels = RecycleBinFilters.typeOrder.map { type ->
                             val count = if (type == null) totalCount else typeCounts[type] ?: 0
                             val name = if (type == null) {
@@ -218,36 +207,42 @@ fun RecycleBinScreen(
                             } else {
                                 view.context.getString(typeLabelRes(type))
                             }
-                            RoundedTagBarView.Item("$name($count)")
+                            "$name($count)"
                         }
-                        val index = RecycleBinFilters.typeOrder.indexOf(typeFilter).coerceAtLeast(0)
-                        view.submitItems(labels, index)
+                        view.setItems(labels)
+                        view.setSelectedIndex(
+                            RecycleBinFilters.typeOrder.indexOf(typeFilter).coerceAtLeast(0)
+                        )
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimensionResource(R.dimen.bookshelf_tag_bar_margin_horizontal))
-                        .height(38.dp)
+                        .height(AppTabSpec.MinTouchTarget)
                 )
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     isLoading -> ShelfListSkeleton(compact = true)
-                    items.isEmpty() -> EmptyStatePlaceholder(
-                        icon = Icons.Default.Restore,
-                        title = stringResource(
-                            if (totalCount == 0) R.string.recycle_bin_is_empty else R.string.recycle_bin_is_empty_type
-                        ),
-                        subtitle = stringResource(
-                            if (totalCount == 0) R.string.recycle_bin_empty_guide else R.string.recycle_bin_empty_type_guide
-                        ),
-                        primaryAction = if (totalCount == 0) {
-                            EmptyStateAction(
+                    items.isEmpty() -> if (totalCount == 0) {
+                        // R22.4：回收站无内容 → SOURCE；按类型筛选后为空 → RESULT
+                        AppEmptyState(
+                            kind = EmptyKind.SOURCE,
+                            title = stringResource(R.string.recycle_bin_is_empty),
+                            description = stringResource(R.string.recycle_bin_empty_guide),
+                            primaryAction = EmptyStateAction(
                                 label = stringResource(R.string.recycle_bin_go_source_manage),
                                 onClick = onOpenSourceManage
-                            )
-                        } else null,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                            ),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        AppEmptyState(
+                            kind = EmptyKind.RESULT,
+                            title = stringResource(R.string.recycle_bin_is_empty_type),
+                            description = stringResource(R.string.recycle_bin_empty_type_guide),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     else -> Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -350,32 +345,6 @@ fun RecycleBinScreen(
                 }
             }
         }
-    }
-
-    // 回收站设置（开关）
-    if (settingsVisible) {
-        AlertDialog(
-            onDismissRequest = { settingsVisible = false },
-            title = { Text(stringResource(R.string.recycle_bin_settings)) },
-            text = {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = stringResource(R.string.source_recycle_bin_enabled),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(checked = recycleBinEnabled, onCheckedChange = onRecycleBinEnabledChange)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(stringResource(R.string.source_recycle_bin_enabled_s))
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { settingsVisible = false }) {
-                    Text(stringResource(R.string.ok))
-                }
-            }
-        )
     }
 
     // 条目详情

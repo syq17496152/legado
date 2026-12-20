@@ -50,16 +50,24 @@ DEFAULT_CONFIG = SCRIPT_DIR / "publish_config.json"
 # Stage2 双包构建计划：(包类型, build-legado.bat 参数模板)
 # 参数序: <debug|release> <显式版本号>
 # 2026-09-23 用户裁决：取消共存包，发版仅 test + release 两包
+# 2026-12-08 TV 版（G-82 / REQ-01）：追加 tv 变体两包，同一版本号四包发版。
+# 注意 tv 子命令的参数位：build-legado.bat tv <debug|release> <version>（版本是第 3 位）。
 BUILD_PLAN: List[Tuple[str, List[str]]] = [
     ("test", ["debug", "{version}"]),
     ("release", ["release", "{version}"]),
+    ("tv_test", ["tv", "debug", "{version}"]),
+    ("tv_release", ["tv", "release", "{version}"]),
 ]
 
-# 双包包名断言表（R7）：上传前逐一核对包名与包类型匹配（防混发）
+# 四包包名断言表（R7）：上传前逐一核对包名与包类型匹配（防混发）
 EXPECTED_PACKAGES = {
     "test": "io.legado.miss.app.debug",
     "release": "io.legado.miss.app.release",
+    "tv_test": "io.legado.miss.app.tv.debug",
+    "tv_release": "io.legado.miss.app.tv.release",
 }
+# 2026-12-20 用户裁定：本次发版不含 TV APK，手机测试/正式双包为必选，TV 变体可选（有匹配版本才发）
+REQUIRED_PACKAGES = ("test", "release")
 
 # ---------------------------------------------------------------- 更新日志规范常量
 # （update-log-release-optimize；规范正本 docs/project-rules/version-delivery-sync.md）
@@ -124,6 +132,9 @@ def parse_args():
     parser.add_argument("--skip-build", action="store_true",
                         help="跳过 Stage2 构建，复用 output/apk/ 各目录下最新产物直接走校验+发布+tag"
                              "（复用场景：双包已由 build-legado.bat 手工产出；发布版本取各包文件名版本 max）")
+    parser.add_argument("--skip-tag", action="store_true",
+                        help="跳过 Stage5 本地 git tag 与 origin tag 推送（promote_to_github 在公仓快照"
+                             "推送后由 GitHub Release 在快照提交上自动创建 tag，避免把含私有资产的全量提交当 tag 推公仓被 pre-push 拦）")
     parser.add_argument("--from-version",
                         help="发版正文区间起点版本（如 3.26.090820）；缺省时自动从 git tag 推断"
                              "（取小于当前版本的最大 tag）。发版正文=起点到当前版本的全部更新日志")
@@ -257,11 +268,12 @@ def scan_apk_files(config: dict, specified_version: Optional[str] = None) -> Tup
     return version, result
 
 
-def collect_latest_artifacts(config: dict) -> Tuple[str, Dict[str, Path]]:
-    """--skip-build 模式：各包目录取 mtime 最新产物（不限文件名版本），发布版本取各包版本 max。
+def collect_latest_artifacts(config: dict, specified_version: Optional[str] = None) -> Tuple[str, Dict[str, Path]]:
+    """--skip-build 模式：各包目录取 mtime 最新产物。
 
-    复用场景：双包已由 build-legado.bat 分批产出（文件名时间戳可能跨小时不一致），
-    versionName 差异在 Stage3 以 WARN 提示（skip_build 宽松模式），不阻断发布。
+    `specified_version` 提供时只收集该版本产物；手机 test/release 必选，
+    TV 变体（tv_test/tv_release）无该版本产物则跳过（本次发版不含 TV APK）。
+    未提供版本时保持旧口径（各目录取 mtime 最新，取版本 max）。
     """
     apk_dirs = config["apk_dirs"]
     apk_patterns = config["apk_patterns"]
@@ -272,11 +284,21 @@ def collect_latest_artifacts(config: dict) -> Tuple[str, Dict[str, Path]]:
     for pkg_type, dir_rel in apk_dirs.items():
         dir_path = PROJECT_ROOT / dir_rel
         pattern = apk_patterns.get(pkg_type, "*.apk")
+        optional = pkg_type not in REQUIRED_PACKAGES
         if not dir_path.exists():
+            if specified_version and optional:
+                log("SCAN", f"{pkg_type} 目录不存在，跳过（可选变体）", "WARN")
+                continue
             log("SCAN", f"目录不存在: {dir_path}", "ERROR")
             sys.exit(1)
         candidates = [p for p in dir_path.glob(pattern) if extract_version(p.name, version_pattern)]
+        if specified_version:
+            candidates = [p for p in candidates
+                          if extract_version(p.name, version_pattern) == specified_version]
         if not candidates:
+            if optional:
+                log("SCAN", f"{pkg_type}: 无 {specified_version or '匹配'} 产物，跳过（可选变体）", "WARN")
+                continue
             log("SCAN", f"{pkg_type} 目录无匹配产物: {dir_path}\\{pattern}", "ERROR")
             sys.exit(1)
         latest = max(candidates, key=lambda p: p.stat().st_mtime)
@@ -287,11 +309,11 @@ def collect_latest_artifacts(config: dict) -> Tuple[str, Dict[str, Path]]:
         size_mb = latest.stat().st_size / (1024 * 1024)
         log("SCAN", f"  {pkg_type}: {latest.name} ({size_mb:.1f}MB, mtime 最新)")
 
-    version = max(versions, key=lambda v: [int(p) for p in v.split(".")])
-    log("SCAN", f"--skip-build 复用双包，发布版本取 max: {version}")
+    version = specified_version or max(versions, key=lambda v: [int(p) for p in v.split(".")])
+    log("SCAN", f"--skip-build 复用产物，发布版本 {version}（必选 手机 test+release，TV 变体按产物可选）")
     distinct = sorted(set(versions))
     if len(distinct) > 1:
-        log("SCAN", f"双包文件名版本存在差异 {distinct}（跨小时构建所致，versionName 差异仅 WARN）", "WARN")
+        log("SCAN", f"产物文件名版本存在差异 {distinct}（跨小时构建所致，versionName 差异仅 WARN）", "WARN")
     return version, result
 
 
@@ -599,13 +621,19 @@ def read_update_log(log_path: Path, version: str,
 
 
 def get_upload_name(pkg_type: str, apk_path: Path, version: str) -> str:
-    """根据包类型生成上传到 Release 的文件名，避免 test/release 包同名冲突。
+    """根据包类型生成上传到 Release 的文件名，避免 test/release、手机/TV 包同名冲突。
 
     test 包（debug 构建）→ legado_miss_app_debug_{version}.apk
     release 包（正式构建）→ legado_miss_app_{version}.apk
+    tv 测试包（tvDebug）→ legado_miss_tv_debug_{version}.apk
+    tv 正式包（tvRelease）→ legado_miss_tv_{version}.apk
     """
     if pkg_type == "test":
         return f"legado_miss_app_debug_{version}.apk"
+    if pkg_type == "tv_test":
+        return f"legado_miss_tv_debug_{version}.apk"
+    if pkg_type == "tv_release":
+        return f"legado_miss_tv_{version}.apk"
     return apk_path.name
 
 
@@ -800,10 +828,10 @@ def stage3_verify(config: dict, version: str, dry_run: bool,
     # 致命项 1：双包齐全（重扫兜底，不信任 Stage2 [ARTIFACT] 解析）
     if skip_build and pre_scanned is not None:
         apks = dict(pre_scanned)
-        missing = [k for k in EXPECTED_PACKAGES if k not in apks]
+        missing = [k for k in REQUIRED_PACKAGES if k not in apks]
     else:
         _, apks = scan_apk_files(config, version)
-        missing = [k for k in EXPECTED_PACKAGES if k not in apks]
+        missing = [k for k in REQUIRED_PACKAGES if k not in apks]
 
     if dry_run:
         # dry-run 允许无产物（bump 新版本尚未构建），仅模拟校验；
@@ -913,13 +941,21 @@ def _build_gate_runner_cmd(stage: str, base: str,
     含 APK 时补齐 `--test-apk/--release-apk`（G-04 等模板含 {TEST_APK}/{RELEASE_APK}，
     不传会被替换为空串 ⇒ 门禁恒红）。
     """
+    excludes = ["G-06", "G-09"]
+    tv_apk = (apks or {}).get("tv_test") or (apks or {}).get("tv_release")
+    if apks and not tv_apk:
+        # 本次无 TV 产物：runner 跳过 G-82（其 {TV_APK} 为空会 fail），手机侧隔离由 _run_gate_runner 单独校验
+        excludes.append("G-82")
     cmd = [sys.executable, str(PROJECT_ROOT / "ai_tests" / "scripts" / "run_gates.py"),
-           "--stage", stage, "--exclude", "G-06", "G-09", "--base-ref", base]
+           "--stage", stage, "--exclude", *excludes, "--base-ref", base]
     if apks:
         if apks.get("test"):
             cmd += ["--test-apk", str(apks["test"])]
         if apks.get("release"):
             cmd += ["--release-apk", str(apks["release"])]
+        # G-82（TV 变体隔离）需要 TV 产物：优先 tv_test（与手机 test 包同档位），缺则用 tv_release
+        if tv_apk:
+            cmd += ["--tv-apk", str(tv_apk)]
     return cmd
 
 
@@ -936,6 +972,19 @@ def _run_gate_runner(stage: str, base: str, fatal_label: str,
     if not runner.is_file():
         log("VERIFY", f"门禁 runner 缺失（{runner}）—— 本地工作区不完整", "ERROR")
         sys.exit(1)
+    # 2026-12-20：无 TV 产物时（手机单包发版），G-82 从 runner 排除但手机侧隔离必须单独验过
+    if apks and not (apks.get("tv_test") or apks.get("tv_release")) and apks.get("test"):
+        tv_script = PROJECT_ROOT / "ai_tests" / "scripts" / "audit_tv_flavor_isolation.py"
+        tv_out = subprocess.run(
+            [sys.executable, str(tv_script), "--phone-apk", str(apks["test"])],
+            cwd=str(PROJECT_ROOT), capture_output=True, text=True,
+            encoding="utf-8", errors="replace")
+        if tv_out.returncode != 0:
+            log("VERIFY", f"G-82 手机侧 TV 隔离校验失败（exit {tv_out.returncode}）", "ERROR")
+            for line in (tv_out.stdout or "").strip().splitlines()[-8:]:
+                log("VERIFY", f"  | {line}")
+            sys.exit(1)
+        log("VERIFY", "G-82 手机侧 TV 隔离通过（无 TV 产物，TV 侧校验按不适用跳过）")
     cmd = _build_gate_runner_cmd(stage, base, apks)
     if os.environ.get("GATE_NESTED") == "1":
         log("VERIFY", "检测到门禁链内调用（GATE_NESTED=1）⇒ 子 runner 将按哨兵跳过（防递归）")
@@ -1190,7 +1239,7 @@ def main():
     # Stage2 产物来源确定（--skip-build 复用模式会以产物扫描结果覆盖 version）
     artifacts: Dict[str, Path] = {}
     if args.skip_build:
-        version, artifacts = collect_latest_artifacts(config)
+        version, artifacts = collect_latest_artifacts(config, args.version)
         log("MAIN", f"--skip-build 复用模式：发布版本 {version}（跳过构建，产物来自 output/apk/）")
 
     # ---------------- 发版前置：更新日志清洗加工（update-log-release-optimize REQ-5） ----------------
@@ -1231,7 +1280,10 @@ def main():
         exit_code = 1
 
     # Stage5 git tag（发布成功才打 tag；任一平台失败仍允许打 tag 以便排查，由汇总退出码反映）
-    stage5_git_tag(version, args.confirm_stage, args.dry_run)
+    if args.skip_tag:
+        log("TAG", "--skip-tag 已指定：跳过本地 tag 与 origin tag 推送（公仓 tag 由 Release 在快照提交上创建）")
+    else:
+        stage5_git_tag(version, args.confirm_stage, args.dry_run)
 
     # 汇总输出
     log("MAIN", "=" * 60)

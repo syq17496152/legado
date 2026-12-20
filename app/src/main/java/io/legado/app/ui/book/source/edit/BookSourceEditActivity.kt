@@ -21,7 +21,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.viewbinding.ViewBinding
-import com.google.android.material.tabs.TabLayout
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
@@ -41,8 +40,6 @@ import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.selector
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.lib.theme.primaryColor
@@ -73,8 +70,9 @@ import io.legado.app.utils.navigationBarHeight
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
-import io.legado.app.utils.share
-import io.legado.app.utils.shareWithQr
+import io.legado.app.help.share.ShareEntry
+import io.legado.app.help.share.ShareLauncher
+import io.legado.app.help.share.ShareTarget
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
@@ -483,12 +481,14 @@ class BookSourceEditActivity :
             R.id.menu_copy_source -> sendToClip(GSON.toJson(getSource()))
             R.id.menu_paste_source -> viewModel.pasteSource { upSourceView(it) }
             R.id.menu_qr_code_camera -> qrCodeResult.launch()
-            R.id.menu_share_str -> share(GSON.toJson(getSource()))
-            R.id.menu_share_qr -> shareWithQr(
-                GSON.toJson(getSource()),
-                getString(R.string.share_book_source),
-                ErrorCorrectionLevel.L
-            )
+            R.id.menu_share_str -> {
+                val payload = ShareEntry.forSourceJson(ShareTarget.BOOK_SOURCE, GSON.toJson(getSource()))
+                ShareLauncher.share(this, payload, getString(R.string.share_book_source))
+            }
+            R.id.menu_share_qr -> {
+                val payload = ShareEntry.forSourceJson(ShareTarget.BOOK_SOURCE, GSON.toJson(getSource()))
+                ShareLauncher.shareQr(this, payload, getString(R.string.share_book_source), ErrorCorrectionLevel.L)
+            }
 
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
             R.id.menu_help -> showHelp("ruleHelp")
@@ -508,28 +508,19 @@ class BookSourceEditActivity :
     }
 
     private fun initView() {
-        shell.tabLayout.addTab(shell.tabLayout.newTab().apply {
-            setText(R.string.source_tab_base)
-        })
-        shell.tabLayout.addTab(shell.tabLayout.newTab().apply {
-            setText(R.string.source_tab_search)
-        })
-        shell.tabLayout.addTab(shell.tabLayout.newTab().apply {
-            setText(R.string.source_tab_find)
-        })
-        shell.tabLayout.addTab(shell.tabLayout.newTab().apply {
-            setText(R.string.source_tab_info)
-        })
-        shell.tabLayout.addTab(shell.tabLayout.newTab().apply {
-            setText(R.string.source_tab_toc)
-        })
-        shell.tabLayout.addTab(shell.tabLayout.newTab().apply {
-            setText(R.string.source_tab_content)
-        })
-        // 段评 Tab（第 7 个）：恢复未完成特性 —— 复用既有 `R.string.review` 文案（无新增字符串）
-        shell.tabLayout.addTab(shell.tabLayout.newTab().apply {
-            setText(R.string.review)
-        })
+        // R14（2026-12-14）：Tab 归一 —— AppTabStrip 只吃「标签文本列表」，不再逐个 newTab/setText
+        shell.tabLayout.setItems(
+            listOf(
+                R.string.source_tab_base,
+                R.string.source_tab_search,
+                R.string.source_tab_find,
+                R.string.source_tab_info,
+                R.string.source_tab_toc,
+                R.string.source_tab_content,
+                // 段评 Tab（第 7 个）：恢复未完成特性 —— 复用既有 `R.string.review` 文案（无新增字符串）
+                R.string.review,
+            ).map(::getString)
+        )
         shell.recyclerView.setEdgeEffectColor(primaryColor)
         // 回归修复（2026-09-28）：原 XML 的 `app:layoutManager="...LinearLayoutManager"` 是永久兜底，
         // CE-a 程序化重建时被丢弃 ⇒ 当 `AppConfig.sourceEditMaxLine` 取默认值（Int.MAX_VALUE ≥ 999）时
@@ -547,21 +538,8 @@ class BookSourceEditActivity :
                 newFocus.postDelayed({ sendText("") }, 120)
             }
         }
-        shell.tabLayout.setBackgroundColor(backgroundColor)
-        shell.tabLayout.setSelectedTabIndicatorColor(accentColor)
-        shell.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-            override fun onTabReselected(tab: TabLayout.Tab?) {
-
-            }
-
-            override fun onTabUnselected(tab: TabLayout.Tab?) {
-
-            }
-
-            override fun onTabSelected(tab: TabLayout.Tab?) {
-                setEditEntities(tab?.position)
-            }
-        })
+        // R14：AppTabStrip 无底色/指示器可覆写（选中即实心胶囊），只保留选中回调
+        shell.tabLayout.onSelected = { setEditEntities(it) }
         shell.recyclerView.setOnApplyWindowInsetsListenerCompat { view, windowInsets ->
             val navigationBarHeight = windowInsets.navigationBarHeight
             val imeHeight = windowInsets.imeHeight
@@ -742,7 +720,8 @@ class BookSourceEditActivity :
             add(EditEntity("postQuoteUrl", rr.postQuoteUrl, R.string.post_quote_url))
             add(EditEntity("deleteUrl", rr.deleteUrl, R.string.delete_review_url))
         }
-        shell.tabLayout.selectTab(shell.tabLayout.getTabAt(0))
+        // R14：等价原 selectTab(getTabAt(0)) —— AppTabStrip 以「下标」表达选中
+        shell.tabLayout.setSelectedIndex(0)
         setEditEntities(0)
     }
 
@@ -1064,7 +1043,7 @@ class BookSourceEditActivity :
         val entity = sourceEntities.firstOrNull { it.key == key } ?: return
         sourceEntities.forEach { it.error = null }
         entity.error = getString(R.string.source_required_hint)
-        shell.tabLayout.selectTab(shell.tabLayout.getTabAt(0))
+        shell.tabLayout.setSelectedIndex(0)
         setEditEntities(0)
         val index = adapter.indexOfKey(key)
         if (index >= 0) {

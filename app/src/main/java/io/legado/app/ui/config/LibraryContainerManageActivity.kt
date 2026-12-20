@@ -171,7 +171,7 @@ class LibraryContainerManageActivity : BaseActivity<ViewBinding>() {
 
     private fun showDecryptImportDialog(text: String) {
         showComposeTextInputDialog(
-            title = "导入加密书库容器",
+            title = getString(R.string.uiux_b4_lib_container_import_encrypted_title),
             hint = "请输入解密密钥",
             minLines = 2,
             positiveText = getString(android.R.string.ok),
@@ -262,7 +262,7 @@ class LibraryContainerManageActivity : BaseActivity<ViewBinding>() {
         pendingExportDecryptKey = encrypted.decryptKey
         exportJson.launch {
             mode = HandleFileContract.EXPORT
-            title = "导出书库容器"
+            title = getString(R.string.uiux_b4_lib_container_export_title)
             fileData = HandleFileContract.FileData(
                 fileName,
                 GSON.toJson(encrypted.payload).toByteArray(),
@@ -285,9 +285,9 @@ class LibraryContainerManageActivity : BaseActivity<ViewBinding>() {
         showComposeConfirmDialog(
             title = if (isUrl) getString(R.string.upload_url) else getString(R.string.export_success),
             message = message,
-            positiveText = "复制密钥",
+            positiveText = getString(R.string.uiux_b4_lib_container_copy_key_action),
             negativeText = getString(R.string.cancel),
-            neutralText = if (isUrl) "复制URL" else null,
+            neutralText = if (isUrl) getString(R.string.uiux_b4_lib_container_copy_url_action) else null,
             onPositive = {
                 sendToClip(keyText)
                 toastOnUi(R.string.copy_complete)
@@ -389,7 +389,7 @@ class LibraryContainerManageActivity : BaseActivity<ViewBinding>() {
                 index.takeIf { editingSourceUrls.contains(source.bookSourceUrl) }
             }.toSet()
             showComposeMultiChoiceDialog(
-                title = "指定书源",
+                title = getString(R.string.uiux_b4_lib_container_pick_source_title),
                 labels = labels,
                 checkedIndices = checkedIndices,
                 positiveText = getString(android.R.string.ok),
@@ -519,8 +519,11 @@ class LibraryContainerManageActivity : BaseActivity<ViewBinding>() {
 
     private fun confirmDelete(item: LibraryContainerConfig) {
         showComposeConfirmDialog(
-            title = "删除书库容器",
-            message = "确认删除 ${LibraryContainerManager.displayLabel(item)}？",
+            title = getString(R.string.uiux_b4_lib_container_delete_title),
+            message = getString(
+                R.string.uiux_b4_lib_container_delete_message,
+                LibraryContainerManager.displayLabel(item)
+            ),
             positiveText = getString(R.string.delete),
             negativeText = getString(R.string.cancel),
             dangerPositive = true,

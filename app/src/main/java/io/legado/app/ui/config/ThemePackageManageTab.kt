@@ -19,6 +19,11 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.AppearanceKitManager
+import io.legado.app.help.config.ThemeApplySnapshot
+import io.legado.app.help.config.ThemeApplySnapshotStore
+import io.legado.app.help.config.ThemeApplyUndoWindowMs
+import io.legado.app.help.config.ThemeBottomBarSpecs
+import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.config.ThemePackageManager
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
@@ -29,6 +34,7 @@ import io.legado.app.utils.getFile
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -53,6 +59,17 @@ internal fun ThemePackageManageTab(modifier: Modifier = Modifier) {
     var loading by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var loadVersion by remember { mutableStateOf(0) }
+    // R27.3：导入/应用前先弹预览，确认后才应用；取消不产生副作用
+    var previewEntry by remember { mutableStateOf<ThemePackageManager.Entry?>(null) }
+    // R27.6：应用后 5 分钟内可撤销（顶部撤销条，超时自动隐藏）
+    var undoSnapshot by remember { mutableStateOf<ThemeApplySnapshot?>(null) }
+    var undoTick by remember { mutableStateOf(0) }
+    LaunchedEffect(undoTick) {
+        if (undoSnapshot != null) {
+            delay(ThemeApplyUndoWindowMs)
+            undoSnapshot = null
+        }
+    }
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
 
     fun dayShortName(night: Boolean): String =
@@ -116,6 +133,53 @@ internal fun ThemePackageManageTab(modifier: Modifier = Modifier) {
         )
     }
 
+    /** R27.6：按日/夜/OLED 环境生成目标包预览（OLED 强制纯黑底）；不改全局状态 */
+    fun previewDataForMode(entry: ThemePackageManager.Entry, mode: ThemePreviewMode): ThemePreviewData {
+        val config = kotlin.runCatching { ThemePackageManager.getConfig(entry) }
+            .getOrElse { entry.packageInfo.config }
+        val night = mode != ThemePreviewMode.DAY
+        val fallback = if (mode == ThemePreviewMode.OLED) {
+            "000000".toPreviewColor(true)
+        } else {
+            config?.backgroundColor.toPreviewColor(night)
+        }
+        return ThemePreviewData(
+            fallbackColor = fallback,
+            primaryColor = config?.primaryColor.toPreviewColor(night),
+            accentColor = config?.accentColor.toPreviewColor(night),
+            bottomBackground = config?.bottomBackground.toPreviewColor(night),
+            cardColor = config?.cardColor.toOptionalPreviewColor(),
+            mutedColor = config?.mutedColor.toOptionalPreviewColor(),
+            tabBackgroundColor = config?.tabBackgroundColor.toOptionalPreviewColor(),
+            uiLayoutAlpha = config?.uiLayoutAlpha?.coerceIn(0, 100) ?: 100,
+            backgroundPath = if (mode == ThemePreviewMode.OLED) null else config?.backgroundImgPath?.takeIf { it.isNotBlank() },
+            signature = null
+        )
+    }
+
+    /** R27.6：当前已应用主题在指定环境下的对比预览数据 */
+    fun currentPreviewForMode(mode: ThemePreviewMode): ThemePreviewData {
+        val night = mode != ThemePreviewMode.DAY
+        val config = ThemeConfig.getThemeConfig(context, night)
+        val fallback = if (mode == ThemePreviewMode.OLED) {
+            "000000".toPreviewColor(true)
+        } else {
+            config.backgroundColor.toPreviewColor(night)
+        }
+        return ThemePreviewData(
+            fallbackColor = fallback,
+            primaryColor = config.primaryColor.toPreviewColor(night),
+            accentColor = config.accentColor.toPreviewColor(night),
+            bottomBackground = config.bottomBackground.toPreviewColor(night),
+            cardColor = config.cardColor.toOptionalPreviewColor(),
+            mutedColor = config.mutedColor.toOptionalPreviewColor(),
+            tabBackgroundColor = config.tabBackgroundColor.toOptionalPreviewColor(),
+            uiLayoutAlpha = config.uiLayoutAlpha?.coerceIn(0, 100) ?: 100,
+            backgroundPath = null,
+            signature = null
+        )
+    }
+
     fun load() {
         val version = ++loadVersion
         loading = true
@@ -156,20 +220,84 @@ internal fun ThemePackageManageTab(modifier: Modifier = Modifier) {
         }
     }
 
+    /** R27.3：先打开预览，用户确认后才真正应用 */
     fun applyTheme(entry: ThemePackageManager.Entry) {
+        previewEntry = entry
+    }
+
+    fun performApplyTheme(entry: ThemePackageManager.Entry) {
         scope.launch {
+            // R27.3：应用前快照（失败时回滚，避免半应用残留）
+            val snapshot = ThemeApplySnapshotStore.capture(context)
             kotlin.runCatching {
                 val local = if (entry.source == ThemePackageManager.Source.REMOTE) {
                     ThemePackageManager.download(entry, null, CLOUD_SCOPE)
                 } else {
                     entry
                 }
-                ThemePackageManager.apply(context, local, switchNightMode = false)
+                // R27.6：三档校验门；静默修复/钳制应用修复后配置，仅观感钳制返回一条提示
+                val hint = ThemePackageManager.applyWithHint(context, local, switchNightMode = false)
                 AppearanceKitManager.syncCurrentThemeRef(local.packageInfo.isNightTheme, local)
-            }.onSuccess {
-                context.toastOnUi(R.string.theme_applied)
+                // R44：主题配色页应用内置主题联动底栏规范（仅当前模式匹配条目模式时生效）
+                if (local.packageInfo.isNightTheme == AppConfig.isNightTheme) {
+                    ThemeBottomBarSpecs.apply(context, local.packageInfo.name)
+                }
+                hint
+            }.onSuccess { validationHint ->
+                val message = validationHint ?: if (themeEntryNeedsBackdropHint(entry)) {
+                    context.getString(R.string.theme_backdrop_degraded_hint)
+                } else {
+                    context.getString(R.string.theme_applied)
+                }
+                context.toastOnUi(message)
+                // R27.6：记录快照并开启 5 分钟撤销窗口
+                undoSnapshot = snapshot
+                undoTick++
                 load()
-            }.onFailure { context.toastOnUi(context.getString(R.string.theme_apply_failed, it.localizedMessage)) }
+            }.onFailure { error ->
+                ThemeApplySnapshotStore.restoreBlocking(context, snapshot)
+                context.toastOnUi(context.getString(R.string.theme_apply_failed, error.localizedMessage))
+            }
+        }
+    }
+
+    /** R27.6：5 分钟内撤销上一次应用/恢复默认（按快照恢复日/夜两套与目录引用） */
+    fun undoLastApply() {
+        val snapshot = undoSnapshot ?: return
+        undoSnapshot = null
+        scope.launch {
+            kotlin.runCatching { ThemeApplySnapshotStore.restore(context, snapshot) }
+                .onSuccess {
+                    context.toastOnUi(R.string.theme_undone)
+                    load()
+                }
+                .onFailure {
+                    context.toastOnUi(context.getString(R.string.theme_apply_failed, it.localizedMessage))
+                }
+        }
+    }
+
+    /** R27.6：恢复默认主题（应用内置包，同样纳入 5 分钟撤销） */
+    fun restoreDefaultTheme() {
+        scope.launch {
+            val snapshot = ThemeApplySnapshotStore.capture(context)
+            kotlin.runCatching {
+                val builtin = ThemePackageManager.builtinEntryForKit(isNightTheme)
+                ThemePackageManager.apply(context, builtin, switchNightMode = false)
+                AppearanceKitManager.syncCurrentThemeRef(isNightTheme, builtin)
+                // R44：恢复默认主题联动底栏规范（仅当前模式匹配时）
+                if (builtin.packageInfo.isNightTheme == AppConfig.isNightTheme) {
+                    ThemeBottomBarSpecs.apply(context, builtin.packageInfo.name)
+                }
+            }.onSuccess {
+                undoSnapshot = snapshot
+                undoTick++
+                context.toastOnUi(R.string.theme_restored_default)
+                load()
+            }.onFailure { error ->
+                ThemeApplySnapshotStore.restoreBlocking(context, snapshot)
+                context.toastOnUi(context.getString(R.string.theme_apply_failed, error.localizedMessage))
+            }
         }
     }
 
@@ -185,6 +313,8 @@ internal fun ThemePackageManageTab(modifier: Modifier = Modifier) {
     }
 
     fun importThemePackage(uri: android.net.Uri) {
+        // R27.3：导入后先预览首个主题，用户确认后才应用
+        var firstImportedTheme: ThemePackageManager.Entry? = null
         scope.launch {
             kotlin.runCatching {
                 val dir = context.externalFiles.getFile("themePackageImports").apply { mkdirs() }
@@ -200,11 +330,13 @@ internal fun ThemePackageManageTab(modifier: Modifier = Modifier) {
                     AppearanceKitManager.importPackage(file).total
                 } else {
                     val result = ThemePackageManager.importPackageDetailed(file)
+                    firstImportedTheme = result.themes.firstOrNull()
                     result.themes.size + result.navigationBars.size + result.coverCollections.size
                 }
             }.onSuccess { count ->
                 context.toastOnUi(context.getString(R.string.appearance_kit_imported, count))
                 load()
+                firstImportedTheme?.let { previewEntry = it }
             }.onFailure { context.toastOnUi(context.getString(R.string.theme_import_failed, it.localizedMessage)) }
         }
     }
@@ -304,7 +436,8 @@ internal fun ThemePackageManageTab(modifier: Modifier = Modifier) {
                     title = context.getString(R.string.theme_add),
                     labels = listOf(
                         context.getString(R.string.theme_manual_config),
-                        context.getString(R.string.theme_import_zip)
+                        context.getString(R.string.theme_import_zip),
+                        context.getString(R.string.theme_restore_default)
                     )
                 ) { index ->
                     when (index) {
@@ -315,6 +448,7 @@ internal fun ThemePackageManageTab(modifier: Modifier = Modifier) {
                             // 与旧页一致：同时放行预设资源包（仅含 preset 的 JSON）
                             allowExtensions = arrayOf("zip", "json")
                         }
+                        2 -> restoreDefaultTheme()
                     }
                 }
             },
@@ -328,6 +462,34 @@ internal fun ThemePackageManageTab(modifier: Modifier = Modifier) {
             loadError = loadError,
             onRetryLoad = { load() }
         )
+        // R27.6：应用后 5 分钟内顶部撤销条
+        ThemeUndoBar(
+            visible = undoSnapshot != null,
+            message = context.getString(R.string.theme_undo_applied),
+            actionText = context.getString(R.string.theme_undo_action),
+            onAction = { undoLastApply() }
+        )
+        // R27.3/R27.6：导入/应用前预览（顶栏/列表/详情 + 当前 vs 新主题对比 + 日/夜/OLED）
+        previewEntry?.let { entry ->
+            ThemeImportPreviewDialog(
+                themeName = entry.packageInfo.name,
+                preview = previewData(entry),
+                currentPreview = currentPreviewForMode(ThemePreviewMode.DAY),
+                newPreviewForMode = { mode -> previewDataForMode(entry, mode) },
+                currentPreviewForMode = { mode -> currentPreviewForMode(mode) },
+                backdropHint = if (themeEntryNeedsBackdropHint(entry)) {
+                    context.getString(R.string.theme_backdrop_degraded_hint)
+                } else {
+                    null
+                },
+                validationHint = entry.validationHint,
+                onApply = {
+                    previewEntry = null
+                    performApplyTheme(entry)
+                },
+                onCancel = { previewEntry = null }
+            )
+        }
     }
 }
 

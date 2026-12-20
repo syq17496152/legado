@@ -3,6 +3,7 @@ package io.legado.app.model
 import android.content.Context
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.IntentAction
+import io.legado.app.service.DownloadScene
 import io.legado.app.service.DownloadService
 import io.legado.app.service.DownloadTaskType
 import io.legado.app.utils.startService
@@ -19,6 +20,7 @@ object Download {
      * @param headers   下载请求头（防盗链 Referer/Cookie 等），透传给下载引擎
      * @param autoStart 是否入队后自动开始下载；false 仅持久化待手动恢复（download-manager-maturity FR-2/5.3）
      * @param retry     本任务最大自动重试次数（指数退避），默认取服务端上限（5.3 可选参数透传）
+     * @param scene     下载场景（R21.1）：应用更新传 [DownloadScene.APP_UPDATE]，其余默认 [DownloadScene.OTHER]
      */
     fun start(
         context: Context,
@@ -27,7 +29,8 @@ object Download {
         taskType: DownloadTaskType? = null,
         headers: Map<String, String>? = null,
         autoStart: Boolean = true,
-        retry: Int = DownloadService.MAX_AUTO_RETRY
+        retry: Int = DownloadService.MAX_AUTO_RETRY,
+        scene: DownloadScene = DownloadScene.OTHER
     ) {
         // 诊断埋点（2026-09-15 日志盲区审计 P1）：任务创建入口原为黑盒（服务侧有日志，
         // 入口侧"点了下载没反应"无从定位）。记路径模式+任务类型+头数量，不记完整 URL 与头内容。
@@ -42,6 +45,7 @@ object Download {
             putExtra("taskType", taskType?.name)
             putExtra("autoStart", autoStart)
             putExtra("retry", retry)
+            putExtra("scene", scene.name)
             if (!headers.isNullOrEmpty()) {
                 putExtra("headers", JSONObject(headers).toString())
             }

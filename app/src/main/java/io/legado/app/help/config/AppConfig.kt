@@ -131,6 +131,19 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
      */
     var oledPureBlack = appCtx.getPrefBoolean(PreferKey.oledPureBlack, false)
 
+    /**
+     * 4.24「减弱视觉效果」（默认关）。
+     *
+     * 开启后：①`Modifier.appGlassBlur` 不再调用 `Modifier.blur`，退化为纯色/半透明 tint；
+     * ②缩放/转场类动效跳过（`AppMotion` 0 时长）。用于无障碍偏好与低端机兜底；
+     * 关闭时与改造前**零差异**（默认值即关闭，读路径只多一次布尔判断）。
+     */
+    var reduceVisualEffects = appCtx.getPrefBoolean(PreferKey.reduceVisualEffects, false)
+        set(value) {
+            field = value
+            appCtx.putPrefBoolean(PreferKey.reduceVisualEffects, value)
+        }
+
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         when (key) {
             PreferKey.editFontScale -> editFontScale = appCtx.getPrefInt(PreferKey.editFontScale, 16)
@@ -140,6 +153,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             PreferKey.showBoardLine -> showBoardLine = appCtx.getPrefInt(PreferKey.showBoardLine, 1)
             PreferKey.adaptSpecialStyle -> adaptSpecialStyle = appCtx.getPrefBoolean(PreferKey.adaptSpecialStyle, true)
             PreferKey.oledPureBlack -> oledPureBlack = appCtx.getPrefBoolean(PreferKey.oledPureBlack, false)
+            PreferKey.reduceVisualEffects ->
+                reduceVisualEffects = appCtx.getPrefBoolean(PreferKey.reduceVisualEffects, false)
 
             PreferKey.themeMode -> {
                 themeMode = appCtx.getPrefString(PreferKey.themeMode, "0")
@@ -2324,8 +2339,16 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     // ThemeManageActivity / 上方 uiLayoutAlpha 的旧值回落使用；`PreferKey.uiCornerEffectMode`
     // 属偏好键数据契约（旧数据兼容），不随属性一并删。
 
-    val uiCornerSearchFollow: Boolean
+    /**
+     * E3（2026-12-13）：由 `val` 改为 `var` 并补 setter —— 该键此前只有 getter，
+     * 设置页切换「搜索框圆角跟随全局」无法落盘（只能靠其它入口写），表现为「开关点了没反应」。
+     * 写入当前日夜对应键（setter 与 [uiCornerScale] 等既有模式一致，不在此处做刷新）。
+     */
+    var uiCornerSearchFollow: Boolean
         get() = appCtx.getPrefBoolean(ThemeRuntimeKeys.uiCornerSearchFollow(isNightTheme), false)
+        set(value) {
+            appCtx.putPrefBoolean(ThemeRuntimeKeys.uiCornerSearchFollow(isNightTheme), value)
+        }
 
     var liquidGlassLevel: Int
         get() = appCtx.getPrefInt(PreferKey.liquidGlassLevel, 68).coerceIn(0, 100)
@@ -2343,6 +2366,27 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
                 value.takeIf { it in setOf("glass", "frosted", "solid") } ?: "glass"
             )
         }
+
+    /**
+     * 底栏是否在图标下显示文字（用户裁定 2026-12-13：默认关闭，保持原有 icon-only 观感）。
+     *
+     * 读写链路：设置入口只经 `AppSettingsKernel.bottomBarShowLabelsSave`（G-77），
+     * 字段本身由 `putPrefBoolean` 落盘、`onSharedPreferenceChanged` 回灌（与其他外观开关同径）。
+     */
+    var bottomBarShowLabels: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.bottomBarShowLabels, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.bottomBarShowLabels, value)
+        }
+
+    /**
+     * 主界面底栏四栏目点击切换动画开关（默认开启）。
+     *
+     * 只读查询：设置入口统一经 `AppSettingsKernel.mainTabSwitchAnimationSave` 落盘（G-77），
+     * 点击切换时实时读取，改开关无需重建界面。
+     */
+    val mainTabSwitchAnimation: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.mainTabSwitchAnimation, true)
 
     var bottomBarLayoutMode: String
         get() = appCtx.getPrefString(PreferKey.bottomBarLayoutMode, "floating")
@@ -2871,6 +2915,16 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefString(PreferKey.epubLoadingTemplates, "").orEmpty()
         set(value) = appCtx.putPrefString(PreferKey.epubLoadingTemplates, value)
 
+    /**
+     * R39.2：首屏效果开关。
+     *
+     * 默认 `true`（保持已配置用户既有行为）；关闭后进入阅读器不播放首屏加载模板，
+     * 与欢迎页的 `welcomeShowTime = 0` 语义独立、互不干扰。
+     */
+    var epubLoadingEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.epubLoadingEnabled, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.epubLoadingEnabled, value)
+
     val progressBarBehavior: String?
         get() = appCtx.getPrefString(PreferKey.progressBarBehavior, "page")
 
@@ -3237,10 +3291,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     var bookSourceInjectJs = appCtx.getPrefString(PreferKey.bookSourceInjectJs)
     var recordNetworkLog = appCtx.getPrefBoolean(PreferKey.recordNetworkLog, false)
     // AD-12 / 6.2：改为 computed getter/setter（实时读写 SP，任意页面可安全切换；键名不变，MCP 白名单不含它们）
-    var sourceRecycleBinEnabled: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.sourceRecycleBinEnabled, false)
-        set(value) = appCtx.putPrefBoolean(PreferKey.sourceRecycleBinEnabled, value)
-
     var debugLogFloatingBall: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.debugLogFloatingBall, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.debugLogFloatingBall, value)
@@ -3299,6 +3349,34 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefInt(PreferKey.folderMosaicSize, 2).coerceIn(2, 4)
         set(value) {
             appCtx.putPrefInt(PreferKey.folderMosaicSize, value.coerceIn(2, 4))
+        }
+
+    /** 文件夹毛玻璃总开关（三端共享，默认开启；E-Ink 由渲染侧强制关闭）。 */
+    var folderGlassEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.folderGlassEnabled, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.folderGlassEnabled, value)
+        }
+
+    /** 文件夹毛玻璃强度 0-100（默认 55=中等磨砂）。 */
+    var folderGlassLevel: Int
+        get() = appCtx.getPrefInt(PreferKey.folderGlassLevel, 55).coerceIn(0, 100)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.folderGlassLevel, value.coerceIn(0, 100))
+        }
+
+    /** 文件夹页面底压暗 0-100（默认 0 = 完全透出壁纸）。 */
+    var folderGlassPageDim: Int
+        get() = appCtx.getPrefInt(PreferKey.folderGlassPageDim, 0).coerceIn(0, 100)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.folderGlassPageDim, value.coerceIn(0, 100))
+        }
+
+    /** 展开面板液态玻璃（仅 Android 13+ 生效，默认关闭）。 */
+    var folderPanelLiquidGlass: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.folderPanelLiquidGlass, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.folderPanelLiquidGlass, value)
         }
 
     /** 经典发现文件夹视图开关（默认开启：三端统一为桌面文件夹形态；关闭后回到原发现列表）。 */
@@ -3508,6 +3586,147 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefInt("rssSearchType", -1)
         set(value) {
             appCtx.putPrefInt("rssSearchType", value)
+        }
+
+    // ===== R24.2 存储配额与自动清理（默认保守：总开关关 / 关闭时行为与改造前零差异） =====
+
+    /** 自动清理总开关（默认关）。开启后启动时按各策略阈值清理一次（每 24h 最多一次）。 */
+    var storageAutoCleanEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.storageAutoCleanEnabled, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.storageAutoCleanEnabled, value)
+        }
+
+    /** 书籍正文缓存上限（MB；0 = 不启用，默认 0=关闭） */
+    var storageBookCacheQuotaMb: Int
+        get() = appCtx.getPrefInt(PreferKey.storageBookCacheQuotaMb, 0)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.storageBookCacheQuotaMb, value)
+        }
+
+    /** TTS 缓存配额（MB；默认 200；0 = 关闭） */
+    var storageTtsQuotaMb: Int
+        get() = appCtx.getPrefInt(PreferKey.storageTtsQuotaMb, 200)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.storageTtsQuotaMb, value)
+        }
+
+    /** TTS 缓存最大保留天数（默认 7；0 = 关闭） */
+    var storageTtsMaxAgeDays: Int
+        get() = appCtx.getPrefInt(PreferKey.storageTtsMaxAgeDays, 7)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.storageTtsMaxAgeDays, value)
+        }
+
+    /** 失败下载临时文件最大保留天数（默认 7；0 = 关闭） */
+    var storageFailedDownloadMaxAgeDays: Int
+        get() = appCtx.getPrefInt(PreferKey.storageFailedDownloadMaxAgeDays, 7)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.storageFailedDownloadMaxAgeDays, value)
+        }
+
+    /** 备份与导入临时文件最大保留小时数（默认 24；0 = 关闭） */
+    var storageTmpMaxAgeHours: Int
+        get() = appCtx.getPrefInt(PreferKey.storageTmpMaxAgeHours, 24)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.storageTmpMaxAgeHours, value)
+        }
+
+    /** 上次自动清理执行时刻（毫秒时间戳，0 = 从未执行） */
+    var storageAutoCleanLastAt: Long
+        get() = appCtx.getPrefLong(PreferKey.storageAutoCleanLastAt, 0L)
+        set(value) {
+            appCtx.putPrefLong(PreferKey.storageAutoCleanLastAt, value)
+        }
+
+    // ===== R29.2 通知与提醒（分场景开关默认开；免打扰默认关且只影响订阅提醒） =====
+
+    var notifyDownloadUpdateEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.notifyDownloadUpdateEnabled, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.notifyDownloadUpdateEnabled, value)
+        }
+
+    var notifyRssUpdateEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.notifyRssUpdateEnabled, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.notifyRssUpdateEnabled, value)
+        }
+
+    var notifyBackupEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.notifyBackupEnabled, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.notifyBackupEnabled, value)
+        }
+
+    var notifyAutoTaskEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.notifyAutoTaskEnabled, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.notifyAutoTaskEnabled, value)
+        }
+
+    var notifyReadAloudCastEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.notifyReadAloudCastEnabled, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.notifyReadAloudCastEnabled, value)
+        }
+
+    /** 免打扰总开关（默认关；仅影响订阅提醒） */
+    var dndEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.dndEnabled, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.dndEnabled, value)
+        }
+
+    /** 免打扰开始时间（分钟，0..1439，默认 22:00 = 1320） */
+    var dndStartMinute: Int
+        get() = appCtx.getPrefInt(PreferKey.dndStartMinute, 22 * 60)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.dndStartMinute, value)
+        }
+
+    /** 免打扰结束时间（分钟，0..1439，默认 07:00 = 420） */
+    var dndEndMinute: Int
+        get() = appCtx.getPrefInt(PreferKey.dndEndMinute, 7 * 60)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.dndEndMinute, value)
+        }
+
+    /** R29.6 通知内「静默 1 小时」截止时刻（毫秒时间戳，0 = 未静默；仅影响订阅提醒） */
+    var notifyRssSilentUntil: Long
+        get() = appCtx.getPrefLong(PreferKey.notifyRssSilentUntil, 0L)
+        set(value) {
+            appCtx.putPrefLong(PreferKey.notifyRssSilentUntil, value)
+        }
+
+    /** R29.6 首次通知权限引导：是否已询问过（避免重复弹窗） */
+    var notifyPermissionPromptAsked: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.notifyPermissionPromptAsked, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.notifyPermissionPromptAsked, value)
+        }
+
+    /** R29.6 首次通知权限引导：待前台消费的请求标记 */
+    var notifyPermissionPromptPending: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.notifyPermissionPromptPending, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.notifyPermissionPromptPending, value)
+        }
+
+    // ===== R24.9 订阅文章保留（按源保留最近 N 条 / 已读旧文章按天清理；未读不动） =====
+
+    /** 按源保留最近 N 条文章（默认 200；0 = 不限制条数） */
+    var rssKeepCount: Int
+        get() = appCtx.getPrefInt(PreferKey.rssKeepCount, 200)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.rssKeepCount, value)
+        }
+
+    /** 已读旧文章最大保留天数（默认 90；0 = 不按天清理） */
+    var rssReadMaxAgeDays: Int
+        get() = appCtx.getPrefInt(PreferKey.rssReadMaxAgeDays, 90)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.rssReadMaxAgeDays, value)
         }
 
     /** EPUB 引擎取值：纯文本转换（旧行为，保留为一键回退）。 */

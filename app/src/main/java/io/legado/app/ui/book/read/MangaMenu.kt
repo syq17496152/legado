@@ -3,6 +3,7 @@ package io.legado.app.ui.book.read
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
 import android.view.LayoutInflater
 import android.view.animation.Animation
@@ -20,6 +21,8 @@ import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
+import io.legado.app.lib.theme.themeCardColorOrDefault
+import io.legado.app.lib.theme.themeDividerColorOrDefault
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadBook
 import io.legado.app.model.ReadManga
@@ -55,6 +58,19 @@ class MangaMenu @JvmOverloads constructor(
     }
     private var isMenuOutAnimating = false
     private var bgColor = context.bottomBackground
+
+    init {
+        // AD-07：漫画控制胶囊底/描边改运行时主题色（XML `bg_manga_control_pill` 用静态
+        // `@color/background_menu`，不随装扮主题/主题包变化）
+        binding.llMangaControlPill.background = GradientDrawable().apply {
+            cornerRadius = resources.getDimension(R.dimen.manga_control_bar_radius)
+            setColor(context.themeCardColorOrDefault())
+            setStroke(
+                resources.getDimension(R.dimen.manga_control_bar_stroke_width).toInt(),
+                context.themeDividerColorOrDefault()
+            )
+        }
+    }
 
     private val menuOutListener = object : Animation.AnimationListener {
         override fun onAnimationStart(animation: Animation) {

@@ -252,7 +252,8 @@ private fun IconPreferenceCell(
                 color = if (selected) palette.accent else Color.Transparent,
                 shape = shape
             ),
-        color = if (selected) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant,
+        // AD-08：行底走「次级表面」rowSurface（主题包 tabBackgroundColor），不挪用 mutedColor
+        color = if (selected) palette.accent.copy(alpha = 0.14f) else palette.rowSurface,
         contentColor = palette.primaryText,
         cornerRadius = cornerRadius,
         insidePadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)

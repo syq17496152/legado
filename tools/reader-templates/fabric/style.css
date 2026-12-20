@@ -1,0 +1,333 @@
+/* 绒绒布艺 · 真实图片材质版
+   图片负责毛绒、棉麻与绿色绒面；CSS 只负责布局、裁切、圆角、文字和少量缝线。
+   日/夜/水墨屏各自使用独立调色图片，不用滤镜或混合模式冒充夜间材质。 */
+
+:root {
+  --md-font-size: 18px;
+  --md-line-height: 1.92;
+  --reader-font-size: var(--md-font-size);
+  --reader-line-height: var(--md-line-height);
+  --reader-font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Noto Sans CJK SC", Georgia, serif;
+  --reader-paragraph-indent: 2em;
+  --reader-paragraph-spacing: .62em;
+  --reader-accent: #7f9f55;
+
+  /* 每张图片只在此内联一次，多处使用均引用变量。 */
+  --fw-felt: url("{{asset:felt}}");
+  --fw-canvas: url("{{asset:canvas}}");
+  --fw-green: url("{{asset:green}}");
+  --reader-text-color: #171717;
+  --reader-page-background: #f3eee4;
+  --fw-canvas-color: #ece4d3;
+  --fw-paper: #f8f4eb;
+  --fw-text: #171717;
+  --fw-accent: #7f9f55;
+  --fw-stitch: #b7a98f;
+  --fw-shadow: rgba(105, 85, 58, .20);
+  --fw-dim: #716653;
+  --fw-line: rgba(90, 74, 50, .24);
+  --fw-deco: .9;
+}
+
+html[data-reader-theme="night"] {
+  --fw-felt: url("{{asset:felt_night}}");
+  --fw-canvas: url("{{asset:canvas_night}}");
+  --fw-green: url("{{asset:green_night}}");
+  --reader-text-color: #f0e7d8;
+  --reader-page-background: #2b2620;
+  --fw-canvas-color: #231e19;
+  --fw-paper: #2b2620;
+  --fw-text: #f0e7d8;
+  --fw-accent: #a6c57b;
+  --fw-stitch: #746653;
+  --fw-shadow: rgba(0, 0, 0, .46);
+  --fw-dim: #c0b19a;
+  --fw-line: rgba(237, 228, 214, .20);
+}
+
+html[data-reader-theme="eink"] {
+  --fw-felt: url("{{asset:felt_eink}}");
+  --fw-canvas: url("{{asset:canvas_eink}}");
+  --fw-green: none;
+  --reader-text-color: #111111;
+  --reader-page-background: #f4f4f2;
+  --fw-canvas-color: #e4e4e1;
+  --fw-paper: #f8f8f6;
+  --fw-text: #111111;
+  --fw-accent: #3f5434;
+  --fw-stitch: #888888;
+  --fw-shadow: none;
+  --fw-dim: #4f4f4f;
+  --fw-line: rgba(0, 0, 0, .32);
+  --fw-deco: .45;
+}
+
+html[data-rp-decoration="none"] { --fw-deco: 0; }
+html[data-rp-decoration="light"] { --fw-deco: .45; }
+html[data-rp-decoration="medium"] { --fw-deco: .9; }
+html[data-rp-decoration="strong"] { --fw-deco: 1; }
+
+[data-reader-page] { padding: 0; }
+
+body {
+  margin: 0;
+  color: var(--reader-text-color);
+  background: var(--reader-page-background);
+  font: 400 var(--reader-font-size) / var(--reader-line-height) var(--reader-font-family);
+}
+
+.fw-page {
+  --fw-band-h: clamp(48px, 6.5vh, 76px);
+  --fw-foot-h: clamp(44px, 6vh, 56px);
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-rows: var(--fw-band-h) minmax(0, 1fr) var(--fw-foot-h);
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 12px 4px;
+  background-color: var(--reader-page-background);
+  background-image: var(--fw-felt);
+  background-size: 900px 900px;
+  background-repeat: repeat;
+}
+
+@media (max-height: 700px) {
+  .fw-paper { margin: 4px 2px; padding: 12px 14px 10px; }
+}
+@media (max-height: 600px) {
+  .fw-page { --fw-band-h: clamp(36px, 8vh, 52px); --fw-foot-h: clamp(32px, 6vh, 44px); }
+  .fw-paper { margin: 4px 2px; padding: 10px 13px 8px; }
+}
+
+/* 页眉页脚直接填充真实棉麻图片；cover 等比裁切，不拉伸。 */
+.fw-top {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  margin: 0 -12px;
+  padding: 7px 70px 8px 20px;
+  background-color: var(--fw-canvas-color);
+  background-image: var(--fw-canvas);
+  background-size: cover;
+  background-position: 50% 50%;
+  border-radius: 17px 17px 7px 7px;
+  box-shadow: 0 3px 10px var(--fw-shadow);
+}
+
+.fw-top::before,
+.fw-top::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  border-top: 1px dashed var(--fw-stitch);
+  opacity: var(--fw-deco);
+}
+.fw-top::before { top: 5px; }
+.fw-top::after { bottom: 5px; }
+
+.fw-book {
+  align-self: flex-start;
+  font-size: clamp(8px, calc(var(--fw-band-h) * .12), 11px);
+  letter-spacing: .24em;
+  color: var(--fw-dim);
+}
+
+.fw-chapter {
+  margin: 0;
+  font-size: clamp(13px, calc(var(--fw-band-h) * .26), 19px);
+  font-weight: 650;
+  letter-spacing: .04em;
+  color: var(--fw-text);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.fw-chapter span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* 参考图的嫩草绿毛绒气泡转译为小布标，图片本身带真实短绒。 */
+.fw-badge {
+  position: absolute;
+  right: 20px;
+  top: 50%;
+  width: 42px;
+  height: 22px;
+  transform: translateY(-50%) rotate(2deg);
+  border-radius: 8px;
+  background-color: #9cd26e;
+  background-image: var(--fw-green);
+  background-size: cover;
+  background-position: 50% 50%;
+  box-shadow: 0 3px 7px var(--fw-shadow);
+  opacity: var(--fw-deco);
+  pointer-events: none;
+}
+
+/* 正文纸面也是真实毛绒图；与外层使用不同尺寸和偏移，避免机械重复。 */
+.fw-paper {
+  position: relative;
+  z-index: 2;
+  min-width: 0;
+  min-height: 0;
+  margin: 9px 2px;
+  padding: 18px 17px 15px;
+  box-sizing: border-box;
+  border-radius: 22px;
+  background-color: var(--fw-paper);
+  background-image: var(--fw-felt);
+  background-size: 720px 720px;
+  background-position: 73px 121px;
+  background-repeat: repeat;
+  box-shadow: 0 10px 25px var(--fw-shadow), 0 2px 5px var(--fw-shadow);
+}
+
+.fw-paper-stitch {
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  top: 7px;
+  bottom: 7px;
+  border-top: 1px dashed var(--fw-stitch);
+  border-bottom: 1px dashed var(--fw-stitch);
+  border-radius: 15px;
+  opacity: calc(.8 * var(--fw-deco));
+  pointer-events: none;
+}
+
+.fw-corners { position: absolute; inset: 0; pointer-events: none; }
+.fw-corners i {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fw-stitch);
+  opacity: calc(.75 * var(--fw-deco));
+}
+.fw-corners i:nth-child(1) { left: 7px; top: 7px; }
+.fw-corners i:nth-child(2) { right: 7px; top: 7px; }
+.fw-corners i:nth-child(3) { left: 7px; bottom: 7px; }
+.fw-corners i:nth-child(4) { right: 7px; bottom: 7px; }
+
+/* 正文槽显式高度是分页硬约束，不能用图片装饰改变。 */
+.fw-body {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  text-align: justify;
+  --legado-highlight-room-left: 10px;
+  --legado-highlight-room-right: 10px;
+}
+
+.reader-paragraph {
+  position: relative;
+  display: block;
+  margin: 0 0 var(--reader-paragraph-spacing);
+  text-indent: var(--reader-paragraph-indent);
+  break-inside: auto;
+  page-break-inside: auto;
+  orphans: 1;
+  widows: 1;
+}
+.reader-paragraph.fw-scene {
+  text-indent: 0;
+  text-align: center;
+  letter-spacing: .5em;
+  font-size: .86em;
+  color: var(--fw-accent);
+}
+.reader-paragraph.fw-dialogue {
+  border-left: 3px solid var(--fw-accent);
+  padding-left: 10px;
+  text-indent: 0;
+}
+.reader-paragraph.fw-lead:not([data-reader-continuation]):not([data-split-from]) { text-indent: 0; }
+.reader-paragraph.fw-lead::first-line { color: var(--fw-accent); font-weight: 600; }
+
+.reader-chapter-title {
+  display: block;
+  margin: .1em 0 .7em;
+  padding-bottom: .5em;
+  text-indent: 0;
+  font-size: 1.32em;
+  font-weight: 650;
+  letter-spacing: .03em;
+  border-bottom: 1px solid var(--fw-line);
+}
+[data-reader-continuation], .reader-paragraph[data-split-from] { text-indent: 0; }
+
+.fw-bottom {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 -12px;
+  padding: 5px 17px 7px;
+  background-color: var(--fw-canvas-color);
+  background-image: var(--fw-canvas);
+  background-size: cover;
+  background-position: 50% 50%;
+  border-radius: 7px 7px 16px 16px;
+  box-shadow: 0 -2px 8px var(--fw-shadow);
+}
+.fw-bottom .fw-stitch {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 4px;
+  height: 1px;
+  border-top: 1px dashed var(--fw-stitch);
+  opacity: var(--fw-deco);
+}
+.fw-fill {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 5px;
+  height: 6px;
+  border-radius: 4px;
+  background: rgba(120, 100, 70, .18);
+  overflow: hidden;
+}
+.fw-fill i {
+  display: block;
+  height: 100%;
+  width: calc(var(--rp-percent, 0) * 1%);
+  background-color: var(--fw-accent);
+  background-image: var(--fw-green);
+  background-size: 160px 20px;
+  background-repeat: repeat-x;
+  border-radius: 4px;
+}
+.fw-folio {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--fw-text);
+  letter-spacing: .04em;
+}
+.fw-folio b { font-weight: 700; }
+.fw-folio i { font-style: normal; color: var(--fw-dim); margin: 0 2px; }
+.fw-folio span { color: var(--fw-dim); }
+.fw-time {
+  margin-left: auto;
+  font-size: 10px;
+  letter-spacing: .14em;
+  color: var(--fw-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.fw-continuing .fw-top { padding-top: 9px; padding-bottom: 9px; }
+
+html[data-reader-theme="eink"] .fw-top,
+html[data-reader-theme="eink"] .fw-paper,
+html[data-reader-theme="eink"] .fw-bottom,
+html[data-reader-theme="eink"] .fw-badge { box-shadow: none; }

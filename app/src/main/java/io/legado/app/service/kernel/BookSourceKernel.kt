@@ -7,7 +7,10 @@ import io.legado.app.data.entities.SourceRecycleBin
 import io.legado.app.help.cache.ExploreResultCache
 import io.legado.app.help.source.BookSourceIncrementalParser
 import io.legado.app.help.source.BookSourceScriptImport
+import io.legado.app.help.source.normalizeBookUrlPattern
+import io.legado.app.help.source.SourceGrouping
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.help.source.SourceQueryCache
 import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.constant.AppLog
 import io.legado.app.model.DimState
@@ -19,6 +22,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.QRCodeUtils
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
@@ -29,10 +33,8 @@ import java.io.ByteArrayInputStream
  *
  * 契约同 [BookKernel]：**只返回领域对象**、**全链挂起**、**零 `runBlocking`**、失败抛异常。
  *
- * 说明（决策 #2）：删源**无需在此另接回收站** —— [SourceHelp.deleteBookSources] 内部已走
- * `SourceHelp.deleteBookSourceInternal`（内含 `SourceRecycleBinHelp.recycleBookSources` + 开关 +
- * `runCatching`，见 `SourceHelp.kt:141-145`），故本层只需原样委派，由测试断言该委派不被摘除
- * （防未来有人"顺手改成直删"把回收站行为弄丢）。
+ * 删源语义（2026-12-18 用户裁定）：`deleteSources` / `deleteSourceByUrl` 为**彻底删除**（不写回收站）；
+ * 可恢复删除只走 [moveSourcesToRecycleBin]（显式「移入回收站」强制入库后删除）。
  */
 object BookSourceKernel {
 
@@ -53,6 +55,12 @@ object BookSourceKernel {
     suspend fun enabledSourcesPart(): List<BookSourcePart> = withContext(IO) {
         appDb.bookSourceDao.allEnabledPart
     }
+
+    /**
+     * R35 B9：可用书源集合的实时流（搜索页据此区分「没有书源」与「没有搜到」两个空态语义）。
+     * UI 不得直连 DAO（G-77）⇒ 由 Kernel 出流，页面只收结果。
+     */
+    fun enabledSourcesFlow(): Flow<List<BookSourcePart>> = appDb.bookSourceDao.flowEnabled()
 
     suspend fun source(url: String): BookSource? =
         withContext(IO) { appDb.bookSourceDao.getBookSource(url) }
@@ -185,6 +193,8 @@ object BookSourceKernel {
             if (source.mainJs == null) {
                 source.mainJs = resolveScriptForSave(null, appDb.bookSourceDao.getMainJs(source.bookSourceUrl))
             }
+            // 老源兼容：纯路径 bookUrlPattern 自动补 host（已含协议/NONE 的原样保留）
+            source.normalizeBookUrlPattern()
             appDb.bookSourceDao.insert(source)
             // NF-07 O2：源被编辑 ⇒ 该源发现结果缓存失效（规则/登录态可能已变化）
             ExploreResultCache.invalidateSource(source.bookSourceUrl)
@@ -215,9 +225,27 @@ object BookSourceKernel {
         return saved
     }
 
-    /** 删源：委派 [SourceHelp]（其内部已接入回收站，REQ-1-307）。 */
+    /** 删源：彻底删除（不入回收站），委派 [SourceHelp.deleteBookSources]。 */
     suspend fun deleteSources(sources: List<BookSource>) {
         withContext(IO) { SourceHelp.deleteBookSources(sources) }
+    }
+
+    /** 按 URL 彻底删除单个书源（不入回收站）；文件夹/列表长按删除入口使用（G-77 内核收口）。 */
+    suspend fun deleteSourceByUrl(url: String) {
+        withContext(IO) { SourceHelp.deleteBookSource(url) }
+    }
+
+    /** 置顶：把书源 customOrder 设为当前最小值 - 1（文件夹成员按 customOrder 升序展示）。 */
+    suspend fun moveToTop(url: String): Boolean = withContext(IO) {
+        if (appDb.bookSourceDao.getBookSource(url) == null) return@withContext false
+        appDb.bookSourceDao.upOrder(url, appDb.bookSourceDao.minOrder - 1)
+        true
+    }
+
+    /** 批量移入回收站（强制回收，复用 [SourceHelp.moveBookSourcesToRecycleBin]）。 */
+    suspend fun moveSourcesToRecycleBin(sources: List<BookSource>) {
+        if (sources.isEmpty()) return
+        withContext(IO) { SourceHelp.moveBookSourcesToRecycleBin(sources) }
     }
 
     /**
@@ -327,6 +355,14 @@ object BookSourceKernel {
         withContext(IO) { appDb.bookSourceDao.getByGroup(group) }
 
     /**
+     * 某分组下**精确归属**的书源（逗号拆分后精确包含，排除 `like` 子串误伤）。
+     *
+     * 批量禁用/删除/回收等写操作必须走本方法，避免误伤同前缀分组。
+     */
+    suspend fun exactSourcesInGroup(group: String): List<BookSource> =
+        sourcesByGroup(group).filter { SourceGrouping.containsGroup(it.bookSourceGroup, group) }
+
+    /**
      * 分组重命名（`newName` 为空 ⇒ 视为删除该分组标记）。
      *
      * 书源分组的存储形态是**每条源上的逗号串**（`BookSource.bookSourceGroup`），没有独立分组表，
@@ -356,6 +392,33 @@ object BookSourceKernel {
             appDb.bookSourceDao.upGroup(sourceUrl, targetGroup)
             true
         }
+
+    /**
+     * 文件夹成员「移出」：仅把 `group` 标签从该源分组字段中移除，保留其它分组。
+     *
+     * 必须读最新 DB 行（文件夹网格持有的轻量投影可能陈旧）；已不在该组或无变化返回 false（幂等）。
+     */
+    suspend fun removeSourceFromGroup(sourceUrl: String, group: String): Boolean =
+        withContext(IO) {
+            val source = appDb.bookSourceDao.getBookSource(sourceUrl) ?: return@withContext false
+            val raw = source.bookSourceGroup.orEmpty()
+            if (!SourceGrouping.containsGroup(raw, group)) return@withContext false
+            val next = SourceGrouping.removeGroup(raw, group)
+            if (next == raw) return@withContext false
+            appDb.bookSourceDao.upGroup(sourceUrl, next)
+            true
+        }
+
+    /**
+     * 文件夹「解散」：把所有成员从该分组移出（保留其它分组）+ 清理分组封面。
+     *
+     * @return 受影响（分组串发生变化的）源数。
+     */
+    suspend fun dissolveGroup(group: String): Int = withContext(IO) {
+        val affected = renameGroup(group, null)
+        setGroupCover(group, null)
+        affected
+    }
 
     /** 新建文件夹并把两个源移入（单归属）。 */
     suspend fun createGroupWithSources(
@@ -406,11 +469,15 @@ object BookSourceKernel {
     }
 
     /** 批量启用 / 停用书源。 */
-    suspend fun setEnabled(urls: List<String>, enabled: Boolean): Int = withContext(IO) {        urls.count { url ->
+    suspend fun setEnabled(urls: List<String>, enabled: Boolean): Int = withContext(IO) {
+        val count = urls.count { url ->
             val exist = appDb.bookSourceDao.getBookSource(url) ?: return@count false
             appDb.bookSourceDao.enable(exist.bookSourceUrl, enabled)
             true
         }
+        // 写源后立即失效查询缓存，避免 2s TTL 内读到旧启停态（与 SourceHelp.enableSource 同口径）
+        SourceQueryCache.invalidate()
+        count
     }
 
     // ============================================================ 回收站（二期 tasks 2.11）

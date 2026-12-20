@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 tools/ui-assets/gen_empty_illustrations.py 生成，请勿手改；改参数后重跑脚本。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M18,22h40a10,10 0 0 1 10,10v52a10,10 0 0 1 -10,10h-40a10,10 0 0 1 -10,-10v-52a10,10 0 0 1 10,-10z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M28,32h26a2,2 0 0 1 2,2v0a2,2 0 0 1 -2,2h-26a2,2 0 0 1 -2,-2v-0a2,2 0 0 1 2,-2z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M28,44h36a2,2 0 0 1 2,2v0a2,2 0 0 1 -2,2h-36a2,2 0 0 1 -2,-2v-0a2,2 0 0 1 2,-2z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M28,56h20a2,2 0 0 1 2,2v0a2,2 0 0 1 -2,2h-20a2,2 0 0 1 -2,-2v-0a2,2 0 0 1 2,-2z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M70,72 m-14,0 a14,14 0 1 0 28,0 a14,14 0 1 0 -28,0z" />
+</vector>

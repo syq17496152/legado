@@ -26,6 +26,8 @@ import io.legado.app.help.storage.ImportOldData
 import io.legado.app.help.storage.Restore
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
+import io.legado.app.service.BackupService
+import io.legado.app.service.kernel.LongTaskKernel
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.config.compose.ComposeSettingFragment
 import io.legado.app.ui.config.compose.SettingActionSpec
@@ -36,6 +38,7 @@ import io.legado.app.ui.config.compose.SettingSectionSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.components.MenuAction
+import io.legado.app.ui.widget.dialog.LongTaskDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
@@ -57,6 +60,8 @@ import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
@@ -76,7 +81,6 @@ class BackupConfigFragment : ComposeSettingFragment() {
 
     private val viewModel by activityViewModels<ConfigViewModel>()
     private val waitDialog by lazy { WaitDialog(requireContext()) }
-    private var backupJob: Job? = null
     private var restoreJob: Job? = null
     private var activeBackupPath: String? = null
     private var pendingS3FullBackupPath: String? = null
@@ -105,16 +109,8 @@ class BackupConfigFragment : ComposeSettingFragment() {
     }
     private val restoreDoc = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
-            waitDialog.setText(R.string.restore)
-            waitDialog.show()
-            val task = Coroutine.async {
-                Restore.restore(appCtx, uri)
-            }.onFinally {
-                waitDialog.dismiss()
-            }
-            waitDialog.setOnCancelListener {
-                task.cancel()
-            }
+            // R23.5：恢复同样交给前台服务（不可取消），页面只观察进度
+            BackupService.startRestore(requireContext(), uri)
         }
     }
     private val restoreOld = registerForActivityResult(HandleFileContract()) {
@@ -146,6 +142,38 @@ class BackupConfigFragment : ComposeSettingFragment() {
         super.onViewCreated(view, savedInstanceState)
         if (!LocalConfig.backupHelpVersionIsLast) {
             showHelp("webDavHelp")
+        }
+        observeBackupTask()
+    }
+
+    /**
+     * R23.5 / R21.9：备份/恢复已迁到前台服务，页面只做「发起 + 观察」。
+     *
+     * 观察 [LongTaskKernel]（进度单源），有任务时显示统一长任务弹层 [LongTaskDialog]
+     * （>3s 才出现；备份可取消、恢复显示「请勿退出」；任务消失自动关闭）。
+     * 因此旋转屏幕/切页只重建页面，不中断实际备份。
+     */
+    private fun observeBackupTask() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            LongTaskKernel.tasks
+                .map { tasks ->
+                    tasks.values.firstOrNull {
+                        it.key == BackupService.TASK_TITLE_BACKUP ||
+                            it.key == BackupService.TASK_TITLE_RESTORE
+                    }
+                }
+                .distinctUntilChanged { old, new -> (old == null) == (new == null) }
+                .collect { active ->
+                    if (active == null) {
+                        activeBackupPath = null
+                        return@collect
+                    }
+                    // 弹层按任务 key 过滤；同一 tag 幂等，重复进入页面不会叠框
+                    LongTaskDialog.show(
+                        requireActivity().supportFragmentManager,
+                        active.key
+                    )
+                }
         }
     }
 
@@ -203,8 +231,8 @@ class BackupConfigFragment : ComposeSettingFragment() {
                         // R6：云端备份自动收敛（仅 WebDAV；0 = 关闭）
                         SettingChoiceSpec(
                             key = PreferKey.webDavBackupRetainCount,
-                            title = "保留云端备份数量",
-                            summary = "超过保留数量的旧备份会在备份上传成功后自动清理",
+                            title = getString(R.string.uiux_b4_backup_retain_title),
+                            summary = getString(R.string.uiux_b4_backup_retain_summary),
                             options = choiceOptions(
                                 R.array.webdav_backup_retain_entries,
                                 R.array.webdav_backup_retain_values
@@ -221,8 +249,8 @@ class BackupConfigFragment : ComposeSettingFragment() {
                         // R9：本地书导入后自动上传（只传文件，不改 origin；同名冲突跳过）
                         SettingSwitchSpec(
                             key = PreferKey.autoUploadLocalBookToWebDav,
-                            title = "本地导入后自动上传 WebDAV",
-                            summary = "仅上传书籍文件，不改变书籍来源；云端已有同名文件时跳过",
+                            title = getString(R.string.uiux_b4_backup_auto_upload_title),
+                            summary = getString(R.string.uiux_b4_backup_auto_upload_summary),
                             checked = booleanSetting(PreferKey.autoUploadLocalBookToWebDav, false),
                             visible = webDavVisible,
                             onCheckedChange = {
@@ -240,8 +268,8 @@ class BackupConfigFragment : ComposeSettingFragment() {
                         ),
                         SettingActionSpec(
                             key = KEY_LIBRARY_CONTAINER_MANAGE,
-                            title = "书库容器",
-                            summary = "管理用于同步阅读章节缓存的独立 S3 容器",
+                            title = getString(R.string.uiux_b4_backup_s3_container_title),
+                            summary = getString(R.string.uiux_b4_backup_s3_container_summary),
                             onClick = {
                                 requireContext().startActivity<LibraryContainerManageActivity>()
                             }
@@ -299,7 +327,8 @@ class BackupConfigFragment : ComposeSettingFragment() {
                         SettingActionSpec(
                             key = KEY_WEB_DAV_BACKUP,
                             title = getString(R.string.backup),
-                            summary = getString(R.string.backup_summary),
+                            // B7：未配置云存储时不得再宣称「本地和 WebDav 一起备份」（与实际行为不符）
+                            summary = getString(backupSummaryRes(AppCloudStorage.isOk)),
                             onClick = { backup() }
                         ),
                         // R17（B3）：备份前按内容分选（与「恢复忽略」两套机制**各自独立**）
@@ -618,46 +647,11 @@ class BackupConfigFragment : ComposeSettingFragment() {
             showS3FullWebDavFallbackDialog(backupPath)
             return
         }
-        waitDialog.setText(R.string.backup)
-        waitDialog.setOnCancelListener {
-            backupJob?.cancel()
-        }
-        waitDialog.show()
-        backupJob?.cancel()
-        backupJob = lifecycleScope.launch {
-            try {
-                activeBackupPath = backupPath
-                Backup.backupLocked(requireContext(), backupPath, uploadCloud, uploadWebDavFallback)
-                appCtx.toastOnUi(R.string.backup_success)
-            } catch (e: S3CapacityFullException) {
-                ensureActive()
-                if (showS3FullFallbackAfterFailure(backupPath)) {
-                    return@launch
-                }
-                AppLog.put("备份出错\n${e.localizedMessage}", e)
-                appCtx.toastOnUi(
-                    // REQ-08：Throwable.localizedMessage 可能为 null/空白 ⇒ 非空兜底，避免 toast 显示 "null"
-                    appCtx.getString(
-                        R.string.backup_fail,
-                        e.localizedMessage?.takeIf { it.isNotBlank() } ?: "未知错误"
-                    )
-                )
-            } catch (e: Throwable) {
-                ensureActive()
-                AppLog.put("备份出错\n${e.localizedMessage}", e)
-                appCtx.toastOnUi(
-                    // REQ-08：Throwable.localizedMessage 可能为 null/空白 ⇒ 非空兜底，避免 toast 显示 "null"
-                    appCtx.getString(
-                        R.string.backup_fail,
-                        e.localizedMessage?.takeIf { it.isNotBlank() } ?: "未知错误"
-                    )
-                )
-            } finally {
-                activeBackupPath = null
-                ensureActive()
-                waitDialog.dismiss()
-            }
-        }
+        // R23.5：备份交由前台服务执行（旋转/切页不中断）；等待框与取消由 observeBackupTask 统一驱动
+        activeBackupPath = backupPath
+        BackupService.startBackup(
+            requireContext(), backupPath, uploadCloud, uploadWebDavFallback
+        )
     }
 
     private fun shouldShowS3FullWebDavFallback(): Boolean {
@@ -669,14 +663,6 @@ class BackupConfigFragment : ComposeSettingFragment() {
         }
         val items = AppCloudStorage.listContainers().filter { it.enabled }
         return items.isNotEmpty() && items.all { it.isFull }
-    }
-
-    private fun showS3FullFallbackAfterFailure(backupPath: String): Boolean {
-        if (appCtx.defaultSharedPreferences.getBoolean(PreferKey.s3FullWebDavFallbackNeverRemind, false)) {
-            return false
-        }
-        showS3FullWebDavFallbackDialog(backupPath)
-        return true
     }
 
     private fun showS3FullWebDavFallbackDialog(backupPath: String) {
@@ -856,3 +842,12 @@ class BackupConfigFragment : ComposeSettingFragment() {
     }
 
 }
+
+/**
+ * B7（R35 P0）：备份入口副标题按云存储配置切换。
+ *
+ * 未配置云存储时不得再宣称「本地和 WebDav 一起备份」（与实际行为不符）——
+ * 改由本纯函数派生，页面只读结果，避免文案与行为再次漂移。
+ */
+fun backupSummaryRes(cloudConfigured: Boolean): Int =
+    if (cloudConfigured) R.string.backup_summary else R.string.backup_summary_local_only

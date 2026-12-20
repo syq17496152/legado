@@ -59,6 +59,7 @@ import io.legado.app.ui.book.read.MangaMenu
 import io.legado.app.ui.book.read.ReadBookActivity.Companion.RESULT_DELETED
 import io.legado.app.ui.book.toc.TocActivityResult
 import io.legado.app.ui.widget.number.NumberPickerDialog
+import io.legado.app.ui.widget.ThemedOverflowMenu
 import io.legado.app.ui.widget.recycler.LoadMoreView
 import io.legado.app.utils.GSON
 import io.legado.app.utils.NetworkUtils
@@ -893,6 +894,8 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
 
     @SuppressLint("StringFormatMatches")
     private fun upMenu(menu: Menu) {
+        // AD-06：先恢复上轮被主题化桥接收起的项，保证下面的可见性判定照常生效
+        ThemedOverflowMenu.reset(menu)
         this.mMenu = menu
         menu.findItem(R.id.menu_pre_manga_number).title =
             getString(R.string.pre_download_m, AppConfig.mangaPreDownloadNum)
@@ -916,6 +919,8 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         mangaConfigMenuItems.forEach { id ->
             menu.findItem(id)?.isVisible = false
         }
+        // AD-06：框架 Toolbar 溢出用静态色（不随装扮主题/日夜），收口到 ModernActionPopup
+        ThemedOverflowMenu.sync(this, menu, ::onCompatOptionsItemSelected)
     }
 
     private fun applyBookMangaReadConfig() {

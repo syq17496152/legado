@@ -53,14 +53,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.config.TopBarConfig
 import io.legado.app.lib.theme.applyUiTitleTypeface
 import io.legado.app.lib.theme.elevation
 import io.legado.app.lib.theme.titleTextColor
 import io.legado.app.ui.theme.ThemeSync
+import io.legado.app.ui.widget.compose.AppGlassChromeBackdrop
+import io.legado.app.ui.widget.compose.AppGlassChromeSpec
+import io.legado.app.ui.widget.compose.rememberChromeGlassTexture
 import java.io.File
 
 /**
@@ -81,10 +86,13 @@ import java.io.File
  * - statusBars 内嵌：自绘分支 windowInsetsPadding(statusBars)（对齐管理族原实现）
  * 任一扩展槽传入即走自绘分支（渲染路径与 M3 分支同源：TopBarConfig 取色/壁纸/圆角单源）。
  *
- * ⚠️ 能力边界（顶栏包 §6.2，名实一致声明）：本组件**不渲染真实毛玻璃/模糊**——实现中无 blur shader，
- * 「Glass」仅指其半透明容器色（顶栏包 `STYLE_REGULAR` 背景 + 透明度合成 + 圆角）。
- * 真毛玻璃仅在 **View 侧 `MainTopBarView` 于 API ≥ 33** 通过 `setBackdropBlur` 提供；
- * 层 1 主 Tab 因此必须保留 View 富实现（`CG-主壳方案.md` 方案 A 终态），不得以本组件替换。
+ * ⚠️ 能力边界（顶栏包 §6.2 + 4.22，名实一致声明）：本组件**不自带实时模糊 shader**
+ * （实现中无 `RenderEffect`）。4.22 起在半透明顶栏（`barColor.alpha < 99%`）且无顶栏壁纸时，
+ * 额外补一层**预模糊静态底衬** [`AppGlassChromeBackdrop`]——底材是当前主题背景图的 128px 缩略 + 高斯，
+ * 一次解码全进程复用、每帧零成本；无背景图 / 墨水屏 / 开启「减弱视觉效果」时**不画**该层，
+ * 视觉与改造前完全一致（容器色仍由本组件自绘）。实时背板模糊仅在 **View 侧 `MainTopBarView` 于 API ≥ 33**
+ * 通过 `setBackdropBlur` 提供；层 1 主 Tab 因此必须保留 View 富实现（`CG-主壳方案.md` 方案 A 终态），
+ * 不得以本组件替换。
  *
  * ⚠️ 死按钮防线（topbar-icon-semantics-fix AD-03）：[navIcon] 与 [onNavClick] 必须成对传入——
  * 仅当 [onNavClick] 非 null 时才渲染返回位（painter = [navIcon] ?: `ic_back`）；[onNavClick] 为 null
@@ -108,7 +116,15 @@ fun GlassTopAppBar(
      * U61：返回位（导航键）的无障碍名称。null ⇒ 自动：Close 图标用「关闭」，其余用「返回」。
      * 图标本身保持 `contentDescription = null`（避免按钮与图标双重播报）。
      */
-    navContentDescription: String? = null
+    navContentDescription: String? = null,
+    /**
+     * 4.20 大标题滚动收起（AD-10）：0 = 完全展开，1 = 完全收起。
+     *
+     * 判据与插值在 [AppTopBarCollapseSpec]（纯函数，JVM 可断言）；调用方按列表滚动 offset 算好后传入。
+     * 只影响**字号与副标题透明度**，不动返回位/动作位——动作位是搜索等真实入口，
+     * 滚动中淡出会变成「滚一下就没有入口」的死路（AD-10 实施口径修正，见 tasks 4.20）。
+     */
+    collapseFraction: Float = 0f
 ) {
     val context = LocalContext.current
     // 订阅全局主题信号：ThemeSync.bump() 后本组件重组，重读 primaryColor/elevation 最新值
@@ -150,7 +166,35 @@ fun GlassTopAppBar(
         Color(TopBarConfig.resolvePageBarColorWithAlpha(context, config))
     }
     // 默认容器色：跟随 TopBarConfig（regular）/「颜色主题」colorPrimary（默认），可覆盖
-    val barColor = containerColor ?: defaultColor
+    val baseBarColor = containerColor ?: defaultColor
+    // R5.2（M4 底材上限解耦）：底材可见性不再与「顶栏是否透明」耦合——
+    // 有主题背景图（底材）且未降级时，即便页面/顶栏原本不透明，容器也按 GLASS_TINT_ALPHA 半透明叠在
+    // 预模糊底材上（与 material.md §二「72% 玻璃底色」同源）；无底材或降级时原样返回 ⇒ 像素零变化。
+    // R40.6：有全局底图 + 默认顶栏（无壁纸/无自定义背景）+ 沉浸时，不再叠加「整图 128px 模糊缩略
+    // 再 Crop 成顶栏横带」的玻璃底衬——顶栏保持透明，直接透出宿主 decorView 的整屏底图顶部原位切片，
+    // 与主 Tab 的 MainTopBarView 同一底图、同一裁切/偏移（不再出现拼装错位）。
+    val revealHostBackground = AppGlassChromeSpec.shouldRevealHostBackground(
+        hasThemeBgImage = ThemeConfig.hasUsableBgImage(context),
+        immersiveManageBar = AppConfig.immersiveManageBar,
+        hasTopBarWallpaper = wallpaperFile != null,
+        hasCustomTopBarBackground = containerColor != null || TopBarConfig.hasCustomBackground(config),
+        reduceVisualEffects = AppConfig.reduceVisualEffects,
+        eInk = AppConfig.isEInkMode
+    )
+    val chromeTexture = if (wallpaperFile == null && !revealHostBackground) {
+        rememberChromeGlassTexture()
+    } else {
+        null
+    }
+    val barColor = remember(baseBarColor, chromeTexture) {
+        val alpha = AppGlassChromeSpec.resolveChromeTintAlpha(
+            barAlpha = baseBarColor.alpha,
+            hasBackdrop = chromeTexture != null,
+            reduceVisualEffects = AppConfig.reduceVisualEffects,
+            eInk = AppConfig.isEInkMode,
+        )
+        if (alpha == baseBarColor.alpha) baseBarColor else baseBarColor.copy(alpha = alpha)
+    }
     // 默认阴影：跟随 barElevation 设置（View 侧 context.elevation，px→dp），可覆盖
     val barElevation = elevation ?: with(LocalDensity.current) { context.elevation.toDp() }
     // 内容色：按容器色亮度取黑/白（亮底黑 / 暗底白），与 View Toolbar 对比度一致
@@ -167,7 +211,20 @@ fun GlassTopAppBar(
         fontFamily = titleFontFamily,
         fontWeight = FontWeight.Normal
     )
+    // 4.20 大标题滚动收起：字号随 collapseFraction 插值（20→18sp），副标题同步淡出
+    val titleSp = AppTopBarCollapseSpec.titleSp(collapseFraction)
+    val subtitleFade = AppTopBarCollapseSpec.subtitleAlpha(collapseFraction)
     Box(modifier = Modifier.shadow(if (barColor.alpha >= 0.99f) barElevation else 0.dp)) {
+        if (wallpaper == null && !revealHostBackground) {
+            // 4.22 chrome 玻璃底衬（material.md §二）：只在「半透明 + 有主题背景图 + 未降级」时补一层
+            // 预模糊底材；容器色仍由下方 Column/TopAppBar 自绘 ⇒ 无底材时与改造前像素一致（零回归）。
+            // R40.6：revealHostBackground 时跳过（否则会用整图缩略模糊横带盖掉宿主整屏底图切片）。
+            AppGlassChromeBackdrop(
+                barAlpha = barColor.alpha,
+                modifier = Modifier.matchParentSize(),
+                texture = chromeTexture
+            )
+        }
         if (wallpaper != null) {
             Image(
                 bitmap = wallpaper.asImageBitmap(),
@@ -229,19 +286,21 @@ fun GlassTopAppBar(
                                 TopBarTitleText(
                                     text = title,
                                     contentColor = contentColor,
+                                    titleSp = titleSp,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1,
-                                    color = contentColor.copy(alpha = 0.8f)
+                                    color = contentColor.copy(alpha = 0.8f * subtitleFade)
                                 )
                             }
                         } else {
                             TopBarTitleText(
                                 text = title,
                                 contentColor = contentColor,
+                                titleSp = titleSp,
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(horizontal = 12.dp)
@@ -265,26 +324,26 @@ fun GlassTopAppBar(
             title = {
                 if (titleFontFamily == null) {
                     // bugfix-0908f：无主题包字体槽时走同码桥（主题标题字体精确跟随）
-                    TopBarTitleText(text = title, contentColor = contentColor)
+                    TopBarTitleText(text = title, contentColor = contentColor, titleSp = titleSp)
                 } else {
                     if (subtitle != null) {
                         Column {
                             Text(
                                 text = title,
-                                style = titleStyle,
+                                style = titleStyle.copy(fontSize = titleSp.sp),
                                 maxLines = 1
                             )
                             Text(
                                 text = subtitle,
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
-                                color = contentColor.copy(alpha = 0.8f)
+                                color = contentColor.copy(alpha = 0.8f * subtitleFade)
                             )
                         }
                     } else {
                         Text(
                             text = title,
-                            style = titleStyle,
+                            style = titleStyle.copy(fontSize = titleSp.sp),
                             maxLines = 1
                         )
                     }
@@ -355,6 +414,7 @@ private fun NavIconSlot(navIcon: ImageVector?, size: androidx.compose.ui.unit.Dp
 private fun TopBarTitleText(
     text: String,
     contentColor: Color,
+    titleSp: Float = AppTopBarCollapseSpec.EXPANDED_TITLE_SP,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -363,17 +423,64 @@ private fun TopBarTitleText(
         modifier = modifier,
         factory = { ctx ->
             TextView(ctx).apply {
-                textSize = 20f
+                textSize = titleSp
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
         },
         update = { tv ->
             tv.text = text
+            // 4.20：收起插值必须在 update 里写（factory 只跑一次，滚动中不会重建 TextView）
+            if (tv.textSize != titleSp) tv.textSize = titleSp
             tv.setTextColor(contentColor.toArgb())
             tv.applyUiTitleTypeface(context)
         }
     )
+}
+
+/**
+ * 4.20 大标题滚动收起判据（AD-10，纯函数，JVM 可断言）。
+ *
+ * 为什么抽纯函数：收起逻辑只看「首个可见项偏移」，但真机表现受 density / 首项高度影响，
+ * 放在 Composable 内只能靠肉眼看；抽出来后「滚动 0 / 半程 / 超过阈值」三态都可机检。
+ */
+object AppTopBarCollapseSpec {
+
+    /** 展开态标题字号（与改造前 `TextView.textSize = 20f` 一致，保证未滚动时像素不变）。 */
+    const val EXPANDED_TITLE_SP = 20f
+
+    /** 收起态标题字号（AD-10 定的「24→20」在现网基准是 20sp，故按同等降幅取 18sp）。 */
+    const val COLLAPSED_TITLE_SP = 18f
+
+    /** 收起阈值：列表首个可见项滚出这一段的距离映射为 0→1。 */
+    const val COLLAPSE_RANGE_DP = 56f
+
+    /**
+     * 由列表滚动位置算收起进度。
+     *
+     * @param firstVisibleItemIndex `LazyListState.firstVisibleItemIndex`
+     * @param firstVisibleItemScrollOffsetPx `LazyListState.firstVisibleItemScrollOffset`
+     * @param density 当前 density（px→dp）
+     * @return 0（展开）～1（收起）；已滚过首项即视为完全收起
+     */
+    fun fraction(
+        firstVisibleItemIndex: Int,
+        firstVisibleItemScrollOffsetPx: Int,
+        density: Float,
+    ): Float {
+        if (firstVisibleItemIndex > 0) return 1f
+        val scrolledDp = firstVisibleItemScrollOffsetPx / density.coerceAtLeast(0.01f)
+        return (scrolledDp / COLLAPSE_RANGE_DP).coerceIn(0f, 1f)
+    }
+
+    /** 标题字号插值（20sp → 18sp）。 */
+    fun titleSp(fraction: Float): Float {
+        val f = fraction.coerceIn(0f, 1f)
+        return EXPANDED_TITLE_SP + (COLLAPSED_TITLE_SP - EXPANDED_TITLE_SP) * f
+    }
+
+    /** 副标题透明度（1 → 0）。 */
+    fun subtitleAlpha(fraction: Float): Float = 1f - fraction.coerceIn(0f, 1f)
 }
 
 /** 顶栏壁纸有界解码（防大图 OOM），与 ConfigActivity 顶栏同策略。 */

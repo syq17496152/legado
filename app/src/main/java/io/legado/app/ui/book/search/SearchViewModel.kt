@@ -13,12 +13,15 @@ import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.search.SearchResultFilter
+import io.legado.app.help.search.SearchHistoryRepository
 import io.legado.app.model.webBook.SearchModel
 import io.legado.app.ui.video.VideoBookPreloader
 import io.legado.app.utils.ConflateLiveData
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import java.util.concurrent.ConcurrentHashMap
 
@@ -92,7 +95,7 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
                         keys.add(it.bookUrl)
                     }
                 keys
-            }.catch {
+            }.flowOn(Dispatchers.Default).catch {
                 AppLog.put("搜索界面获取书籍列表失败\n${it.localizedMessage}", it)
             }.collect {
                 bookshelf.clear()
@@ -147,30 +150,27 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
     }
 
     /**
-     * 保存搜索关键字（书源搜索历史，type=0）
+     * 保存搜索关键字（书源搜索历史，scene=BOOK）
      */
     fun saveSearchKey(key: String) {
         execute {
-            appDb.searchKeywordDao.get(key, 0)?.let {
-                it.usage += 1
-                it.lastUseTime = System.currentTimeMillis()
-                appDb.searchKeywordDao.update(it)
-            } ?: appDb.searchKeywordDao.insert(SearchKeyword(word = key, usage = 1, type = 0))
+            // R23.1：读写统一走 SearchHistoryRepository（同词提顶 + 上限 20）
+            SearchHistoryRepository.record(SearchHistoryRepository.Scene.BOOK, key)
         }
     }
 
     /**
-     * 清空书源搜索关键字（仅 type=0，不影响订阅源搜索历史 type=1）
+     * 清空书源搜索关键字（仅 BOOK 场景，不影响订阅源/正文搜索历史）
      */
     fun clearHistory() {
         execute {
-            appDb.searchKeywordDao.deleteAll(0)
+            SearchHistoryRepository.clear(SearchHistoryRepository.Scene.BOOK)
         }
     }
 
     fun deleteHistory(searchKeyword: SearchKeyword) {
         execute {
-            appDb.searchKeywordDao.delete(searchKeyword)
+            SearchHistoryRepository.delete(SearchHistoryRepository.Scene.BOOK, searchKeyword)
         }
     }
 

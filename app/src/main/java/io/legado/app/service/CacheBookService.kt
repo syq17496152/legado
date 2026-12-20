@@ -16,6 +16,7 @@ import io.legado.app.help.book.update
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.CacheBook
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.service.kernel.LongTaskKernel
 import io.legado.app.ui.book.cache.CacheActivity
 import io.legado.app.utils.activityPendingIntent
 import io.legado.app.utils.postEvent
@@ -42,6 +43,9 @@ class CacheBookService : BaseService() {
     companion object {
         var isRun = false
             private set
+
+        /** R21.9：统一长任务弹层按此 key 找回缓存全书任务。 */
+        const val TASK_KEY_CACHE_BOOK = "cacheBook"
     }
 
     // R3 钳制：平台线程池每线程预留 ~1MB 栈，256 配置钳到 128 防线程栈膨胀（AD-10）
@@ -49,6 +53,8 @@ class CacheBookService : BaseService() {
     private var cachePool =
         Executors.newFixedThreadPool(threadCount).asCoroutineDispatcher()
     private var downloadJob: Job? = null
+    /** R21.9：LongTaskKernel 任务 id（onCreate 建、onDestroy 收） */
+    private var taskId: String = ""
     private var notificationContent = appCtx.getString(R.string.service_starting)
     private var mutex = Mutex()
 
@@ -77,12 +83,25 @@ class CacheBookService : BaseService() {
     override fun onCreate() {
         super.onCreate()
         isRun = true
+        // R21.9：缓存全书接入统一长任务模型（页面弹层与通知同源；进度文案含 n/N）
+        taskId = LongTaskKernel.start(
+            getString(R.string.offline_cache),
+            cancellable = true,
+            key = TASK_KEY_CACHE_BOOK
+        )
         lifecycleScope.launch {
             while (isActive) {
                 delay(1000)
                 notificationContent = CacheBook.downloadSummary
+                LongTaskKernel.update(taskId) { it.copy(stage = notificationContent) }
                 upCacheBookNotification()
                 postEvent(EventBus.UP_DOWNLOAD, "")
+            }
+        }
+        // 弹层「取消」走 LongTaskKernel 信号（通知侧仍保留 ACTION stop）
+        lifecycleScope.launch {
+            LongTaskKernel.cancelSignals.collect { id ->
+                if (id == taskId) stopSelf()
             }
         }
     }
@@ -108,6 +127,8 @@ class CacheBookService : BaseService() {
         restoreAllRates()
         cachePool.close()
         CacheBook.close()
+        // R21.9：任务必须收尾，否则统一弹层会常驻
+        if (taskId.isNotEmpty()) LongTaskKernel.finish(taskId)
         super.onDestroy()
         postEvent(EventBus.UP_DOWNLOAD, "")
     }

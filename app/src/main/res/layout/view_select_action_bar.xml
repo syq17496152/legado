@@ -7,9 +7,9 @@
     android:elevation="2dp"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingLeft="16dp"
+    android:paddingStart="16dp"
     android:paddingTop="6dp"
-    android:paddingRight="8dp"
+    android:paddingEnd="8dp"
     android:paddingBottom="6dp"
     tools:ignore="RtlHardcoded">
 

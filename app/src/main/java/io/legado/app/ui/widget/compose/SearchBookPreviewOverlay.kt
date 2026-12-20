@@ -52,6 +52,7 @@ import androidx.lifecycle.Lifecycle
 import io.legado.app.R
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.ui.main.bookshelf.compose.BookshelfListRenderConfig
+import io.legado.app.ui.widget.components.AppMotion
 import io.legado.app.ui.widget.image.CoverImageView
 import io.legado.app.utils.BookIntroUtils
 import kotlinx.coroutines.launch
@@ -89,7 +90,10 @@ fun SearchBookPreviewOverlay(
         progress.snapTo(0f)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 280, easing = SearchBookPreviewEmphasizedEasing)
+            animationSpec = tween(
+                durationMillis = AppMotion.ms(AppMotion.BASE_MS),
+                easing = SearchBookPreviewEmphasizedEasing
+            )
         )
     }
     fun dismiss() {
@@ -98,7 +102,10 @@ fun SearchBookPreviewOverlay(
         scope.launch {
             progress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 190, easing = SearchBookPreviewStandardEasing)
+                animationSpec = tween(
+                    durationMillis = AppMotion.ms(AppMotion.FAST_MS),
+                    easing = SearchBookPreviewStandardEasing
+                )
             )
             onDismissed()
         }

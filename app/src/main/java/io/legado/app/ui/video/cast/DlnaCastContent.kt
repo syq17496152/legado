@@ -140,7 +140,7 @@ fun DlnaCastContent(
 private fun SearchingRow(settings: AppSettingPalette) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(20.dp),
             strokeWidth = 2.dp,
             color = settings.accent
         )
@@ -394,7 +394,7 @@ private fun CastControlPanel(
                 Icons.Filled.Stop,
                 contentDescription = null,
                 tint = settings.danger,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
             Spacer(Modifier.width(4.dp))
             Text(stringResource(R.string.dlna_stop_cast))

@@ -75,6 +75,17 @@ object AppCloudStorage {
         return backend
     }
 
+    /**
+     * B7（R35 验收 P0）：按目标存储类型单独判定「是否已配置」，供备份前置降级判断。
+     * 不能用 `isOk`（它只看当前选中的类型）——S3 满回退 WebDAV 时目标是 WEBDAV，
+     * 必须判 WebDAV 账号/密码是否齐备，而不是判当前选中的 S3。
+     */
+    fun isConfiguredFor(target: CloudStorageType): Boolean = isCloudTargetConfigured(
+        target = target,
+        webDavConfigured = webDavBackend.isOk,
+        s3Configured = s3Backend.isOk
+    )
+
     suspend fun upConfig() {
         if (type == CloudStorageType.S3) S3ContainerManager.containers()
         selectBackend().upConfig()
@@ -568,5 +579,20 @@ object AppCloudStorage {
     private fun ensureNetwork() {
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
     }
+}
+
+/**
+ * B7 纯函数：按「目标存储类型」取是否已配置。
+ *
+ * 与 `AppCloudStorage.isOk` 的区别：`isOk` 只看**当前选中**类型，而备份降级判断需要看**本次要上传的**
+ * 目标（例如 S3 容量满回退 WebDAV 时，即使 S3 已配置，只要 WebDAV 未配置就仍须降级纯本地）。
+ */
+fun isCloudTargetConfigured(
+    target: CloudStorageType,
+    webDavConfigured: Boolean,
+    s3Configured: Boolean
+): Boolean = when (target) {
+    CloudStorageType.WEBDAV -> webDavConfigured
+    CloudStorageType.S3 -> s3Configured
 }
 

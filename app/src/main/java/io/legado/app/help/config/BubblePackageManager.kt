@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import splitties.init.appCtx
 import java.io.File
 import java.io.IOException
@@ -356,20 +357,23 @@ object BubblePackageManager {
         val cached = readRemoteCache(containerId)
         if (!NetworkUtils.isAvailable()) return cached
         return try {
-            val remote = AppCloudStorage.listBubblePackages(containerId, scope).map { remoteFile ->
-                val dirName = remoteFile.displayName.trimEnd('/').removeSuffix(".zip")
-                Entry(
-                    config = Config(
-                        name = dirName,
+            // R43.5：远端列表 4s 上限，避免网络不可达/慢时后台刷新长期悬挂
+            val remote = withTimeoutOrNull(REMOTE_LIST_TIMEOUT_MS) {
+                AppCloudStorage.listBubblePackages(containerId, scope).map { remoteFile ->
+                    val dirName = remoteFile.displayName.trimEnd('/').removeSuffix(".zip")
+                    Entry(
+                        config = Config(
+                            name = dirName,
+                            dirName = dirName,
+                            updatedAt = remoteFile.lastModify,
+                            svgTemplate = defaultSvgTemplate()
+                        ),
+                        source = Source.REMOTE,
                         dirName = dirName,
-                        updatedAt = remoteFile.lastModify,
-                        svgTemplate = defaultSvgTemplate()
-                    ),
-                    source = Source.REMOTE,
-                    dirName = dirName,
-                    remoteUpdatedAt = remoteFile.lastModify
-                )
-            }
+                        remoteUpdatedAt = remoteFile.lastModify
+                    )
+                }
+            } ?: return cached
             if (remote.isNotEmpty() || cached.isEmpty()) {
                 writeRemoteCache(remote, containerId)
             }
@@ -380,6 +384,8 @@ object BubblePackageManager {
             cached
         }
     }
+
+    private const val REMOTE_LIST_TIMEOUT_MS = 4_000L
 
     private fun readRemoteCache(containerId: String? = null): List<Entry> {
         val file = remoteCacheFile(containerId)

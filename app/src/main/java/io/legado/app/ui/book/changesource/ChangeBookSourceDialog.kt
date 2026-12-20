@@ -581,7 +581,7 @@ class ChangeBookSourceDialog() : ComposeDialogFragment(),
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                if (searchBooks.isEmpty()) {
+                if (searchBooks.isEmpty() && !searchState) {
                     Text(
                         text = stringResource(R.string.chapter_list_empty),
                         modifier = Modifier
@@ -590,7 +590,7 @@ class ChangeBookSourceDialog() : ComposeDialogFragment(),
                             .padding(24.dp),
                         color = style.secondaryText
                     )
-                } else {
+                } else if (searchBooks.isNotEmpty()) {
                     var lastTopUrl by remember { mutableStateOf<String?>(null) }
                     LaunchedEffect(searchBooks) {
                         val topUrl = searchBooks.firstOrNull()?.bookUrl
@@ -769,31 +769,41 @@ private fun SearchBookRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(
-            modifier = Modifier.width(30.dp),
+            // R19.1：热区列宽由 30dp 补到 48dp（图标视觉仍 28dp，点击目标达标）
+            modifier = Modifier.width(48.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (score >= 0) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_praise),
-                    contentDescription = stringResource(R.string.like_source),
-                    tint = colorResource(if (score > 0) R.color.md_red_A200 else R.color.md_red_100),
+                Box(
                     modifier = Modifier
-                        .size(28.dp)
-                        .clickable(onClick = onGoodClick)
-                        .padding(3.dp)
-                )
+                        .size(48.dp)
+                        .clickable(onClick = onGoodClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_praise),
+                        contentDescription = stringResource(R.string.like_source),
+                        tint = colorResource(if (score > 0) R.color.md_red_A200 else R.color.md_red_100),
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
             if (score <= 0) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_praise),
-                    contentDescription = stringResource(R.string.not_like_source),
-                    tint = colorResource(if (score < 0) R.color.md_blue_A200 else R.color.md_blue_100),
+                Box(
                     modifier = Modifier
-                        .graphicsLayer { rotationX = 180f }
-                        .size(28.dp)
-                        .clickable(onClick = onBadClick)
-                        .padding(3.dp)
-                )
+                        .size(48.dp)
+                        .clickable(onClick = onBadClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_praise),
+                        contentDescription = stringResource(R.string.not_like_source),
+                        tint = colorResource(if (score < 0) R.color.md_blue_A200 else R.color.md_blue_100),
+                        modifier = Modifier
+                            .graphicsLayer { rotationX = 180f }
+                            .size(28.dp)
+                    )
+                }
             }
         }
         Column(modifier = Modifier.weight(1f)) {

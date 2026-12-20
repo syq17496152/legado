@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -81,6 +82,8 @@ import io.legado.app.ui.widget.compose.AppManagementMenuAction
 import io.legado.app.ui.widget.compose.AppManagementScaffold
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
+import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
+import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.AppDialogSize
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.LegadoMiuixActionRow
@@ -150,12 +153,21 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
     private val checkTaskState = mutableStateOf(CheckSourceTaskState())
     // bugfix-0908 T5：数据版本信号（实际变更时递增），替代原 BookSourceScreen 内 1 万条 joinToString 巨串指纹
     internal var sourceDataVersion by mutableStateOf(0)
+    /** Rev3：列表首次加载完成前为 true（仅首次；搜索输入不重置），用于骨架/空态门控。 */
+    private val listLoading = mutableStateOf(true)
+    /** Rev3：校验消息实际变化时递增，驱动 Screen 健康度统计缓存失效。 */
+    internal var debugVersion by mutableStateOf(0)
     private var groupSourcesByDomain = false
     private val sourcesState = mutableStateListOf<BookSourcePart>()
     private val selectedUrls = mutableStateOf<Set<String>>(emptySet())
     private val isSelectMode = mutableStateOf(false)
     private val searchQueryState = mutableStateOf("")
     private val showSourceHostState = mutableStateOf(false)
+    // R30.5：列表评分徽标开关（默认关，持久化在 PreferKey.sourceQualityBadge）
+    private val showQualityBadgeState = mutableStateOf(false)
+    // R30.3：定时体检与低分自动禁用开关（默认关）
+    private val qualityAutoCheckState = mutableStateOf(false)
+    private val qualityAutoCheckAutoDisableState = mutableStateOf(false)
     private val sourceHostHeaders = mutableStateMapOf<String, String?>()
     private val debugMessagesState = mutableStateMapOf<String, String>()
     // P1/B1-②：书源 → 引用书籍数（不参与排序，仅用于列表副标题展示）
@@ -196,6 +208,10 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
     override fun manageBackgroundAlphaEnabled(): Boolean = true
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        showQualityBadgeState.value = getPrefBoolean(PreferKey.sourceQualityBadge, false)
+        qualityAutoCheckState.value = getPrefBoolean(PreferKey.qualityAutoCheck, false)
+        qualityAutoCheckAutoDisableState.value =
+            getPrefBoolean(PreferKey.qualityAutoCheckAutoDisable, false)
         initComposeContent()
         upBookSource()
         initLiveDataGroup()
@@ -211,6 +227,11 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
         //（原为「运行时隐藏 title_bar + 摘掉 recyclerView 再手拼 ComposeView 插回原索引位」的死壳装配）
         binding.root.attachComposeContent {
             LegadoTheme {
+                // R30.5：评分徽标分数来源 = 最近一次书源体检会话结果（进程内），不额外落库
+                val qualityState by QualityCheckSession.bookSession.state.collectAsState()
+                val qualityScores = remember(qualityState.results) {
+                    qualityState.results.associate { (source, report) -> source.bookSourceUrl to report.score }
+                }
                 AppManagementScaffold(
                     title = getString(R.string.book_source_manage),
                     selectedCount = selectedUrls.value.size,
@@ -304,12 +325,16 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
                 ) {
                     BookSourceScreen(
                         sources = sourcesState,
+                        loading = listLoading.value,
+                        debugVersion = debugVersion,
                         selectedUrls = selectedUrls.value,
                         isSelectMode = isSelectMode.value,
                         showSourceHost = showSourceHostState.value,
                         sourceHostHeaders = sourceHostHeaders,
                         debugMessages = debugMessagesState,
                         bookCounts = bookCountsState,
+                        showScoreBadge = showQualityBadgeState.value,
+                        qualityScores = qualityScores,
                         isChecking = isCheckingState.value,
                         checkBannerText = checkTaskState.value.bannerText() ?: checkBannerState.value,
                         checkBannerRunning = checkTaskState.value.status == CheckSourceTaskStatus.RUNNING,
@@ -490,6 +515,17 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
             AppManagementMenuAction(getString(R.string.quality_report_title)) {
                 showQualityReportScopeDialog()
             },
+            // R30.5：列表评分徽标开关（默认关）
+            AppManagementMenuAction(getString(R.string.source_quality_badge)) {
+                setShowQualityBadge(!showQualityBadgeState.value)
+            },
+            // R30.3：定时体检（每周一次）与低分自动禁用开关（默认关，由 AutoTaskService 执行）
+            AppManagementMenuAction(getString(R.string.quality_auto_check_weekly)) {
+                setQualityAutoCheck(!qualityAutoCheckState.value)
+            },
+            AppManagementMenuAction(getString(R.string.quality_auto_check_auto_disable)) {
+                setQualityAutoCheckAutoDisable(!qualityAutoCheckAutoDisableState.value)
+            },
             // 缺口4：巡检结果导出（结构化任务态 ⇒ CSV ⇒ 系统分享）
             AppManagementMenuAction(getString(R.string.export_check_report)) {
                 exportCheckReport()
@@ -499,7 +535,7 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
             },
             // 回归修复（3c8aa5c Compose 迁移时丢失入口）：回收站入口必须回到书源管理 ⋮ 菜单——
             // 该提交同时删掉了 `onRecycleBin` 链路与 `R.string.menu_recycle_bin`，导致
-            // `RecycleBinActivity` 全仓零入口（「其他设置 → 规则回收站」开关开了也进不去页面）⇒ 误删源无法找回。
+            // `RecycleBinActivity` 全仓零入口（「其他设置 → 回收站」开关开了也进不去页面）⇒ 误删源无法找回。
             AppManagementMenuAction(getString(R.string.menu_recycle_bin)) {
                 startActivity<RecycleBinActivity>()
             },
@@ -513,14 +549,16 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
      * 质量体检范围选择（spec：选中源/当前分组/全部；体检只读不写库）
      */
     private fun showQualityReportScopeDialog() {
-        val options = arrayOf(
+        val options = listOf(
             getString(R.string.quality_report_scope_all),
             getString(R.string.quality_report_scope_group),
             getString(R.string.quality_report_scope_selected)
         )
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle(R.string.quality_report_title)
-            .setItems(options) { _, which ->
+        // R10.3：原生 AlertDialog（setItems）→ Compose 选择弹层
+        showComposeChoiceListDialog(
+            title = getString(R.string.quality_report_title),
+            labels = options,
+            onSelected = { which ->
                 lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     val sources = when (which) {
                         1 -> {
@@ -546,11 +584,13 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
                         // 体检首启一句话分工说明（P7：体检=只读评分+批量清理；校验=标注分组+权重）
                         if (!getPrefBoolean(PreferKey.qualityReportFirstHint)) {
                             putPrefBoolean(PreferKey.qualityReportFirstHint, true)
-                            androidx.appcompat.app.AlertDialog.Builder(this@BookSourceActivity)
-                                .setTitle(R.string.quality_report_title)
-                                .setMessage(R.string.quality_report_first_hint)
-                                .setPositiveButton(R.string.ok, null)
-                                .show()
+                            showComposeConfirmDialog(
+                                title = getString(R.string.quality_report_title),
+                                message = getString(R.string.quality_report_first_hint),
+                                positiveText = getString(R.string.ok),
+                                showNegative = false,
+                                onPositive = {}
+                            )
                         }
                         startActivity<SourceQualityReportActivity> {
                             putExtra("type", QualityCheckSession.TAG_BOOK)
@@ -558,13 +598,32 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
                     }
                 }
             }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        )
     }
 
     private fun setSort(next: BookSourceSort) {
         sort = next
         refreshBookSources()
+    }
+
+    /** R30.5：切换列表评分徽标开关并持久化（默认关；写偏好经内核，G-77） */
+    private fun setShowQualityBadge(enabled: Boolean) {
+        showQualityBadgeState.value = enabled
+        io.legado.app.service.kernel.AppSettingsKernel.sourceQualityBadgeSave(enabled)
+    }
+
+    /** R30.3：切换每周定时体检开关并持久化（默认关；写偏好经内核，G-77） */
+    private fun setQualityAutoCheck(enabled: Boolean) {
+        qualityAutoCheckState.value = enabled
+        io.legado.app.service.kernel.AppSettingsKernel.qualityAutoCheckSave(enabled)
+        // 开启后确保自动任务服务在跑（定时体检由 AutoTaskService 每轮驱动）
+        if (enabled) io.legado.app.model.AutoTask.start(this)
+    }
+
+    /** R30.3：切换定时体检「低分自动禁用」开关并持久化（默认关；写偏好经内核，G-77） */
+    private fun setQualityAutoCheckAutoDisable(enabled: Boolean) {
+        qualityAutoCheckAutoDisableState.value = enabled
+        io.legado.app.service.kernel.AppSettingsKernel.qualityAutoCheckAutoDisableSave(enabled)
     }
 
     private fun setGroupSourcesByDomain(enabled: Boolean) {
@@ -677,6 +736,7 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
                 lifecycle,
                 table = AppDatabase.BOOK_SOURCE_TABLE_NAME
             ).catch {
+                listLoading.value = false
                 AppLog.put("书源界面更新书源出错", it)
             }.flowOn(IO).conflate().collect { (data, localHosts) ->
                 val listChanged = sourcesState.replaceByIndex(data, ::sameBookSourcePartContent)
@@ -685,6 +745,7 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
                 isSelectMode.value = selectedUrls.value.isNotEmpty()
                 val headersChanged = updateSourceHostHeaders(data, localHosts)
                 refreshDebugMessages()
+                listLoading.value = false
                 // bugfix-0908 T5：仅实际变更时递增重组版本（identical 重发射不重置拖拽中间态）
                 if (listChanged || headersChanged) {
                     sourceDataVersion++
@@ -1191,15 +1252,22 @@ class BookSourceActivity : VMBaseActivity<ViewBinding, BookSourceViewModel>() {
 
     private fun refreshDebugMessages(force: Boolean = false) {
         val next = buildDebugMessagesSnapshot()
+        var changed = false
         debugMessagesState.keys
             .filter { it !in next }
             .toList()
-            .forEach { debugMessagesState.remove(it) }
+            .forEach {
+                debugMessagesState.remove(it)
+                changed = true
+            }
         next.forEach { (url, message) ->
-            if (force || debugMessagesState[url] != message) {
+            val old = debugMessagesState[url]
+            if (force || old != message) {
+                if (old != message) changed = true
                 debugMessagesState[url] = message
             }
         }
+        if (changed) debugVersion++
     }
 
     private fun updateCheckingState(checking: Boolean) {

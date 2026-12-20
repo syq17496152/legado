@@ -2,11 +2,13 @@ package io.legado.app.ui.widget.dialog
 
 import android.app.Dialog
 import android.content.Context
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.ViewGroup
 import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.databinding.DialogUrlOptionEditBinding
+import io.legado.app.lib.theme.themeCardColorOrDefault
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.utils.GSON
 import io.legado.app.utils.setLayout
@@ -24,6 +26,11 @@ class UrlOptionDialog(context: Context, private val success: (String) -> Unit) :
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
+        // AD-07：弹框卡片底 `shape_card_view` 为静态 `@color/background_card`，改运行时主题卡片色
+        binding.vwBg.background = GradientDrawable().apply {
+            cornerRadius = context.resources.getDimension(R.dimen.corner_medium)
+            setColor(context.themeCardColorOrDefault())
+        }
         binding.root.setOnClickListener { dismiss() }
         binding.vwBg.setOnClickListener(null)
         binding.editMethod.setFilterValues("POST", "GET")

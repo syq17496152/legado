@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +35,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.constant.AppLog
+import io.legado.app.help.error.AppLogCodeFilter
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.AppDialogSize
 import io.legado.app.ui.widget.compose.AppDialogStyle
@@ -53,6 +55,18 @@ import java.util.Date
  */
 class AppLogDialog : ComposeDialogFragment() {
 
+    companion object {
+        private const val ARG_CODE = "code"
+
+        /** R30.8：支持带错误码预筛选打开（与错误诊断联动）。 */
+        fun newInstance(code: String? = null): AppLogDialog = AppLogDialog().apply {
+            val trimmed = AppLogCodeFilter.normalizeQuery(code)
+            if (trimmed != null) {
+                arguments = Bundle().apply { putString(ARG_CODE, trimmed) }
+            }
+        }
+    }
+
     override val dialogSize: AppDialogSize = AppDialogSize.Management
 
     override fun onCreateView(
@@ -66,11 +80,14 @@ class AppLogDialog : ComposeDialogFragment() {
                 var logs by remember { mutableStateOf(AppLog.logs) }
                 var currentFilter by remember { mutableStateOf<AppLog.Level?>(null) }
                 var filterMenuExpanded by remember { mutableStateOf(false) }
-                val filteredLogs = remember(logs, currentFilter) {
-                    if (currentFilter == null) {
-                        logs
-                    } else {
-                        logs.filter { it.level == currentFilter }
+                // R30.8：按错误码/关键字检索（忽略大小写），与级别筛选叠加
+                var codeQuery by remember {
+                    mutableStateOf(arguments?.getString(ARG_CODE).orEmpty())
+                }
+                val filteredLogs = remember(logs, currentFilter, codeQuery) {
+                    logs.filter { entry ->
+                        (currentFilter == null || entry.level == currentFilter) &&
+                            AppLogCodeFilter.matches(entry.message, codeQuery)
                     }
                 }
                 val style = rememberAppDialogStyle()
@@ -78,23 +95,34 @@ class AppLogDialog : ComposeDialogFragment() {
                     title = stringResource(R.string.log),
                     scrollContent = false,
                     content = {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 460.dp)
-                        ) {
-                            items(filteredLogs) { entry ->
-                                AppLogRow(
-                                    entry = entry,
-                                    style = style,
-                                    onClick = {
-                                        entry.throwable?.let {
-                                            showDialogFragment(
-                                                TextDialog("Log", it.stackTraceToString())
-                                            )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = codeQuery,
+                                onValueChange = { codeQuery = it },
+                                singleLine = true,
+                                label = { Text(text = stringResource(R.string.filter_by_error_code)) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                            )
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 460.dp)
+                            ) {
+                                items(filteredLogs) { entry ->
+                                    AppLogRow(
+                                        entry = entry,
+                                        style = style,
+                                        onClick = {
+                                            entry.throwable?.let {
+                                                showDialogFragment(
+                                                    TextDialog("Log", it.stackTraceToString())
+                                                )
+                                            }
                                         }
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
                     },

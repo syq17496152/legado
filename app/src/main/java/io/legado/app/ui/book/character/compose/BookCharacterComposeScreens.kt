@@ -2421,6 +2421,8 @@ private fun CharacterSelectDialog(
     // 弹框族收口（B2.2 M2）：裸 M3 AlertDialog → AppDialogFrame（统一遮罩/层级/无障碍壳）
     AppDialogFrame(
         title = title,
+        // 角色选择列表是 LazyColumn：关闭框架外层 verticalScroll，避免无限高度约束崩溃
+        scrollContent = false,
         content = {
             LazyColumn(
                 modifier = Modifier.heightIn(max = 420.dp),

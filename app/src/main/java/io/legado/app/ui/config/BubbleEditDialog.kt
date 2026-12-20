@@ -234,13 +234,13 @@ private fun BubbleEditContent(
                         name = it
                         onNameChanged(it)
                     },
-                    label = "名称",
+                    label = stringResource(R.string.uiux_b4_bubble_name_label),
                     style = style
                 )
 
                 // Size scale row
                 EditOptionRow(
-                    title = "大小倍率",
+                    title = stringResource(R.string.uiux_b4_bubble_size_scale_title),
                     value = sizeScaleDisplay,
                     style = style,
                     onClick = onOpenSizeScalePicker
@@ -248,7 +248,7 @@ private fun BubbleEditContent(
 
                 // Color rows
                 ColorOptionRow(
-                    title = "日间常规色",
+                    title = stringResource(R.string.uiux_b4_bubble_day_normal_color_title),
                     colorHex = dayNormal ?: BubblePackageManager.DEFAULT_NORMAL_COLOR,
                     style = style,
                     onClick = {
@@ -259,7 +259,7 @@ private fun BubbleEditContent(
                     }
                 )
                 ColorOptionRow(
-                    title = "日间强调色",
+                    title = stringResource(R.string.uiux_b4_bubble_day_accent_color_title),
                     colorHex = dayEmphasis ?: BubblePackageManager.DEFAULT_EMPHASIS_COLOR,
                     style = style,
                     onClick = {
@@ -270,7 +270,7 @@ private fun BubbleEditContent(
                     }
                 )
                 ColorOptionRow(
-                    title = "夜间常规色",
+                    title = stringResource(R.string.uiux_b4_bubble_night_normal_color_title),
                     colorHex = nightNormal ?: BubblePackageManager.DEFAULT_NORMAL_COLOR,
                     style = style,
                     onClick = {
@@ -281,7 +281,7 @@ private fun BubbleEditContent(
                     }
                 )
                 ColorOptionRow(
-                    title = "夜间强调色",
+                    title = stringResource(R.string.uiux_b4_bubble_night_accent_color_title),
                     colorHex = nightEmphasis ?: BubblePackageManager.DEFAULT_EMPHASIS_COLOR,
                     style = style,
                     onClick = {
@@ -294,7 +294,7 @@ private fun BubbleEditContent(
 
                 // SVG template row
                 EditOptionRow(
-                    title = "SVG 模板",
+                    title = stringResource(R.string.uiux_b4_bubble_svg_template_title),
                     value = "点击编辑，支持 \${color} 和 \${num}",
                     style = style,
                     onClick = onOpenSvgEditor
@@ -432,7 +432,7 @@ private fun ColorOptionRow(
                 .getOrDefault(0xFF808080.toInt())
             Spacer(modifier = Modifier.width(8.dp))
             Surface(
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
                 shape = CircleShape,
                 color = Color(colorInt),
                 tonalElevation = 0.dp,

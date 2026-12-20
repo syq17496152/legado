@@ -13,7 +13,6 @@ import io.legado.app.data.entities.SourceRecycleBin
 import androidx.viewbinding.ViewBinding
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
-import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.theme.LegadoTheme
@@ -27,7 +26,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * 源回收站页（产品化二期）。
- * Compose 壳层 [RecycleBinScreen]；数据观察/选择/过滤排序/还原冲突/删除/清空/开关持久化在 Activity。
+ * Compose 壳层 [RecycleBinScreen]；数据观察/选择/过滤排序/还原冲突/删除/清空在 Activity（回收站恒启用，无开关）。
  */
 class RecycleBinActivity : VMBaseActivity<ViewBinding, RecycleBinViewModel>() {
 
@@ -46,7 +45,6 @@ class RecycleBinActivity : VMBaseActivity<ViewBinding, RecycleBinViewModel>() {
     private var typeFilter by mutableStateOf<String?>(null)
     private var query by mutableStateOf("")
     private var sortAsc by mutableStateOf(false)
-    private var recycleBinEnabled by mutableStateOf(AppConfig.sourceRecycleBinEnabled)
     private var isLoading by mutableStateOf(true)
     private var composeSelectionCount by mutableStateOf(0)
     private var pendingRestoreItems by mutableStateOf(listOf<RecycleBinDisplayItem>())
@@ -66,7 +64,6 @@ class RecycleBinActivity : VMBaseActivity<ViewBinding, RecycleBinViewModel>() {
                     typeCounts = composeTypeCounts,
                     query = query,
                     sortAsc = sortAsc,
-                    recycleBinEnabled = recycleBinEnabled,
                     isLoading = isLoading,
                     pendingRestoreItems = pendingRestoreItems,
                     selectionCount = composeSelectionCount,
@@ -84,10 +81,6 @@ class RecycleBinActivity : VMBaseActivity<ViewBinding, RecycleBinViewModel>() {
                     onSortToggle = {
                         sortAsc = !sortAsc
                         refreshDerived()
-                    },
-                    onRecycleBinEnabledChange = { enabled ->
-                        SourceRecycleBinHelp.setEnabled(enabled)
-                        recycleBinEnabled = enabled
                     },
                     onOpenSourceManage = { startActivity<BookSourceActivity>() },
                     onToggleSelect = { index, checked -> toggleSelect(index, checked) },

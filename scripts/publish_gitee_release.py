@@ -62,9 +62,15 @@ def upload_name(pkg_type: str, version: str) -> str:
     - 版本号 = 文件名去掉 .apk 后「最后一个 _ 之后」的段 → 版本号必须放最后
     - 测试包必须含 "debug" 子串 → 判为 BETA_RELEASE；否则会被误判 OFFICIAL 污染正式渠道
     - ABI 后缀（_arm64/_x86_64）不得出现在文件名中
+    - TV 变体（2026-12-08 四包发版）：tv_test → legado_miss_tv_debug_{v}.apk，
+      tv_release → legado_miss_tv_{v}.apk；键名与 publish_config.apk_dirs 一致
     """
     if pkg_type == "test":
         return f"legado_miss_app_debug_{version}.apk"
+    if pkg_type == "tv_test":
+        return f"legado_miss_tv_debug_{version}.apk"
+    if pkg_type == "tv_release":
+        return f"legado_miss_tv_{version}.apk"
     return f"legado_miss_app_{version}.apk"
 
 
@@ -121,6 +127,10 @@ def build_body(notes: str, plan: list[tuple[str, str]]) -> str:
     for pkg_type, name in plan:
         if pkg_type == "test":
             lines.append(f"- 测试包：`{name}`（applicationId 带 `.debug`，可与正式包共存）")
+        elif pkg_type == "tv_test":
+            lines.append(f"- TV 测试包：`{name}`（applicationId 带 `.tv.debug`，需 Android TV / 遥控器）")
+        elif pkg_type == "tv_release":
+            lines.append(f"- TV 正式包：`{name}`（applicationId 带 `.tv`，含 armeabi-v7a，适配 MiTV4 等旧机型）")
         else:
             lines.append(f"- 正式包：`{name}`")
     return "\n".join(lines) + "\n"
@@ -182,8 +192,16 @@ def self_test() -> None:
     assert "### 安装说明" in body
     assert "_arm64.apk" not in body, body
     assert test_name in body and rel_name in body, body
-    print("[PASS] self-test（10 条断言）")
-
+    # TV 四包命名（2026-12-08）：版本号最后、tv 测试包含 debug、ABI 后缀不得混入
+    tv_test_name = upload_name("tv_test", "3.26.111121")
+    tv_rel_name = upload_name("tv_release", "3.26.111121")
+    assert tv_test_name == "legado_miss_tv_debug_3.26.111121.apk", tv_test_name
+    assert tv_rel_name == "legado_miss_tv_3.26.111121.apk", tv_rel_name
+    assert "debug" in tv_test_name and "debug" not in tv_rel_name
+    assert "_arm64" not in tv_test_name and "_arm64" not in tv_rel_name
+    tv_body = build_body("正文", [("tv_release", tv_rel_name), ("tv_test", tv_test_name)])
+    assert "TV 测试包" in tv_body and "TV 正式包" in tv_body, tv_body
+    print("[PASS] self-test（17 条断言）")
 
 def main() -> int:
     ap = argparse.ArgumentParser()

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.ui.widget.components.AppModalBottomSheet
+import io.legado.app.ui.widget.components.AppShapes
 
 /**
  * 过滤复核弹层（import-source-quality-filter P3/P8）：
@@ -105,7 +105,7 @@ internal fun FilteredReviewSheet(
                         as? android.content.ClipboardManager
                     cm?.setPrimaryClip(android.content.ClipData.newPlainText("filtered", text))
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = AppShapes.Button,
                 modifier = Modifier
                     .height(48.dp)
                     .fillMaxWidth()
@@ -130,7 +130,7 @@ internal fun FilteredReviewSheet(
                         onRestore(selected, false)
                     }
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = AppShapes.Button,
                 enabled = selected.isNotEmpty(),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -140,7 +140,7 @@ internal fun FilteredReviewSheet(
             }
             OutlinedButton(
                 onClick = { if (selected.isNotEmpty()) onRestore(selected, true) },
-                shape = RoundedCornerShape(12.dp),
+                shape = AppShapes.Button,
                 enabled = selected.isNotEmpty(),
                 modifier = Modifier
                     .heightIn(min = 48.dp)

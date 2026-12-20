@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -20,8 +24,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.annotation.StringRes
+import io.legado.app.R
 import io.legado.app.ui.widget.compose.AppUiTokens
 
 /**
@@ -55,10 +62,17 @@ fun EmptyStatePlaceholder(
     primaryAction: EmptyStateAction? = null,
     secondaryActions: List<EmptyStateAction> = emptyList(),
     modifier: Modifier = Modifier,
+    /**
+     * 是否撑满父容器（默认 true = 整页空态）。
+     *
+     * 行内/卡片内空态（如设置搜索结果为空）必须传 false：`LazyColumn` item 的高度约束为
+     * 无限大，`fillMaxSize()` 会取到异常高的测量结果（2026-12-13 接入时发现）。
+     */
+    fillMaxSize: Boolean = true,
 ) {
     val palette = AppUiTokens.settingPalette()
     Column(
-        modifier = modifier.fillMaxSize(),
+        modifier = if (fillMaxSize) modifier.fillMaxSize() else modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -121,4 +135,50 @@ fun EmptyStatePlaceholder(
             }
         }
     }
+}
+
+/**
+ * 空态三语义（R22.3）：默认文案与图标由语义决定，页面只提供动作。
+ *
+ * 语义边界（r31 裁决 #5）：
+ * - [SOURCE] 库为空 → 引导添加/导入源；
+ * - [RESULT] 搜索/筛选无结果 → 只提示换条件，**禁止**复用「去添加」文案（否则用户会以为数据被清空）；
+ * - [ERROR] 加载失败 → 配重试动作。
+ */
+enum class EmptyKind(
+    @StringRes val titleRes: Int,
+    @StringRes val hintRes: Int,
+) {
+    SOURCE(R.string.empty_state_source_title, R.string.empty_state_source_hint),
+    RESULT(R.string.no_match_found, R.string.empty_state_result_hint),
+    ERROR(R.string.load_failed, R.string.empty_state_error_hint),
+}
+
+/**
+ * 三语义空态入口：外观复用 [EmptyStatePlaceholder]（同一套 48dp 图标 / 文案层级 / 动作区），
+ * 只把「默认文案 + 图标」按语义固定下来，避免各页再各写一套空态。
+ */
+@Composable
+fun AppEmptyState(
+    kind: EmptyKind,
+    modifier: Modifier = Modifier,
+    title: String = stringResource(kind.titleRes),
+    description: String? = stringResource(kind.hintRes),
+    primaryAction: EmptyStateAction? = null,
+    secondaryActions: List<EmptyStateAction> = emptyList(),
+    fillMaxSize: Boolean = true,
+) {
+    EmptyStatePlaceholder(
+        icon = when (kind) {
+            EmptyKind.SOURCE -> Icons.Default.Add
+            EmptyKind.RESULT -> Icons.Default.Search
+            EmptyKind.ERROR -> Icons.Default.Warning
+        },
+        title = title,
+        subtitle = description,
+        primaryAction = primaryAction,
+        secondaryActions = secondaryActions,
+        modifier = modifier,
+        fillMaxSize = fillMaxSize,
+    )
 }

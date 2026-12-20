@@ -9,11 +9,15 @@
   },
   "apk_dirs": {
     "test": "output/apk/test",
-    "release": "output/apk/release"
+    "release": "output/apk/release",
+    "tv_test": "output/apk/tv-test",
+    "tv_release": "output/apk/tv-release"
   },
   "apk_patterns": {
     "test": "legado_miss_app_*.apk",
-    "release": "legado_miss_app_*.apk"
+    "release": "legado_miss_app_*.apk",
+    "tv_test": "legado_miss_tv_*.apk",
+    "tv_release": "legado_miss_tv_*.apk"
   },
   "update_log_path": "app/src/main/assets/updateLog.md",
   "version_pattern": "3\\.\\d{2}\\.\\d{6}"

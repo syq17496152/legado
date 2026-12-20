@@ -18,6 +18,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
+import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.Magnifier
 import android.widget.Scroller
@@ -28,6 +29,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.eink.EinkRefreshController
 import io.legado.app.help.config.EpubLoadingTemplate
+import io.legado.app.help.reader.ReaderA11yNav
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.epubcore.layout.EpubCoreLayoutConfig
 import io.legado.app.model.localBook.epubcore.layout.EpubCorePage
@@ -737,6 +739,11 @@ class EpubReadView @JvmOverloads constructor(
     }
 
     private fun handleTap(x: Float, y: Float) {
+        // R25.5：读屏开启时九宫格单击动作默认禁用（翻页改走悬浮按钮）
+        val touchExplorationEnabled =
+            (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager)
+                ?.isTouchExplorationEnabled == true
+        if (ReaderA11yNav.shouldDisableGridGestures(touchExplorationEnabled)) return
         if (selectedText.isNotBlank()) {
             clearSelection()
             return

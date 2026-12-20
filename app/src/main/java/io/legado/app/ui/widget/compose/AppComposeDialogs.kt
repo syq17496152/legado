@@ -1,6 +1,7 @@
 package io.legado.app.ui.widget.compose
 
 import androidx.compose.foundation.border
+import io.legado.app.ui.widget.components.AppElevation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,10 +18,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
@@ -56,6 +58,8 @@ import io.legado.app.lib.theme.titleTypeface
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.utils.ColorUtils
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.theme.titleLargeX
+import androidx.compose.ui.text.style.TextAlign
 
 internal const val MAX_SAVEABLE_MULTI_CHOICE_ITEMS = 128
 internal const val MAX_ACTION_LIST_ITEMS = 64
@@ -78,6 +82,14 @@ data class AppDialogStyle(
     val onAccent: Color,
     val surface: Color,
     val fieldSurface: Color,
+    /**
+     * 菜单/选择行「椭圆底」（AD-08）：token 归属「次级表面」= `ThemeUiPalette.tabBackgroundColor`。
+     *
+     * 此前行底错误地复用 [fieldSurface]（自定义主题取 `mutedColor`），而 `mutedColor` 在主题包契约里
+     * 是「弱化底/底栏底/输入底」类中性色（如流光幻影夜间 #A79FC0 浅紫灰）——铺成行底后与深色面板
+     * 反差极大，看起来像「上一套主题的紫色残留」。按 `ui-standards/color.md` §六 归属表改用次级表面。
+     */
+    val rowSurface: Color,
     val primaryText: Color,
     val secondaryText: Color,
     val stroke: Color,
@@ -85,8 +97,29 @@ data class AppDialogStyle(
     val panelRadius: androidx.compose.ui.unit.Dp,
     val actionRadius: androidx.compose.ui.unit.Dp,
     val bodyFontFamily: FontFamily,
-    val titleFontFamily: FontFamily
+    val titleFontFamily: FontFamily,
+    /**
+     * 是否为当前主题**显式设置**了面板边框色（P1 3.3）。
+     *
+     * 只有 true 时 `AppDialogFrame` 才画 1dp 边框：改前无论主题有无边框色都画一圈 10% 描边，
+     * 与阴影叠加成「灰边 + 投影」双份层级（默认日间主题下弹框边发灰的主因）。
+     */
+    val hasPanelBorder: Boolean = false,
+    /**
+     * R40.5：弹框面板是否铺主题包 `panelBackgroundImgPath` 壁纸（E-Ink/减弱视觉效果/无壁纸时
+     * 由 [rememberAppDialogStyle] 置 false，回落纯色 `surface`）。
+     */
+    val drawPanelImage: Boolean = false
 )
+
+/** R40.5：弹框面板壁纸门控（纯函数，JVM 可断言）：E-Ink/减弱视觉效果/无壁纸一律回落纯色 surface。 */
+internal object AppDialogPanelSpec {
+    fun shouldDrawPanelImage(
+        eInk: Boolean,
+        reduceVisualEffects: Boolean,
+        hasPanelImage: Boolean
+    ): Boolean = !eInk && !reduceVisualEffects && hasPanelImage
+}
 
 @Composable
 fun rememberAppDialogStyle(): AppDialogStyle {
@@ -114,6 +147,14 @@ fun rememberAppDialogStyle(): AppDialogStyle {
         } else {
             UiCorner.effectStrokeColor(surfaceBase)
         }
+    // 3.3：仅当主题**显式**配了面板边框色时，弹框才画描边（否则交给阴影表达层级）
+    val hasPanelBorder = UiCorner.panelBorderColor(context) != null
+    // R40.5：弹框与设置卡片同面材（主题包 panel 壁纸）；E-Ink/减弱视觉效果/无壁纸回落纯色 surface
+    val drawPanelImage = AppDialogPanelSpec.shouldDrawPanelImage(
+        eInk = AppConfig.isEInkMode,
+        reduceVisualEffects = AppConfig.reduceVisualEffects,
+        hasPanelImage = UiCorner.hasPanelImage(context)
+    )
     // 文字色按对话框实际背景明暗推导，而非全局 night 标志，避免深底深字/浅底白字
     return AppDialogStyle(
         accent = Color(accent),
@@ -121,6 +162,8 @@ fun rememberAppDialogStyle(): AppDialogStyle {
         onAccent = AppUiTokens.onAccent(Color(accent)),
         surface = Color(ColorUtils.withAlpha(surfaceBase, layoutAlpha)),
         fieldSurface = Color(ColorUtils.withAlpha(fieldSurface, fieldAlpha)),
+        // 行内第二次级面：按 token 归属走 tabBackgroundColor（主题包可设），不再挪用 mutedColor
+        rowSurface = Color(ColorUtils.withAlpha(themeUiPalette.tabBackgroundColor, fieldAlpha)),
         primaryText = Color(context.primaryTextColor),
         secondaryText = Color(context.secondaryTextColor),
         stroke = Color(stroke),
@@ -129,7 +172,9 @@ fun rememberAppDialogStyle(): AppDialogStyle {
         panelRadius = context.composePanelRadius(),
         actionRadius = context.composeActionRadius(),
         bodyFontFamily = FontFamily(context.uiTypeface()),
-        titleFontFamily = FontFamily(context.titleTypeface())
+        titleFontFamily = FontFamily(context.titleTypeface()),
+        hasPanelBorder = hasPanelBorder,
+        drawPanelImage = drawPanelImage
     )
 }
 
@@ -204,12 +249,24 @@ private fun AppDialogFrameContent(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 10.dp)
-                .shadow(14.dp, frameShape, clip = false)
-                .border(1.dp, style.stroke, frameShape),
+                // P1 3.3：阴影走 AppElevation.dialog（12dp），描边仅主题显式配置时绘制
+                .shadow(AppElevation.DIALOG_DP.dp, frameShape, clip = false)
+                .then(
+                    if (style.hasPanelBorder) {
+                        Modifier.border(1.dp, style.stroke, frameShape)
+                    } else {
+                        Modifier
+                    }
+                ),
             color = style.surface,
             contentColor = style.primaryText,
             cornerRadius = style.panelRadius,
-            insidePadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp)
+            insidePadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
+            // 弹框已在外层画 12dp 阴影（AppElevation.DIALOG_DP），内部卡片阴影归零避免叠加
+            elevationDp = 0.dp,
+            // R40.5：与设置卡片同面材（panel 壁纸）；壁纸强度跟随 dialogAlpha（style.surface.alpha）
+            drawPanelImage = style.drawPanelImage,
+            panelImageAlpha = style.surface.alpha
         ) {
             Column(
                 modifier = Modifier
@@ -219,16 +276,33 @@ private fun AppDialogFrameContent(
                 // 标题行（ui-theme-governance-polish P2）：titleTrailing 槽用于三点菜单收纳低频按钮，
                 // 默认 null 时与旧结构等价（Text 独占）；weight(1f)+maxLines(2)+Ellipsis 保留防长标题挤出
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = title,
-                        modifier = Modifier.weight(1f),
-                        color = style.primaryText,
-                        fontSize = MaterialTheme.typography.titleLarge.fontSize,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = style.titleFontFamily,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    // P2 4.13：无右侧动作时标题居中 22sp（D2 口径）；有 trailing 时保留左对齐，避免与菜单按钮争位
+                    if (titleTrailing == null) {
+                        Text(
+                            text = title,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            color = style.primaryText,
+                            fontSize = MaterialTheme.typography.titleLargeX.fontSize,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = style.titleFontFamily,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Text(
+                            text = title,
+                            modifier = Modifier.weight(1f),
+                            color = style.primaryText,
+                            fontSize = MaterialTheme.typography.titleLargeX.fontSize,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = style.titleFontFamily,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     titleTrailing?.invoke()
                 }
                 if (!message.isNullOrBlank() && !messageInContent) {
@@ -267,7 +341,14 @@ private fun AppDialogFrameContent(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+                // P1 3.10：动作区上沿加内缩分隔线（左右与内容内边距对齐），把动作从内容区分离
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                    thickness = 1.dp,
+                    color = style.stroke.copy(alpha = 0.45f)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -324,9 +405,15 @@ private fun AppDialogFieldLabel(label: String, style: AppDialogStyle) {
     }
 }
 
-/** 弹框输入框配色（String 版与 TextFieldValue 版共用 ⇒ 样式单源，避免两处漂移） */
+/**
+ * 弹框输入框配色（String 版与 TextFieldValue 版共用 ⇒ 样式单源，避免两处漂移）。
+ *
+ * P2 4.13 / D3：由 `OutlinedTextField`（四边描边）改为**填充式**（`TextField`）——
+ * 无描边，焦点只留 accent 下划线，未聚焦/禁用指示线透明；容器始终为 `fieldSurface`。
+ * 依据 `ui-standards/forms-and-input.md`「输入框无描边、焦点为 accent 环」。
+ */
 @Composable
-private fun AppDialogFieldColors(style: AppDialogStyle) = OutlinedTextFieldDefaults.colors(
+private fun AppDialogFieldColors(style: AppDialogStyle) = TextFieldDefaults.colors(
     focusedTextColor = style.primaryText,
     unfocusedTextColor = style.primaryText,
     disabledTextColor = style.secondaryText,
@@ -334,9 +421,9 @@ private fun AppDialogFieldColors(style: AppDialogStyle) = OutlinedTextFieldDefau
     unfocusedContainerColor = style.fieldSurface,
     disabledContainerColor = style.fieldSurface.copy(alpha = 0.58f),
     cursorColor = style.accent,
-    focusedBorderColor = style.accent.copy(alpha = 0.55f),
-    unfocusedBorderColor = style.stroke,
-    disabledBorderColor = style.stroke.copy(alpha = 0.38f),
+    focusedIndicatorColor = style.accent,
+    unfocusedIndicatorColor = Color.Transparent,
+    disabledIndicatorColor = Color.Transparent,
     focusedPlaceholderColor = style.secondaryText,
     unfocusedPlaceholderColor = style.secondaryText
 )
@@ -360,7 +447,7 @@ internal fun AppDialogTextField(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         AppDialogFieldLabel(label = label, style = style)
-        OutlinedTextField(
+        TextField(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),
@@ -404,7 +491,7 @@ internal fun AppDialogValueTextField(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         AppDialogFieldLabel(label = label, style = style)
-        OutlinedTextField(
+        TextField(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),

@@ -20,6 +20,14 @@ internal suspend fun runStartupCleanups(
     results += AppStartupGuard.runStepAsync("bookCache.clearInvalid", block = bookCache)
     results += AppStartupGuard.runStepAsync("ttsCache.sweep", block = ttsSweep)
     results += AppStartupGuard.runStepAsync("backup.clearCache", block = backupCache)
+    // R24.2：存储配额自动清理（总开关默认关 ⇒ 关闭时零行为；步骤独立降级，不拖垮启动）
+    results += AppStartupGuard.runStepAsync("storage.autoClean", block = {
+        io.legado.app.service.kernel.StorageKernel.autoCleanIfEnabled()
+    })
+    // R24.6：订阅定时刷新周期任务（幂等注册；到期判定在 Worker 内，未到期/关闭时零网络请求）
+    results += AppStartupGuard.runStepAsync("rss.ensureUpdateWorker", block = {
+        io.legado.app.service.RssUpdateScheduler.ensureScheduled(splitties.init.appCtx)
+    })
     results += AppStartupGuard.runStep("readConfig.clearBgCache", block = readConfigBg)
     AppStartupGuard.describeDegraded(results).takeIf { it.isNotEmpty() }?.let {
         AppLog.put(it)

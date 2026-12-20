@@ -35,6 +35,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.ui.widget.components.SettingsSearchBar
+import io.legado.app.ui.widget.components.AppTopBarCollapseSpec
 import io.legado.app.ui.widget.components.highlightMatches
 import io.legado.app.ui.widget.compose.AppSettingPalette
 import io.legado.app.ui.widget.compose.AppSettingSectionTitle
@@ -63,6 +65,7 @@ import io.legado.app.ui.widget.compose.LegadoResourceIcon
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.appSettingPanelBackground
 import io.legado.app.ui.widget.compose.appSettingRowDecoration
+import io.legado.app.ui.widget.compose.appStaggerEnter
 import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.ui.widget.compose.toMiuixPalette
@@ -96,7 +99,12 @@ fun SettingSpecScreen(
     highlightTargetKey: String? = null,
     onTargetReady: (String) -> Unit,
     onTargetMissing: () -> Unit,
-    onItemClick: (SettingItemSpec) -> Unit
+    onItemClick: (SettingItemSpec) -> Unit,
+    /**
+     * R6.4（T5 大标题收起）：分区列表滚动进度（0=展开 1=收起）回传宿主顶栏。
+     * 默认空实现 ⇒ 既有调用点零改动；判据与书架页共用 [AppTopBarCollapseSpec]。
+     */
+    onCollapseFractionChange: (Float) -> Unit = {},
 ) {
     val colors = rememberAppSettingPalette()
     val panelRadiusPx = colors.panelRadiusPx
@@ -126,6 +134,17 @@ fun SettingSpecScreen(
 
     val listState = rememberLazyListState()
     val density = LocalDensity.current
+    // R6.4（T5 大标题收起）：把首个可见分区/行偏移换算成顶栏收起进度（与书架页同一判据）。
+    // 检索态也照常上报：过滤后列表同样可滚，顶栏不应冻结在展开态。
+    LaunchedEffect(listState, density) {
+        snapshotFlow {
+            AppTopBarCollapseSpec.fraction(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffsetPx = listState.firstVisibleItemScrollOffset,
+                density = density.density,
+            )
+        }.collect(onCollapseFractionChange)
+    }
     val targetTitleOffsetPx = with(density) { 38.dp.roundToPx() }
     val targetRowOffsetPx = with(density) { 72.dp.roundToPx() }
     LaunchedEffect(scrollTargetKey, allSections, searchActive) {
@@ -195,7 +214,7 @@ fun SettingSpecScreen(
                         key = { index, section ->
                             "$index:${section.title}:${section.items.firstOrNull()?.key}"
                         }
-                    ) { _, section ->
+                    ) { index, section ->
                         SettingSectionPanel(
                             section = section,
                             colors = colors,
@@ -203,7 +222,9 @@ fun SettingSpecScreen(
                             drawPanelImage = drawPanelImage,
                             highlightQuery = if (filtering) query else "",
                             highlightTargetKey = highlightTargetKey,
-                            onItemClick = onItemClick
+                            onItemClick = onItemClick,
+                            // R6.3（T3 递进进场）：设置列表按分区递进（60ms/项，上限 420ms，减弱效果归零）
+                            modifier = Modifier.appStaggerEnter(index)
                         )
                     }
                     // 页脚槽（About 页优化 6）：仅在非检索态渲染，避免污染检索结果列表
@@ -268,7 +289,8 @@ private fun SettingSectionPanel(
     drawPanelImage: Boolean,
     highlightQuery: String,
     highlightTargetKey: String?,
-    onItemClick: (SettingItemSpec) -> Unit
+    onItemClick: (SettingItemSpec) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val panelImage = if (drawPanelImage) {
@@ -279,7 +301,7 @@ private fun SettingSectionPanel(
         null
     }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PanelHorizontalPadding)
             .appSettingPanelBackground(

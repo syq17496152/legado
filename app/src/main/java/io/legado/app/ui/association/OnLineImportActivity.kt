@@ -14,6 +14,7 @@ import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.base.composeShell
 import io.legado.app.help.config.BubblePackageManager
+import io.legado.app.help.error.AppError
 import io.legado.app.model.ReadBook
 import io.legado.app.service.kernel.RuleKernel
 import io.legado.app.ui.book.read.config.ParagraphRuleManageActivity
@@ -527,43 +528,29 @@ class OnLineImportActivity :
         if (error is OnlineImportFailureException) {
             return localizedImportFailureKind(error.kind, error.detail)
         }
-        return error.localizedMessage ?: getString(R.string.unknown_error)
+        // R30.9：非结构化异常统一走 AppError 兜底文案，不直接回显异常原文
+        return getString(AppError.fromImportKind(null).messageRes)
     }
 
-    private fun localizedImportFailureKind(kind: OnlineImportFailureKind, detail: String? = null): String =
-        when (kind) {
-            OnlineImportFailureKind.SOURCE_URL_INVALID -> getString(R.string.online_import_error_source_url)
-            OnlineImportFailureKind.CREDENTIALS_NOT_ALLOWED -> getString(R.string.online_import_error_credentials)
-            OnlineImportFailureKind.LOCALHOST_NOT_ALLOWED -> getString(R.string.online_import_error_localhost)
-            OnlineImportFailureKind.UNSAFE_ADDRESS -> getString(
-                R.string.online_import_error_unsafe_address,
-                detail.orEmpty()
-            )
-            OnlineImportFailureKind.HOST_UNRESOLVED -> getString(
-                R.string.online_import_error_host_unresolved,
-                detail.orEmpty()
-            )
+    /**
+     * R30.9：文案/分类/可重试性统一取 [AppError.fromImportKind]，仅占位符参数在此格式化。
+     */
+    private fun localizedImportFailureKind(kind: OnlineImportFailureKind, detail: String? = null): String {
+        val appError = AppError.fromImportKind(kind.name)
+        return when (kind) {
+            OnlineImportFailureKind.UNSAFE_ADDRESS,
+            OnlineImportFailureKind.HOST_UNRESOLVED -> getString(appError.messageRes, detail.orEmpty())
             OnlineImportFailureKind.HTTP_STATUS -> getString(
-                R.string.online_import_error_http_status,
+                appError.messageRes,
                 detail?.toIntOrNull() ?: 0
             )
             OnlineImportFailureKind.TOO_LARGE -> getString(
-                R.string.online_import_error_too_large,
+                appError.messageRes,
                 ConvertUtils.formatFileSize(detail?.toLongOrNull() ?: 0L)
             )
-            OnlineImportFailureKind.EMPTY_DOWNLOAD -> getString(R.string.online_import_error_empty_download)
-            OnlineImportFailureKind.REDIRECT_INVALID -> getString(R.string.online_import_error_redirect)
-            OnlineImportFailureKind.REDIRECT_DOWNGRADE -> getString(R.string.online_import_error_redirect_downgrade)
-            OnlineImportFailureKind.TOO_MANY_REDIRECTS -> getString(R.string.online_import_error_too_many_redirects)
-            OnlineImportFailureKind.PROXY_NOT_ALLOWED -> getString(R.string.online_import_error_proxy)
-            OnlineImportFailureKind.ROUTE_UNAVAILABLE -> getString(R.string.online_import_error_route)
-            OnlineImportFailureKind.HOST_NOT_IMPORT -> getString(R.string.online_import_error_host_not_import)
-            OnlineImportFailureKind.SRC_MISSING -> getString(R.string.online_import_error_src_missing)
-            OnlineImportFailureKind.PACKAGE_MALFORMED -> getString(R.string.online_import_error_package_malformed)
-            OnlineImportFailureKind.PACKAGE_UNSUPPORTED -> getString(R.string.online_import_error_package_unsupported)
-            OnlineImportFailureKind.PACKAGE_RULE_INVALID -> getString(R.string.online_import_error_package_rule_invalid)
-            OnlineImportFailureKind.PACKAGE_LIMIT_EXCEEDED -> getString(R.string.online_import_error_package_limit)
+            else -> getString(appError.messageRes)
         }
+    }
 
     private fun hostOf(url: String): String = url.toHttpUrlOrNull()?.host ?: url
 

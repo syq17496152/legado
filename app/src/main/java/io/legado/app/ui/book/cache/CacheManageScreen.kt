@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,11 +41,16 @@ import io.legado.app.R
 import io.legado.app.data.entities.Book
 import io.legado.app.service.kernel.VideoCacheKernel
 import io.legado.app.ui.theme.bodySecondary
+import io.legado.app.ui.widget.components.AppEmptyState
+import io.legado.app.ui.widget.components.AppTabRow
+import io.legado.app.ui.widget.components.EmptyKind
+import io.legado.app.ui.widget.components.ShelfListSkeleton
 import io.legado.app.ui.widget.compose.AppManagementAction
 import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.AppManagementScaffold
 import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.components.AppShapes
 import androidx.compose.ui.draw.alpha
 
 /**
@@ -138,21 +144,31 @@ fun CacheManageScreen(
                 .fillMaxSize()
                 .background(palette.settings.page)
         ) {
-            CacheModeTabs(mode = mode, palette = palette, onModeSwitch = onModeSwitch)
+            CacheModeTabs(mode = mode, onModeSwitch = onModeSwitch)
             Text(
                 text = summaryText,
                 color = palette.settings.secondaryText,
                 fontSize = 12.sp,
                 fontFamily = palette.settings.bodyFontFamily,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                // ADR-06：固定最小高度，加载完成填充摘要时不导致下方列表跳动
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 28.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             )
             Box(modifier = Modifier.weight(1f)) {
-                if (items.isEmpty() && !loading) {
-                    Text(
-                        text = stringResource(R.string.cache_manage_empty, stringResource(mode.titleRes)),
-                        color = palette.settings.secondaryText,
-                        fontSize = MaterialTheme.typography.bodySecondary.fontSize,
-                        fontFamily = palette.settings.bodyFontFamily,
+                if (loading && items.isEmpty()) {
+                    // ADR-06：冷启首次进入无快照时展示骨架，不再空白等待
+                    ShelfListSkeleton(
+                        compact = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (items.isEmpty() && !loading) {
+                    // R22.4：缓存页空态统一走 AppEmptyState(SOURCE)
+                    AppEmptyState(
+                        kind = EmptyKind.SOURCE,
+                        title = stringResource(R.string.cache_manage_empty, stringResource(mode.titleRes)),
+                        description = null,
                         modifier = Modifier.align(Alignment.Center)
                     )
                 } else {
@@ -202,10 +218,13 @@ fun CacheManageScreen(
     }
 }
 
+/**
+ * R14（2026-12-14）Tab 归一：原自绘「10dp 轨道 + 14sp 段」已删除，
+ * 改用唯一 Tab 实现 [AppTabRow]（36dp 胶囊 / 13sp / 选中实心强调色 + 反色文字）。
+ */
 @Composable
 private fun CacheModeTabs(
     mode: CacheManageMode,
-    palette: AppManagementPalette,
     onModeSwitch: (CacheManageMode) -> Unit
 ) {
     val tabs = remember {
@@ -216,28 +235,14 @@ private fun CacheModeTabs(
             CacheManageMode.VIDEO to R.string.cache_manage_video
         )
     }
-    Row(
+    AppTabRow(
+        items = tabs.map { stringResource(it.second) },
+        selectedIndex = tabs.indexOfFirst { it.first == mode },
+        onSelected = { index -> onModeSwitch(tabs[index].first) },
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(palette.settings.row)),
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
-        tabs.forEach { (tabMode, titleRes) ->
-            val selected = mode == tabMode
-            Text(
-                text = stringResource(titleRes),
-                color = if (selected) palette.settings.accent else palette.settings.primaryText,
-                fontSize = 14.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                fontFamily = palette.settings.bodyFontFamily,
-                modifier = Modifier
-                    .clickable { onModeSwitch(tabMode) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-            )
-        }
-    }
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    )
 }
 
 @Composable
@@ -269,7 +274,7 @@ private fun CacheSelectionBar(
             fontFamily = palette.settings.bodyFontFamily,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(AppShapes.rounded(10))
                 .background(Color(palette.settings.rowPressed))
                 .clickable(onClick = onExit)
                 .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -282,7 +287,7 @@ private fun CacheSelectionBar(
             fontFamily = palette.settings.bodyFontFamily,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(AppShapes.rounded(10))
                 .background(Color(palette.settings.rowPressed))
                 .clickable(enabled = selectedCount > 0, onClick = onDelete)
                 .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -312,7 +317,7 @@ private fun CacheBatchBar(
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(AppShapes.rounded(10))
                 .background(Color(palette.settings.rowPressed))
                 .clickable(onClick = onUploadAll)
                 .padding(vertical = 10.dp)
@@ -326,7 +331,7 @@ private fun CacheBatchBar(
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(AppShapes.rounded(10))
                 .background(Color(palette.settings.rowPressed))
                 .clickable(onClick = onDeleteAll)
                 .padding(vertical = 10.dp)
@@ -418,7 +423,7 @@ private fun CacheManageListItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .padding(top = 2.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(AppShapes.rounded(6))
                         .background(Color(palette.settings.rowPressed))
                         .clickable(enabled = multiSource) { onAction(item, CacheItemAction.SELECT_SOURCE) }
                         .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -560,7 +565,7 @@ private fun CacheActionChip(
         fontSize = 12.sp,
         fontFamily = palette.settings.bodyFontFamily,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(AppShapes.Chip)
             .background(Color(palette.settings.rowPressed))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp)

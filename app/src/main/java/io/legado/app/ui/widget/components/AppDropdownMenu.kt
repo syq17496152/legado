@@ -26,10 +26,11 @@ import io.legado.app.ui.widget.compose.toMiuixPalette
  *
  * H16（2026-08-28）：六项差异对齐 ModernActionPopup 视觉语言（用户实锤"菜单不符"主因）——
  * ①条目行组件统一 [LegadoMiuixChoiceRow]（选中 accent 14% 底/actionRadius 圆角/可撑高）
- * ②面板+条目字体 bodyFontFamily ③面板海拔 tonal/shadow 0dp（消 M3 默认投影差异）
+ * ②面板+条目字体 bodyFontFamily ③面板海拔 tonal 0dp + 阴影 6dp（P1 2026-12-12 由 0dp 调整，
+ * 与 AppElevation.dropdown 同档：弹层必须浮起，否则与页面同平面）
  * ④主题设置面板描边时补条件 1dp 边框（对齐 UiCorner.panelBorderColor 口径）
  * ⑤面板宽度 124~244dp 策略（同 ModernActionPopup MIN/MAX）
- * ⑥行高 44dp 固定 → 42dp minHeight 可撑高。
+ * ⑥行高 48dp minHeight + 内边距 8/2dp（P1 2026-12-12 由 42dp + 5/1dp 调整，对齐 48dp 行高基线）。
  */
 @Composable
 fun AppDropdownMenu(
@@ -49,7 +50,8 @@ fun AppDropdownMenu(
         shape = RoundedCornerShape(style.panelRadius),
         containerColor = style.surface,
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+        // P1 弹层层级（2026-12-12）：0 → 6dp，与 AppElevation.dropdown 同档（描边仍按需）
+        shadowElevation = 6.dp,
         border = if (hasPanelBorder) BorderStroke(1.dp, style.stroke) else null
     ) {
         actions.forEach { action ->
@@ -74,8 +76,9 @@ fun AppDropdownMenu(
                         onDismiss()
                         action.onClick()
                     },
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                    minHeight = 42.dp,
+                    // P1 节奏统一（2026-12-12）：横向 5→8dp、纵向 1→2dp、行高 42→48dp
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    minHeight = 48.dp,
                     compact = true,
                     showSelectedMark = action.checked != null,
                     leadingIcon = action.icon,

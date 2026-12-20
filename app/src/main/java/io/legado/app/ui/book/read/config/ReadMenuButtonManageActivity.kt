@@ -50,7 +50,9 @@ import io.legado.app.lib.theme.applyUiSectionTitleStyle
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.themeCardColorOrDefault
+import io.legado.app.lib.theme.themeDividerColorOrDefault
 import io.legado.app.lib.theme.themeMutedColorOrDefault
+import io.legado.app.lib.theme.themeTabBackgroundColorOrDefault
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.book.read.ReadMenuButtonIconHelper
 import io.legado.app.ui.book.read.ReadMenuButtonConfig
@@ -61,6 +63,7 @@ import io.legado.app.ui.widget.components.MenuAction
 import io.legado.app.ui.widget.components.TopBarActionRow
 import io.legado.app.ui.widget.recycler.ItemTouchCallback
 import io.legado.app.utils.GSON
+import io.legado.app.utils.applyThemedChipBackground
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
@@ -214,19 +217,20 @@ class ReadMenuButtonManageActivity : BaseActivity<ViewBinding>(),
     }
 
     private fun initView() = shell.run {
-        tabBar.background = UiCorner.opaqueRounded(
-            themeMutedColorOrDefault(),
-            UiCorner.panelRadius(this@ReadMenuButtonManageActivity)
-        )
-        listOf(btnDay, btnNight).forEach {
-            it.background = UiCorner.actionSelector(
-                Color.TRANSPARENT,
-                themeCardColorOrDefault(),
-                UiCorner.actionRadius(this@ReadMenuButtonManageActivity)
+        // R14（2026-12-14）Tab 归一：原「轨道底 + 两段自绘 TextView」合并为唯一 Tab 实现，
+        // 只保留两行切换语义（文案与行下标不变）。
+        tabStrip.setItems(
+            listOf(
+                getString(R.string.read_menu_first_row),
+                getString(R.string.read_menu_second_row)
             )
+        )
+        tabStrip.onSelected = { index ->
+            if (rowIndex != index) {
+                rowIndex = index
+                load()
+            }
         }
-        btnDay.text = getString(R.string.read_menu_first_row)
-        btnNight.text = getString(R.string.read_menu_second_row)
         btnAdd.text = getString(R.string.read_menu_add_button)
         btnAdd.background = UiCorner.actionSelector(
             themeCardColorOrDefault(),
@@ -242,18 +246,6 @@ class ReadMenuButtonManageActivity : BaseActivity<ViewBinding>(),
         itemTouchHelper = ItemTouchHelper(ItemTouchCallback(this@ReadMenuButtonManageActivity).apply {
             isCanDrag = true
         }).also { it.attachToRecyclerView(recyclerView) }
-        btnDay.setOnClickListener {
-            if (rowIndex != 0) {
-                rowIndex = 0
-                load()
-            }
-        }
-        btnNight.setOnClickListener {
-            if (rowIndex != 1) {
-                rowIndex = 1
-                load()
-            }
-        }
         root.applyUiBodyTypefaceDeep(this@ReadMenuButtonManageActivity.uiTypeface())
         ensurePreviewBar()
         updateTabs()
@@ -269,10 +261,8 @@ class ReadMenuButtonManageActivity : BaseActivity<ViewBinding>(),
     }
 
     private fun updateTabs() = shell.run {
-        btnDay.isSelected = rowIndex == 0
-        btnNight.isSelected = rowIndex == 1
-        btnDay.setTextColor(if (rowIndex == 0) accentColor else primaryTextColor)
-        btnNight.setTextColor(if (rowIndex == 1) accentColor else primaryTextColor)
+        // R14：选中态由唯一 Tab 实现绘制（实心强调色胶囊 + 反色文字），宿主只同步下标
+        tabStrip.setSelectedIndex(rowIndex)
     }
 
     private fun currentRow(): List<ReadMenuButtonConfig.ButtonRef> {
@@ -927,6 +917,11 @@ class ReadMenuButtonManageActivity : BaseActivity<ViewBinding>(),
             tvName.applyUiSectionTitleStyle(this@ReadMenuButtonManageActivity)
             tvInfo.applyUiLabelStyle(this@ReadMenuButtonManageActivity)
             tvSource.setTextColor(secondaryTextColor)
+            // AD-12：来源芯片底改运行时主题色（原 @drawable/bg_discover_embedded_chip 为静态面）
+            tvSource.applyThemedChipBackground(
+                fillColor = themeTabBackgroundColorOrDefault(),
+                strokeColor = themeDividerColorOrDefault(),
+            )
             btnApply.text = getString(
                 if (rowIndex == 0) R.string.read_menu_move_to_second
                 else R.string.read_menu_move_to_first

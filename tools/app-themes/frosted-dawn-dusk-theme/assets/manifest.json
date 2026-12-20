@@ -1,0 +1,67 @@
+{
+  "base": "tools/app-themes/frosted-dawn-dusk-theme/source",
+  "version": 3,
+  "canvasRule": "1080x1440 -> 1080x2400 镜像模糊融合延展（R43.1）",
+  "files": {
+    "day/background.jpg": {
+      "sha256": "f2b9b0a5b522a93a204530dc6abbda7c78c1533186964e368aa447f3f31b2e20",
+      "size": 615557,
+      "source": "tools/app-themes/frosted-dawn-dusk-theme/source/morning_background.jpg",
+      "derived": "day",
+      "canvas": [
+        1080,
+        2400
+      ]
+    },
+    "day/book_info_background.jpg": {
+      "sha256": "6f804a32af7668d8a5f6a48732b5bd8c6fb16c0a398d485f010651198fbd4f9f",
+      "size": 311953,
+      "source": "tools/app-themes/frosted-dawn-dusk-theme/source/morning_background.jpg",
+      "derived": "day",
+      "canvas": [
+        1080,
+        2400
+      ]
+    },
+    "day/panel_background.jpg": {
+      "sha256": "7bcdad705fbbaf9b02ab9e8911deaac1e514d591807b670041ce68fbc561c73a",
+      "size": 30930,
+      "source": "tools/app-themes/frosted-dawn-dusk-theme/source/morning_background.jpg",
+      "derived": "day",
+      "canvas": [
+        1080,
+        2400
+      ]
+    },
+    "night/background.jpg": {
+      "sha256": "da78300b5eb7a53b53f2280978ba57e0ab9f1b8b54b325cafea479127c26bca6",
+      "size": 774904,
+      "source": "tools/app-themes/frosted-dawn-dusk-theme/source/night_background.jpg",
+      "derived": "night",
+      "canvas": [
+        1080,
+        2400
+      ]
+    },
+    "night/book_info_background.jpg": {
+      "sha256": "927d081bc9f84f2e81a3b2ce5d1eba3fc016f85a8d570bc3ebad4849bac7a42b",
+      "size": 302061,
+      "source": "tools/app-themes/frosted-dawn-dusk-theme/source/night_background.jpg",
+      "derived": "night",
+      "canvas": [
+        1080,
+        2400
+      ]
+    },
+    "night/panel_background.jpg": {
+      "sha256": "ff4856167650be69b5545922e6b2e7dc04b128a97ead6f65f45cb901839df1b9",
+      "size": 30824,
+      "source": "tools/app-themes/frosted-dawn-dusk-theme/source/night_background.jpg",
+      "derived": "night",
+      "canvas": [
+        1080,
+        2400
+      ]
+    }
+  }
+}

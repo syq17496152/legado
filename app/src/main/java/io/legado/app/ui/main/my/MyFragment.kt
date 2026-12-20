@@ -15,6 +15,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -28,7 +29,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.FragmentMyConfigBinding
 import io.legado.app.service.WebService
-import io.legado.app.ui.about.ReadRecordActivity
+import io.legado.app.ui.about.ReadRecordStatsActivity
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.main.MainActivity
 import io.legado.app.ui.main.MainFragmentInterface
@@ -70,13 +71,36 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     )
     private val metricItemsState = mutableStateOf(emptyList<MetricItem>())
     private val sections by lazy(LazyThreadSafetyMode.NONE) { buildSettingsSections(requireContext()) }
-    private val subSearchItems by lazy(LazyThreadSafetyMode.NONE) { buildSettingsSubSearchItems(requireContext()) }
+    /** Rev3：子搜索项含偏好 XML 解析，改为后台预构建 State，避免首帧组合阻塞主线程。 */
+    private var subSearchItems by mutableStateOf<List<MySettingsSubSearchItem>>(emptyList())
+
+    private var contentInitialized = false
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         requireContext().putPrefBoolean(PreferKey.webService, WebService.isRun)
         initTopBar()
+        // R20.2②：首屏 4 Tab 懒加载 —— Compose 内容挂载延后到本页首次 onResume，
+        // 非当前 Tab 不参与冷启动首帧前的组合。
+        if (isResumed) initContentOnce()
+    }
+
+    private fun initContentOnce() {
+        if (contentInitialized) return
+        contentInitialized = true
+        // Rev3：首帧即用 `--` 占位指标渲染头部，数据回填原地替换数字，避免布局跳动
+        if (metricItemsState.value.isEmpty()) {
+            metricItemsState.value = buildPlaceholderItems(requireContext())
+        }
         installComposeContent()
         updateSettingsState()
+        // 子搜索项（含偏好 XML 解析）后台预构建，不阻塞首帧组合
+        viewLifecycleOwner.lifecycleScope.launch {
+            val context = requireContext()
+            val built = withContext(Dispatchers.Default) {
+                buildSettingsSubSearchItems(context)
+            }
+            if (isAdded) subSearchItems = built
+        }
     }
 
     // 顶栏组件归一（用户裁决）：与其他三大栏同一 MainTopBarView 组件（Mode.MY），替换 W2.4 的
@@ -104,6 +128,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
 
     override fun onResume() {
         super.onResume()
+        initContentOnce()
         requireContext().defaultSharedPreferences.registerOnSharedPreferenceChangeListener(this)
         updateSettingsState()
         // F26（M4 我的页优化）：恢复头部资产概览——2026-08-22 用户反馈隐藏的四框统计现按
@@ -137,6 +162,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     // 内容区 MySettingsScreen；路由逻辑零改动：onRowClick → handleSettingsRowClick
     private fun installComposeContent() {
         binding.composeHost.setContent {
+            io.legado.app.help.perf.StartupTrace.mark("compose.my")
             // 宿主主题作用域前置（G-37 / 铁律 S1）：内容根必须包 `LegadoTheme`
             LegadoTheme {
                 // 回收站条目数：Room Flow 订阅（查询在 IO 线程，不在主线程查库），增删回收项自动刷新
@@ -179,7 +205,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             val context = requireContext()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val shelfCount = appDb.bookDao.flowShelfAll().first().size
+                    val shelfCount = io.legado.app.service.kernel.BookshelfKernel.shelfCount()
                     val sourceCount = appDb.bookSourceDao.allCount()
                     val rssCount = appDb.rssSourceDao.size
                     val totalReadMs = appDb.readRecordDao.allTime
@@ -246,7 +272,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             MetricNavKey.SHELF -> MainActivity.openBookshelf(context)
             MetricNavKey.BOOK_SOURCE -> context.startActivity<BookSourceActivity>()
             MetricNavKey.RSS_SOURCE -> context.startActivity<RssSourceActivity>()
-            MetricNavKey.READ_RECORD -> context.startActivity<ReadRecordActivity>()
+            MetricNavKey.READ_RECORD -> context.startActivity<ReadRecordStatsActivity>()
         }
     }
 
@@ -285,12 +311,12 @@ internal object MetricNavKey {
 
 /**
  * 指标 key → 跳转目标类名的纯映射（供 MetricNavigationTest 锁定四个目标；非法 key 返回 null）。
- * 目标与 AD-02 一致：书架 / 书源管理 / 订阅源管理 / 阅读记录列表。
+ * 目标：书架 / 书源管理 / 订阅源管理 / 阅读统计（累计阅读指标与「阅读记录」入口一致）。
  */
 internal fun metricTargetClassName(key: String): String? = when (key) {
     MetricNavKey.SHELF -> MainActivity::class.java.name
     MetricNavKey.BOOK_SOURCE -> BookSourceActivity::class.java.name
     MetricNavKey.RSS_SOURCE -> RssSourceActivity::class.java.name
-    MetricNavKey.READ_RECORD -> ReadRecordActivity::class.java.name
+    MetricNavKey.READ_RECORD -> ReadRecordStatsActivity::class.java.name
     else -> null
 }

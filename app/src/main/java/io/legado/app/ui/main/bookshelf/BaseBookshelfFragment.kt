@@ -2,7 +2,11 @@ package io.legado.app.ui.main.bookshelf
 
 import android.annotation.SuppressLint
 import android.view.View
+import androidx.activity.OnBackPressedCallback
 import androidx.fragment.app.activityViewModels
+import io.legado.app.ui.widget.components.AppSearchBarSpec
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.LiveData
 import io.legado.app.R
@@ -106,7 +110,13 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
     // 更多菜单弹窗句柄（ModernActionPopup，生命周期由弹窗自身管理）
     protected var menuPopup: ModernActionPopup.Handle? = null
 
-    // 顶栏初始化：MainTopBarView BOOKSHELF 模式 + 搜索/更多菜单接线
+    /** R18.3：已生效的书架本地过滤词（150ms 防抖后写入，Compose 状态，驱动列表重组） */
+    protected var bookshelfFilterQuery by mutableStateOf("")
+        private set
+    private var bookshelfSearchJob: Job? = null
+    private var bookshelfSearchBackCallback: OnBackPressedCallback? = null
+
+    // 顶栏初始化：MainTopBarView BOOKSHELF 模式 + 搜索胶囊展开/过滤/回车 + 更多菜单接线
     protected fun initComposeTopBar() {
         if (composeTopBarTitle.isBlank()) {
             composeTopBarTitle = getString(R.string.bookshelf)
@@ -114,17 +124,54 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
         topBar.applyStatusBarPadding(withInitialPadding = true)
         topBar.setMode(MainTopBarView.Mode.BOOKSHELF)
         topBar.setTitle(composeTopBarTitle)
-        // header-search-unify：关闭无效 searchEntry 胶囊（仅保留 searchButton → SearchActivity 新页搜索），形态对齐订阅页
-        topBar.setSearchEntryVisible(false)
-        // 搜索（原 main_bookshelf.xml 的 showAsAction="always" 项）
-        topBar.setActionsVisible(search = true)
-        topBar.searchButton.setOnClickListener {
-            startActivity<SearchActivity>()
+        // R18.3：方案 C —— 内容页统一用顶栏胶囊入口（就地过滤 + 回车全量搜索）
+        topBar.setSearchHint(getString(R.string.search_book_key))
+        topBar.setSearchEntryVisible(true)
+        topBar.setSearchEntryExpandable(true)
+        topBar.setActionsVisible(search = false)
+        topBar.searchEntry.setOnClickListener {
+            topBar.setSearchExpanded(true)
+            bookshelfSearchBackCallback?.isEnabled = true
         }
+        topBar.onSearchQueryChanged = ::scheduleBookshelfSearch
+        // 回车 = 全局搜书（就地过滤只负责当前书架内存列表）；带入当前过滤词，避免用户到全局搜索再重输一遍
+        topBar.onSearchSubmit = { query ->
+            SearchActivity.start(requireContext(), key = query.trim().ifEmpty { null })
+        }
+        topBar.onSearchCollapsed = { clearBookshelfSearch() }
+        val backCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                // 展开态先收起（收起回调会清空过滤并恢复全量），收起后交还系统返回
+                topBar.setSearchExpanded(false)
+            }
+        }
+        bookshelfSearchBackCallback = backCallback
+        requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, backCallback)
         // 更多菜单（原 main_bookshelf.xml 其余项，数据驱动）
         topBar.moreButton.setOnClickListener {
             showBookshelfMenu(it)
         }
+    }
+
+    /** 输入即过滤：150ms 防抖（纯内存过滤，不查库） */
+    private fun scheduleBookshelfSearch(raw: String) {
+        bookshelfSearchJob?.cancel()
+        if (raw.isBlank()) {
+            bookshelfFilterQuery = ""
+            return
+        }
+        bookshelfSearchJob = viewLifecycleOwner.lifecycleScope.launch {
+            delay(AppSearchBarSpec.DEBOUNCE_MS)
+            bookshelfFilterQuery = raw
+        }
+    }
+
+    /** 收起胶囊：清空查询并恢复全量 */
+    private fun clearBookshelfSearch() {
+        bookshelfSearchJob?.cancel()
+        bookshelfSearchJob = null
+        bookshelfFilterQuery = ""
+        bookshelfSearchBackCallback?.isEnabled = false
     }
 
     private fun showBookshelfMenu(anchor: View) {
@@ -336,7 +383,11 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
                     showBookname = showBookname,
                     listItemStyle = listItemStyle,
                     listIntroLines = listIntroLines,
-                    margin = AppConfig.bookshelfMargin
+                    margin = AppConfig.bookshelfMargin,
+                    folderGlassEnabled = AppConfig.folderGlassEnabled,
+                    folderGlassLevel = AppConfig.folderGlassLevel,
+                    folderGlassPanelLiquid = AppConfig.folderPanelLiquidGlass,
+                    folderGlassPageDim = AppConfig.folderGlassPageDim
                 ),
                 onPreviewMarginChange = ::previewBookshelfMargin,
                 onApply = { values ->
@@ -396,6 +447,15 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
             AppConfig.bookshelfListItemStyle = listItemStyle
             refreshBookshelf = true
         }
+        // 文件夹毛玻璃：写 AppConfig 后由 rememberFolderGlassSpec 的 Pref 监听即时重组，
+        // 不触发 BOOKSHELF_REFRESH（避免无谓滚动位置重置）
+        val glassValues = io.legado.app.ui.feature.folderdesktop.FolderGlassValues(
+            enabled = values.folderGlassEnabled,
+            level = values.folderGlassLevel,
+            panelLiquid = values.folderGlassPanelLiquid,
+            pageDim = values.folderGlassPageDim,
+        )
+        glassValues.applyToConfig()
         if (AppConfig.bookshelfListIntroLines != listIntroLines) {
             AppConfig.bookshelfListIntroLines = listIntroLines
             refreshBookshelf = true

@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.widget.components.AppMotion
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.AppDialogStyle
@@ -74,6 +75,7 @@ import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.utils.activity
 import io.legado.app.utils.dpToPx
+import io.legado.app.ui.widget.components.AppShapes
 
 object ModernActionPopup {
     // ⚠️ 宽度/行高常量与"锚点快照 + 定位 + 尺寸估算"一族已拆到同包 `ModernActionPopupLayout.kt`
@@ -477,8 +479,8 @@ object ModernActionPopup {
         val progress by animateFloatAsState(
             targetValue = if (visible) 1f else 0f,
             animationSpec = tween(
-                durationMillis = if (AppConfig.isEInkMode) 0 else 150,
-                easing = FastOutSlowInEasing
+                durationMillis = AppMotion.ms(AppMotion.FAST_MS, !AppConfig.isEInkMode),
+                easing = AppMotion.Decelerate
             ),
             label = "modernActionPopup"
         )
@@ -644,7 +646,7 @@ object ModernActionPopup {
                     spec.presets.forEach { preset ->
                         val selected = kotlin.math.abs(preset.value - current) < 0.01f
                         Surface(
-                            shape = RoundedCornerShape(50),
+                            shape = AppShapes.Capsule,
                             color = if (selected) style.accent.copy(alpha = 0.14f) else Color.Transparent,
                             contentColor = if (selected) style.accent else style.secondaryText,
                             border = BorderStroke(1.dp, if (selected) style.accent else style.stroke),

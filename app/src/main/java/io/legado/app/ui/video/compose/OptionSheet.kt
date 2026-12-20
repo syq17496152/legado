@@ -104,7 +104,7 @@ fun OptionSheet(
                             contentDescription = null,
                             tint = palette.accent,
                             modifier = Modifier
-                                .size(18.dp)
+                                .size(20.dp)
                                 .testTag(optionSheetCheckTag(item.id))
                         )
                     }

@@ -120,7 +120,9 @@ object BackupConfig {
         //（`UiCorner.replyRadius` 零调用、仓内无「回复栏」视图，上游 Archive 亦零消费）⇒ 存储链退役，
         // 此处防旧备份写回（「删键三处」约定）。
         "uiCornerReplyFollow",
-        "uiCornerReplyFollowNight"
+        "uiCornerReplyFollowNight",
+        // 2026-12-18：回收站开关退役（回收站恒启用），旧备份中的该键不得写回
+        "sourceRecycleBinEnabled"
     )
 
     //阅读配置

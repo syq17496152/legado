@@ -297,7 +297,7 @@ fun ReadMenuTitleBar(
                     painter = painterResource(R.drawable.ic_more_vert),
                     contentDescription = "更多选项",
                     tint = style.primaryText,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

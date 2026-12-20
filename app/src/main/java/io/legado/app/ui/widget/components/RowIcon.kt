@@ -14,7 +14,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 
 /**
- * 统一 24dp 图标块（底 + 图标居中，各行图标视觉一致性对齐 View 体系 24dp 图标）
+ * 统一**40dp** 图标块（P2 4.7 · HyperOS G3：图标块 40dp、内部图标 22dp）。
+ *
+ * 改前为 24dp 容器 + 16dp 图标：图标在设置行里显得碎、且与 40dp 卡片内边距不成比例；
+ * 40dp 容器 + 22dp 图标与 `iconography.md` 的 22dp 图标档一致（底栏同为 22dp）。
+ * 圆角沿用 `AppShapes.IconContainer`（12dp = 面板 20 - 内边距 8，同心口径）。
  */
 @Composable
 fun RowIcon(
@@ -25,7 +29,7 @@ fun RowIcon(
 ) {
     Box(
         modifier = modifier
-            .size(24.dp)
+            .size(40.dp)
             .background(containerColor, AppShapes.IconContainer),
         contentAlignment = Alignment.Center
     ) {
@@ -33,7 +37,7 @@ fun RowIcon(
             imageVector = icon,
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier.size(22.dp)
         )
     }
 }

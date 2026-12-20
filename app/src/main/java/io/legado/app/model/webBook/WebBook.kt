@@ -31,6 +31,7 @@ import io.legado.app.model.jsSource.JsSourceBook
 import io.legado.app.model.jsSource.isJsSource
 import io.legado.app.ui.main.explore.ExploreAdapter.Companion.exploreInfoMapList
 import io.legado.app.help.coroutine.SingleFlightResultLoader
+import io.legado.app.utils.NetworkUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -656,7 +657,12 @@ object WebBook {
                     js = bookSource.isJsSource()
                 )
             )
-            content
+            // 源相对路径兼容：仅视频书源需要补全直链（小说/漫画正文一律原样返回，零影响）
+            if (bookSource.isVideoSource(book.type)) {
+                NetworkUtils.resolveMediaUrl(bookChapter.getAbsoluteURL(), content)
+            } else {
+                content
+            }
         } catch (e: Exception) {
             AppLog.putErrorEnvelope(
                 scene = "content",

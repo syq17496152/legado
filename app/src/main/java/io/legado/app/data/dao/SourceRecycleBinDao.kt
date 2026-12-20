@@ -4,7 +4,7 @@ import androidx.room.*
 import io.legado.app.data.entities.SourceRecycleBin
 
 /**
- * AD-04: 规则回收站 DAO（B7，参考 youfengknight_Legado_Max）
+ * AD-04: 回收站 DAO（B7，参考 youfengknight_Legado_Max）
  */
 @Dao
 interface SourceRecycleBinDao {

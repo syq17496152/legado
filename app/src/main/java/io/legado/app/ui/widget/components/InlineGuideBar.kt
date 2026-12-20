@@ -1,6 +1,7 @@
 package io.legado.app.ui.widget.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -12,6 +13,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +55,7 @@ fun InlineGuideBar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 40.dp)
+                .defaultMinSize(minHeight = 48.dp)
                 .clickable(onClick = onAction)
                 .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         ) {
@@ -61,7 +63,7 @@ fun InlineGuideBar(
                 painter = painterResource(R.drawable.ic_help),
                 contentDescription = null,
                 tint = palette.accent,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
@@ -73,15 +75,20 @@ fun InlineGuideBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Icon(
-                painter = painterResource(R.drawable.ic_close_x),
-                contentDescription = stringResource(R.string.close),
-                tint = palette.secondaryText,
+            // R19.1：关闭位视觉 16dp，但热区补到 48dp（minimumInteractiveComponentSize）
+            Box(
                 modifier = Modifier
-                    .clickable(onClick = onDismiss)
-                    .padding(8.dp)
-                    .size(16.dp),
-            )
+                    .minimumInteractiveComponentSize()
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_close_x),
+                    contentDescription = stringResource(R.string.close),
+                    tint = palette.secondaryText,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }

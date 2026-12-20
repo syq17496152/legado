@@ -10,7 +10,9 @@ import io.legado.app.help.LauncherIconHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.AppearanceKitManager
 import io.legado.app.help.config.CoverCollectionManager
+import io.legado.app.help.config.FolderCoverManager
 import io.legado.app.model.BookCover
+import io.legado.app.service.kernel.AppSettingsKernel
 import io.legado.app.ui.config.compose.ComposeSettingFragment
 import io.legado.app.ui.config.compose.SettingActionSpec
 import io.legado.app.ui.config.compose.SettingChoiceOption
@@ -19,6 +21,8 @@ import io.legado.app.ui.config.compose.SettingPageSpec
 import io.legado.app.ui.config.compose.SettingSectionSpec
 import io.legado.app.ui.config.compose.SettingSliderSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
+import io.legado.app.ui.feature.folderdesktop.FolderGlassSettingsDialog
+import io.legado.app.ui.feature.folderdesktop.FolderGlassValues
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.theme.ThemeRebuildCoordinator
 import io.legado.app.ui.theme.UiStyle
@@ -45,16 +49,15 @@ import java.util.UUID
 import kotlin.math.roundToInt
 
 /**
- * 外观细节页（decoration-center-20261204）。
+ * 外观细节页（decoration-center-20261204；R39.2 起欢迎页迁出）。
  *
- * 一个宿主承载四组「非主题包」外观项：
+ * 一个宿主承载三组「非主题包」外观项：
  * 1. 界面：启动图标 / 管理栏沉浸 / 导航栏沉浸 / 管理页背景透明度 / 导航栏阴影 / 外观风格；
  * 2. 封面：加载策略 / 封面规则 / 默认封面（日·夜）/ 图集与显示开关（迁自 `CoverConfigFragment`）；
- * 3. 欢迎页：时长 / 自定义欢迎 / 日·夜欢迎图与文字图标开关（迁自 `WelcomeConfigFragment`）；
- * 4. 模板与资源：资源中心 / 摘录分享模板 / 书籍信息显示。
+ * 3. 模板与资源：资源中心 / 摘录分享模板 / 书籍信息显示 / 文件夹毛玻璃（R39.3 收编）。
  *
- * 旧类 `CoverConfigFragment` / `WelcomeConfigFragment` 保留（深链降级后不再被路由），
- * 本页为唯一用户可达入口，避免三处重复配置（ADR：每类唯一管理面）。
+ * R39.2：欢迎页（时长 / 自定义欢迎 / 日·夜欢迎图与文字图标开关）已迁至独立页
+ * `WelcomeConfigFragment`，入口收编在「首屏与欢迎」格内，本页不再保留第二处入口。
  */
 class DecorationAppearanceFragment : ComposeSettingFragment() {
 
@@ -69,16 +72,12 @@ class DecorationAppearanceFragment : ComposeSettingFragment() {
 
     private val requestCodeCover = 311
     private val requestCodeCoverDark = 312
-    private val requestCodeWelcome = 313
-    private val requestCodeWelcomeDark = 314
 
     private val selectImage = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
             when (it.requestCode) {
                 requestCodeCover -> setCoverFromUri(PreferKey.defaultCover, uri)
                 requestCodeCoverDark -> setCoverFromUri(PreferKey.defaultCoverDark, uri)
-                requestCodeWelcome -> setWelcomeFromUri(PreferKey.welcomeImage, uri)
-                requestCodeWelcomeDark -> setWelcomeFromUri(PreferKey.welcomeImageDark, uri)
             }
         }
     }
@@ -96,8 +95,9 @@ class DecorationAppearanceFragment : ComposeSettingFragment() {
     override fun normalizeTargetKey(rawKey: String): String = when (rawKey) {
         DecorationAnchor.APPEARANCE_UI,
         DecorationAnchor.APPEARANCE_COVER,
-        DecorationAnchor.APPEARANCE_WELCOME,
         DecorationAnchor.APPEARANCE_RESOURCES -> DecorationAnchor.appearanceTargetKey(rawKey)
+        // R39.2：欢迎页已迁出本页（独立页），旧锚点回落到界面组首项，避免「找不到目标项」提示
+        DecorationAnchor.APPEARANCE_WELCOME -> PreferKey.immersiveManageBar
         else -> rawKey
     }
 
@@ -109,9 +109,6 @@ class DecorationAppearanceFragment : ComposeSettingFragment() {
                 coverFlagsSection(),
                 coverDaySection(isNight = false),
                 coverDaySection(isNight = true),
-                welcomeSection(),
-                welcomeThemeSection(isNight = false),
-                welcomeThemeSection(isNight = true),
                 resourceSection()
             )
         )
@@ -200,6 +197,13 @@ class DecorationAppearanceFragment : ComposeSettingFragment() {
                         UiStyleStore.write(if (it == "archive") UiStyle.Archive else UiStyle.Classic)
                         recreateActivities()
                     }
+                ),
+                SettingSwitchSpec(
+                    key = PreferKey.mainTabSwitchAnimation,
+                    title = getString(R.string.main_tab_switch_animation),
+                    summary = getString(R.string.main_tab_switch_animation_summary),
+                    checked = booleanSetting(PreferKey.mainTabSwitchAnimation, true),
+                    onCheckedChange = { AppSettingsKernel.mainTabSwitchAnimationSave(it) }
                 )
             )
         )
@@ -302,6 +306,32 @@ class DecorationAppearanceFragment : ComposeSettingFragment() {
                     summary = coverModeOptions().firstOrNull { it.value == mode }?.label?.toString().orEmpty(),
                     onSelected = { updateStringSetting(modeKey, it) }
                 ),
+                // R47：文件夹封面集合——此处为「全局默认」（套件可各自覆盖，入口见装扮中心「文件夹封面」）
+                SettingActionSpec(
+                    key = if (isNight) PreferKey.folderCoverNight else PreferKey.folderCoverDay,
+                    title = getString(R.string.folder_cover_global_select),
+                    summary = folderCoverSummary(isNight),
+                    onClick = { selectFolderCoverCollection(isNight) }
+                ),
+                SettingChoiceSpec(
+                    key = if (isNight) PreferKey.folderCoverModeNight else PreferKey.folderCoverModeDay,
+                    title = getString(R.string.folder_cover_global_mode),
+                    options = folderCoverModeOptions(),
+                    selectedValue = FolderCoverManager.effectiveMode(isNight),
+                    summary = folderCoverModeLabel(FolderCoverManager.effectiveMode(isNight)),
+                    onSelected = { value ->
+                        FolderCoverManager.setMode(isNight, value)
+                        refreshSettings()
+                        notifyFolderCoverChanged()
+                    }
+                ),
+                SettingActionSpec(
+                    key = if (isNight) PreferKey.folderCoverSpecifiedNight else PreferKey.folderCoverSpecifiedDay,
+                    title = getString(R.string.folder_cover_global_specified),
+                    summary = folderCoverSpecifiedSummary(isNight),
+                    visible = FolderCoverManager.effectiveMode(isNight) == FolderCoverManager.MODE_SPECIFIED,
+                    onClick = { selectFolderCoverSpecifiedGlobal(isNight) }
+                ),
                 SettingSwitchSpec(
                     key = showNameKey,
                     title = getString(R.string.cover_show_name),
@@ -326,6 +356,94 @@ class DecorationAppearanceFragment : ComposeSettingFragment() {
         val values = resources.getStringArray(R.array.cover_collection_mode_values)
         return values.mapIndexed { index, value ->
             SettingChoiceOption(value = value, label = entries.getOrElse(index) { value })
+        }
+    }
+
+    // ===================== 文件夹封面集合（R45） =====================
+
+    private fun folderCoverModeOptions(): List<SettingChoiceOption> = listOf(
+        SettingChoiceOption(FolderCoverManager.MODE_SEQUENCE, getString(R.string.folder_cover_mode_sequence)),
+        SettingChoiceOption(FolderCoverManager.MODE_RANDOM, getString(R.string.folder_cover_mode_random)),
+        SettingChoiceOption(FolderCoverManager.MODE_SPECIFIED, getString(R.string.folder_cover_mode_specified))
+    )
+
+    private fun folderCoverModeLabel(mode: String): String = when (mode) {
+        FolderCoverManager.MODE_RANDOM -> getString(R.string.folder_cover_mode_random)
+        FolderCoverManager.MODE_SPECIFIED -> getString(R.string.folder_cover_mode_specified)
+        else -> getString(R.string.folder_cover_mode_sequence)
+    }
+
+    private fun folderCoverLabel(isNight: Boolean, index: Int): String {
+        val cover = FolderCoverManager.selectedCover(isNight) ?: return ""
+        return FolderCoverManager.labelsFor(cover).getOrNull(index)?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.folder_cover_item_default, index + 1)
+    }
+
+    private fun folderCoverSummary(isNight: Boolean): String {
+        val cover = FolderCoverManager.selectedCover(isNight) ?: return getString(R.string.folder_cover_none)
+        return "${cover.name} (${FolderCoverManager.imageFiles(cover).size})"
+    }
+
+    private fun folderCoverSpecifiedSummary(isNight: Boolean): String {
+        val cover = FolderCoverManager.selectedCover(isNight) ?: return getString(R.string.folder_cover_specified_auto)
+        val global = FolderCoverManager.specifiedGlobal(isNight)
+        if (global.isBlank()) return getString(R.string.folder_cover_specified_auto)
+        val index = FolderCoverManager.imageFiles(cover).indexOf(global)
+        return if (index >= 0) folderCoverLabel(isNight, index) else getString(R.string.folder_cover_specified_auto)
+    }
+
+    private fun notifyFolderCoverChanged() {
+        // R45：ThemeSync.version 让已组合的文件夹封面渲染点立即重组重算；其余事件刷新列表/网页
+        io.legado.app.ui.theme.ThemeSync.bump()
+        postEvent(EventBus.NOTIFY_MAIN, true)
+        postEvent(EventBus.BOOKSHELF_REFRESH, UUID.randomUUID().toString())
+    }
+
+    private fun selectFolderCoverCollection(isNight: Boolean) {
+        lifecycleScope.launch {
+            val entries = FolderCoverManager.loadEntries(isNight)
+            val labels = listOf(getString(R.string.folder_cover_none)) +
+                entries.map { "${it.cover.name} (${FolderCoverManager.imageFiles(it.cover).size})" }
+            val selectedDir = FolderCoverManager.selectedDirName(isNight)
+            val selectedIndex = if (selectedDir.isBlank()) {
+                0
+            } else {
+                entries.indexOfFirst { it.cover.dirName == selectedDir }.takeIf { it >= 0 }?.plus(1) ?: 0
+            }
+            showComposeChoiceListDialog(
+                title = getString(R.string.folder_cover_select),
+                labels = labels,
+                selectedIndex = selectedIndex
+            ) { index ->
+                val selected = if (index <= 0) null else entries.getOrNull(index - 1)
+                // R47：此处仅改全局默认，不改写当前套件 binding/配置（套件配置在管理页单独设置）
+                FolderCoverManager.setSelected(isNight, selected?.cover?.dirName)
+                refreshSettings()
+                notifyFolderCoverChanged()
+            }
+        }
+    }
+
+    private fun selectFolderCoverSpecifiedGlobal(isNight: Boolean) {
+        val cover = FolderCoverManager.selectedCover(isNight) ?: return
+        val images = FolderCoverManager.imageFiles(cover)
+        if (images.isEmpty()) return
+        val labels = listOf(getString(R.string.folder_cover_specified_auto)) +
+            images.indices.map { folderCoverLabel(isNight, it) }
+        val current = FolderCoverManager.specifiedGlobal(isNight)
+        val selectedIndex = if (current.isBlank()) 0 else {
+            val index = images.indexOf(current)
+            if (index >= 0) index + 1 else 0
+        }
+        showComposeChoiceListDialog(
+            title = getString(R.string.folder_cover_specified_global),
+            labels = labels,
+            selectedIndex = selectedIndex
+        ) { index ->
+            val chosen = if (index <= 0) null else images.getOrNull(index - 1)
+            FolderCoverManager.setSpecifiedGlobal(isNight, chosen)
+            refreshSettings()
+            notifyFolderCoverChanged()
         }
     }
 
@@ -412,117 +530,18 @@ class DecorationAppearanceFragment : ComposeSettingFragment() {
         postEvent(EventBus.REFRESH_BOOK_INFO, false)
     }
 
-    // ===================== 欢迎页 =====================
-
-    private fun welcomeSection(): SettingSectionSpec {
-        return SettingSectionSpec(
-            title = getString(R.string.decoration_appearance_section_welcome),
-            items = listOf(
-                SettingSliderSpec(
-                    key = PreferKey.welcomeShowTime,
-                    title = getString(R.string.welcome_show_time),
-                    summary = getString(R.string.welcome_show_time_summary),
-                    value = intSetting(PreferKey.welcomeShowTime, 0).coerceIn(0, 800),
-                    valueRange = 0..800,
-                    onValueChange = { updateIntSetting(PreferKey.welcomeShowTime, it) }
-                ),
-                SettingSwitchSpec(
-                    key = PreferKey.customWelcome,
-                    title = getString(R.string.custom_welcome),
-                    summary = getString(R.string.custom_welcome_summary),
-                    checked = booleanSetting(PreferKey.customWelcome, false),
-                    onCheckedChange = { updateBooleanSetting(PreferKey.customWelcome, it) }
-                )
-            )
-        )
-    }
-
-    private fun welcomeThemeSection(isNight: Boolean): SettingSectionSpec {
-        val imageKey = if (isNight) PreferKey.welcomeImageDark else PreferKey.welcomeImage
-        val showTextKey = if (isNight) PreferKey.welcomeShowTextDark else PreferKey.welcomeShowText
-        val showIconKey = if (isNight) PreferKey.welcomeShowIconDark else PreferKey.welcomeShowIcon
-        val requestCode = if (isNight) requestCodeWelcomeDark else requestCodeWelcome
-        return SettingSectionSpec(
-            title = getString(if (isNight) R.string.night else R.string.day),
-            items = listOf(
-                SettingActionSpec(
-                    key = imageKey,
-                    title = getString(R.string.background_image),
-                    summary = imageSummary(stringSetting(imageKey, "")),
-                    onClick = { showWelcomeImageActions(imageKey, requestCode) }
-                ),
-                SettingSwitchSpec(
-                    key = showTextKey,
-                    title = getString(R.string.show_welcome_text),
-                    summary = getString(R.string.welcome_text),
-                    checked = booleanSetting(showTextKey, true),
-                    onCheckedChange = { updateBooleanSetting(showTextKey, it) }
-                ),
-                SettingSwitchSpec(
-                    key = showIconKey,
-                    title = getString(R.string.show_icon),
-                    summary = getString(R.string.show_default_book_icon),
-                    checked = booleanSetting(showIconKey, true),
-                    onCheckedChange = { updateBooleanSetting(showIconKey, it) }
-                )
-            )
-        )
-    }
-
-    private fun showWelcomeImageActions(key: String, requestCode: Int) {
-        if (stringSetting(key, "").isBlank()) {
-            launchImagePicker(requestCode)
-            return
-        }
-        showComposeActionListDialog(
-            title = getString(R.string.select_image),
-            labels = listOf(getString(R.string.delete), getString(R.string.select_image)),
-            dangerIndices = setOf(0),
-            negativeText = getString(R.string.cancel),
-            onSelected = { index ->
-                if (index == 0) {
-                    removePref(key)
-                    BookCover.upDefaultCover()
-                } else {
-                    launchImagePicker(requestCode)
-                }
-            }
-        )
-    }
-
-    private fun setWelcomeFromUri(preferenceKey: String, uri: Uri) {
-        putPrefBoolean(PreferKey.customWelcome, true)
-        readUri(uri) { fileDoc, inputStream ->
-            runCatching {
-                var file = requireContext().externalFiles
-                val suffix = if (fileDoc.name.contains(".9.png", true)) {
-                    ".9.png"
-                } else {
-                    "." + fileDoc.name.substringAfterLast(".")
-                }
-                val fileName = uri.inputStream(requireContext()).getOrThrow().use {
-                    MD5Utils.md5Encode(it) + suffix
-                }
-                file = FileUtils.createFileIfNotExist(file, "covers", fileName)
-                FileOutputStream(file).use { inputStream.copyTo(it) }
-                // F-P7 按屏幕比例居中裁剪欢迎页图片
-                context?.resources?.displayMetrics?.let { dm ->
-                    BitmapUtils.cropBitmapToAspectRatio(
-                        file.absolutePath,
-                        dm.widthPixels,
-                        dm.heightPixels
-                    )
-                }
-                putPrefString(preferenceKey, file.absolutePath)
-            }.onFailure {
-                appCtx.toastOnUi(it.localizedMessage)
-            }
-        }
-    }
+    // R39.2：欢迎页入口整体迁出（现由 ConfigTag.WELCOME_CONFIG → WelcomeConfigFragment 独立承载，
+    // 入口收编在「首屏与欢迎」格内），本页不再保留第二处入口。
 
     // ===================== 模板与资源 =====================
 
     private fun resourceSection(): SettingSectionSpec {
+        val folderGlass = FolderGlassValues.fromAppConfig()
+        val folderGlassSummary = if (folderGlass.enabled) {
+            getString(R.string.folder_glass_state_on, folderGlass.level)
+        } else {
+            getString(R.string.folder_glass_state_off)
+        }
         return SettingSectionSpec(
             title = getString(R.string.decoration_section_resources),
             items = listOf(
@@ -543,6 +562,15 @@ class DecorationAppearanceFragment : ComposeSettingFragment() {
                     title = getString(R.string.book_info_manage),
                     summary = getString(R.string.book_info_manage_summary),
                     onClick = { startActivity<BookInfoManageActivity>() }
+                ),
+                // R39.3：原宫格上方「当前装扮」卡里的文件夹毛玻璃入口收编到本三级页
+                SettingActionSpec(
+                    key = "folderGlass",
+                    title = getString(R.string.folder_glass_title),
+                    summary = folderGlassSummary,
+                    onClick = {
+                        showDialogFragment(FolderGlassSettingsDialog.create { refreshSettings() })
+                    }
                 )
             )
         )

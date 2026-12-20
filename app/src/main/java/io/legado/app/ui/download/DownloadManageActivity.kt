@@ -2,7 +2,9 @@ package io.legado.app.ui.download
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -17,6 +19,7 @@ import androidx.viewbinding.ViewBinding
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.help.download.DOWNLOAD_VIDEO_EXTS
+import io.legado.app.help.download.TargetDirStatus
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.service.DownloadService
@@ -52,6 +55,11 @@ class DownloadManageActivity : BaseActivity<ViewBinding>() {
 
     companion object {
         private const val KEY_ONLY_WIFI = "downloadOnlyWifi"
+
+        /** R21.3：通知点击带入的任务 id（缺省 = 不高亮） */
+        const val EXTRA_HIGHLIGHT_TASK_ID = "highlight_task_id"
+
+        private const val REQUEST_STORAGE_WRITE = 0x51
     }
 
     override val binding: ViewBinding by lazy { composeShell(this) }
@@ -65,19 +73,66 @@ class DownloadManageActivity : BaseActivity<ViewBinding>() {
     private var onlyWifi by mutableStateOf(false)
     // D6：目录状态化（原实现每次重组重读 Pref+构造 File）
     private var currentDir by mutableStateOf("")
+    // R21.3：从通知点进来要定位的任务（null = 正常进入）
+    private var highlightTaskId by mutableStateOf<Long?>(null)
+    // 同 id 的第二次通知也要重放滚动/高亮：用递增序号作 remember/LaunchedEffect 的 key
+    private var highlightSeq by mutableStateOf(0)
+    // R21.5：已配置公有目录但未授权（管理页常驻提示条）
+    private var targetDirDenied by mutableStateOf(false)
 
     // ui-theme-governance-polish P6：管理族宿主接入背景透明度（1.5 封闭清单成员）
     override fun manageBackgroundAlphaEnabled(): Boolean = true
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         currentDir = currentTargetDir()
+        highlightTaskId = intent.highlightTaskIdOrNull()
+        highlightSeq++
+        targetDirDenied = isTargetDirDenied()
         initComposeHost()
         onlyWifi = appCtx.getPrefString(KEY_ONLY_WIFI) == "1"
         initData()
     }
 
+    /** 与 Service 回退判据同源（TargetDirPolicy），避免 UI 说一套、实际写另一套 */
+    private fun isTargetDirDenied(): Boolean =
+        DownloadService.targetDirStatus() == TargetDirStatus.PUBLIC_DENIED
+
+    /** R21.5：去授权 —— Android 11+ 走「所有文件访问」，旧版本申请写外部存储 */
+    private fun requestStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }.onFailure {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        } else {
+            requestPermissions(
+                arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                REQUEST_STORAGE_WRITE
+            )
+        }
+    }
+
+    /** R21.3：已打开时再点通知，也要重新定位（singleTop 下走这里） */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        highlightTaskId = intent.highlightTaskIdOrNull()
+        highlightSeq++
+    }
+
+    private fun Intent.highlightTaskIdOrNull(): Long? =
+        getLongExtra(EXTRA_HIGHLIGHT_TASK_ID, -1L).takeIf { it > 0 }
+
     override fun onResume() {
         super.onResume()
+        // R21.5：从系统设置授权回来要立刻刷新提示条
+        targetDirDenied = isTargetDirDenied()
         // C2：回到本页时校准——进程被杀后 RUNNING 残留的触发点不止 onCreate；
         // resumeFromDb 合并式幂等（内存优先不降级），重复调用无副作用
         lifecycleScope.launch { calibrateTasks() }
@@ -110,7 +165,12 @@ class DownloadManageActivity : BaseActivity<ViewBinding>() {
                     currentDir = currentDir,
                     onSaveTargetDir = { saveTargetDir(it) },
                     onClearCompleted = { clearCompletedTasks() },
-                    onBack = { finish() }
+                    onBack = { finish() },
+                    highlightId = highlightTaskId,
+                    highlightSeq = highlightSeq,
+                    targetDirDenied = targetDirDenied,
+                    onGrantStorage = { requestStorageAccess() },
+                    onUseDefaultDir = { saveTargetDir("") }
                 )
             }
         }
@@ -150,7 +210,8 @@ class DownloadManageActivity : BaseActivity<ViewBinding>() {
         speed = speed,
         taskType = taskType,
         localPath = localPath,
-        errorCode = errorCode
+        errorCode = errorCode,
+        scene = scene
     )
 
     /**

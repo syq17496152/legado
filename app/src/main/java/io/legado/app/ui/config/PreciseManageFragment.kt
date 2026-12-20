@@ -23,7 +23,7 @@ import io.legado.app.utils.startActivity
 
 /**
  * 精准管理聚合入口：数据管理（网址记录/存储管理/缓存管理/下载管理/文件管理）+
- * 日志与诊断（日志管理 + AD-12 迁入的调试日志悬浮球/规则回收站/调试工具）。
+ * 日志与诊断（日志管理 + AD-12 迁入的调试日志悬浮球/回收站/调试工具）。
  * 内容区 Compose 化（[PreciseManageScreen]），顶栏由 ConfigActivity 提供。
  *
  * AD-12 / 6.2：调试三项从「其它设置」迁入此处，全局搜索不再命中旧 XML 空项（同步删 XML 死命中）。

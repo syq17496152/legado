@@ -135,7 +135,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 124,
+    version = 126,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -230,6 +230,7 @@ val appDb by lazy {
         // competitor-high-value W4-5.6（R-NS-05）: 119→120 使用手动 Migration（migration_119_120），新建 chapter_proofreads 表（章节校对正式层，只存 diff）
         // competitor-high-value W4-5.8（R-NS-07）: 120→121 使用手动 Migration（migration_120_121），新建 ai_feedback 表（AI 提案反馈闭环，7 天保护期 + CSV 导出）
         // js-rss-source（AD-01）: 121→122 使用手动 Migration（migration_121_122），rssSources 新增 mainJs（单文件 JS 订阅源脚本）
+        // R24.5 订阅定时刷新: 125→126 使用手动 Migration（migration_125_126），rssSources 新增 updateInterval/notifyNew/lastRefreshTime/lastNotifyTime（默认 0 = 关闭）
     ]
 )
 abstract class AppDatabase : RoomDatabase() {

@@ -1,0 +1,15 @@
+{
+  "name": "新春纳福顶栏",
+  "isNightMode": true,
+  "style": "regular",
+  "tagBarColor": -13954028,
+  "tagBarAlpha": 90,
+  "tagSelectedColor": -2842601,
+  "tagSelectedAlpha": 100,
+  "wallpaperAlpha": 100,
+  "cornerScale": 1.1,
+  "expandFiltersByDefault": false,
+  "hideFilterToggleWhenExpanded": false,
+  "showSearchInDefaultStyle": false,
+  "updatedAt": 0
+}

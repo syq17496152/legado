@@ -1,0 +1,15 @@
+{
+  "name": "晨雨顶栏",
+  "isNightMode": false,
+  "style": "regular",
+  "tagBarColor": -1972251,
+  "tagBarAlpha": 92,
+  "tagSelectedColor": -10915239,
+  "tagSelectedAlpha": 100,
+  "wallpaperAlpha": 100,
+  "cornerScale": 1.1,
+  "expandFiltersByDefault": false,
+  "hideFilterToggleWhenExpanded": false,
+  "showSearchInDefaultStyle": false,
+  "updatedAt": 1788341314849
+}

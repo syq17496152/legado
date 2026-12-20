@@ -49,9 +49,10 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme.Light"
         tools:ignore="AllowBackup,GoogleAppIndexingWarning,UnusedAttribute">
-        <!-- 主入口 -->
+        <!-- 主入口（R11.6：启动主题承担冷启动第一帧底色；API 31+ 走 values-v31 的 windowSplashScreen*） -->
         <activity
             android:name=".ui.welcome.WelcomeActivity"
+            android:theme="@style/AppTheme.Welcome"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -268,6 +269,10 @@
         <activity
             android:name=".ui.config.BubbleManageActivity"
             android:launchMode="standard" />
+        <!-- TV 版 V1（Phase 4.2）：手机端 TV 频道管理与推送 -->
+        <activity
+            android:name=".ui.feature.tvchannel.TvChannelActivity"
+            android:launchMode="standard" />
         <activity
             android:name=".ui.config.NavigationBarManageActivity"
             android:launchMode="standard" />
@@ -288,6 +293,13 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.CoverCollectionDetailActivity"
+            android:launchMode="standard" />
+        <!-- R47：文件夹封面管理页/合集编辑页 -->
+        <activity
+            android:name=".ui.config.FolderCoverManageActivity"
+            android:launchMode="standard" />
+        <activity
+            android:name=".ui.config.FolderCoverDetailActivity"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.RelaySettingsActivity"
@@ -558,7 +570,7 @@
             android:name=".ui.dict.rule.DictRuleActivity"
             android:configChanges="orientation|screenSize"
             android:hardwareAccelerated="true" />
-        <!-- B7 规则回收站 -->
+        <!-- B7 回收站 -->
         <activity
             android:name=".ui.source.recycle.RecycleBinActivity"
             android:launchMode="singleTop"
@@ -761,6 +773,8 @@
                 <!-- Markdown -->
                 <data android:mimeType="text/markdown" />
                 <data android:mimeType="text/x-markdown" />
+                <!-- R28.7：其他应用直接分享的书源/订阅源 json 文件可直接导入 -->
+                <data android:mimeType="application/json" />
                 <!-- 旧式发送方（MimeTypeMap 未收录 md / 未知类型） -->
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
@@ -828,6 +842,10 @@
         <service
             android:name=".service.DownloadService"
             android:foregroundServiceType="dataSync" />
+        <!-- R23.5：备份/恢复前台服务（脱离页面生命周期，旋转/切页不中断） -->
+        <service
+            android:name=".service.BackupService"
+            android:foregroundServiceType="dataSync" />
         <!-- F-P1-1 自动任务服务：Android 14+ 用 shortService，低版本用 dataSync -->
         <service
             android:name=".service.AutoTaskService"
@@ -847,6 +865,12 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- R29.6 通知内快捷动作（订阅提醒「静默 1 小时」）：仅显式组件广播，不导出 -->
+        <receiver
+            android:name=".receiver.NotificationActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <!-- F-P1-F AI 任务保活服务（NB-01：常驻型 ⇒ specialUse，避免 Android 15 dataSync 限额） -->
         <service

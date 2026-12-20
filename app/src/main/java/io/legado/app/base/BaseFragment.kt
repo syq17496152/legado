@@ -27,6 +27,7 @@ abstract class BaseFragment(@LayoutRes layoutID: Int) : Fragment(layoutID) {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        io.legado.app.help.perf.StartupTrace.mark("frag.${javaClass.simpleName}.viewCreated")
         onMultiWindowModeChanged()
         observeLiveBus()
         onFragmentCreated(view, savedInstanceState)

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  二期 R3（AD-22）：页面进入 —— 淡入 180ms + 轻微上移 6dp（AppMotion.PAGE_ENTER_*）。
+  降级（减弱视觉效果 / 墨水屏）由 ActivityMotion 直接 overridePendingTransition(0,0)，不走本文件。
+-->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@android:interpolator/decelerate_cubic">
+    <alpha
+        android:duration="180"
+        android:fromAlpha="0"
+        android:toAlpha="1" />
+    <translate
+        android:duration="180"
+        android:fromYDelta="6dp"
+        android:toYDelta="0" />
+</set>

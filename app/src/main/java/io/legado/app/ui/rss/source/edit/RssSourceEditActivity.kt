@@ -55,7 +55,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewbinding.ViewBinding
-import com.google.android.material.tabs.TabLayout
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
@@ -67,20 +66,18 @@ import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.code.CodeEditActivity
 import io.legado.app.ui.code.CodeEditPayloadPolicy
 import io.legado.app.ui.source.edit.SourceFieldEditor
-import io.legado.app.ui.source.edit.applyNoCapsTabLabels
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.qrcode.QrCodeResult
 import io.legado.app.ui.rss.source.debug.RssSourceDebugActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.AppDropdownMenu
+import io.legado.app.ui.widget.components.AppTabStrip
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.components.MenuAction
 import io.legado.app.ui.widget.dialog.UrlOptionDialog
@@ -96,8 +93,9 @@ import io.legado.app.utils.navigationBarHeight
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
-import io.legado.app.utils.share
-import io.legado.app.utils.shareWithQr
+import io.legado.app.help.share.ShareEntry
+import io.legado.app.help.share.ShareLauncher
+import io.legado.app.help.share.ShareTarget
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
 import io.legado.app.model.jsSource.isJsRssSource
@@ -131,7 +129,7 @@ class RssSourceEditActivity :
     // ---- CE 5.2：原 XML 节点的程序化等价物（随宿主即时创建：initView 早于组合挂载）----
     private val checkRowView: HorizontalScrollView by lazy { createCheckRow() }
     private val paramRowView: HorizontalScrollView by lazy { createParamRow() }
-    private val tabLayoutView: TabLayout by lazy { createTabLayout() }
+    private val tabLayoutView: AppTabStrip by lazy { createTabLayout() }
     private val recyclerView: RecyclerView by lazy { createRecyclerView() }
 
     /**
@@ -447,12 +445,12 @@ class RssSourceEditActivity :
             filters = arrayOf(InputFilter.LengthFilter(2))
         }
 
-    /** 原 `tab_layout`（36dp 高 + elevation 3dp；底色/指示器色由 `initView` 按主题覆写）。 */
-    private fun createTabLayout(): TabLayout = TabLayout(this).apply {
+    /** 原 `tab_layout`（36dp 高 + elevation 3dp）。R14 起改用 [AppTabStrip]（唯一 Tab 实现），外观取 `AppTabSpec`。 */
+    private fun createTabLayout(): AppTabStrip = AppTabStrip(this).apply {
+        // 36dp 视觉高 + 上下各 6dp 热区 = 48dp ⇒ wrap_content（固定 36dp 会裁掉热区）
         layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 36.dpToPx()
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        elevation = 3.dpToPx().toFloat()
     }
 
     /** 原 `recycler_view`（`clipToPadding=false`；布局管理器与 adapter 由 `initView` 装配）。 */
@@ -530,17 +528,17 @@ class RssSourceEditActivity :
         actions += MenuAction(
             Icons.Filled.Share,
             getString(R.string.str_share),
-            onClick = { share(GSON.toJson(getRssSource())) }
+            onClick = {
+                val payload = ShareEntry.forSourceJson(ShareTarget.RSS_SOURCE, GSON.toJson(getRssSource()))
+                ShareLauncher.share(this, payload, getString(R.string.share_rss_source))
+            }
         )
         actions += MenuAction(
             Icons.Filled.QrCodeScanner,
             getString(R.string.qr_share),
             onClick = {
-                shareWithQr(
-                    GSON.toJson(getRssSource()),
-                    getString(R.string.share_rss_source),
-                    ErrorCorrectionLevel.L
-                )
+                val payload = ShareEntry.forSourceJson(ShareTarget.RSS_SOURCE, GSON.toJson(getRssSource()))
+                ShareLauncher.shareQr(this, payload, getString(R.string.share_rss_source), ErrorCorrectionLevel.L)
             }
         )
         // 组 4：工具
@@ -584,7 +582,8 @@ class RssSourceEditActivity :
         val entity = sourceEntities.firstOrNull { it.key == key } ?: return
         sourceEntities.forEach { it.error = null }
         entity.error = getString(R.string.source_required_hint)
-        tabLayoutView.selectTab(tabLayoutView.getTabAt(0))
+        // R14：等价原 selectTab(getTabAt(0)) —— AppTabStrip 以「下标」表达选中
+        tabLayoutView.setSelectedIndex(0)
         setEditEntities(0)
         val index = adapter.indexOfKey(key)
         if (index >= 0) {
@@ -698,20 +697,16 @@ class RssSourceEditActivity :
     }
 
     private fun initView() {
-        tabLayoutView.addTab(tabLayoutView.newTab().apply {
-            setText(R.string.source_tab_base)
-        })
-        tabLayoutView.addTab(tabLayoutView.newTab().apply {
-            setText(R.string.source_tab_start)
-        })
-        tabLayoutView.addTab(tabLayoutView.newTab().apply {
-            setText(R.string.source_tab_list)
-        })
-        tabLayoutView.addTab(tabLayoutView.newTab().apply {
-            setText(R.string.source_tab_web_view)
-        })
-        // WebView 保留英文规范大小写（TabLayout 默认会强制全大写）
-        tabLayoutView.applyNoCapsTabLabels()
+        // R14（2026-12-14）：Tab 归一 —— AppTabStrip 只吃「标签文本列表」；Compose 文本不强制全大写，
+        // 故原 `applyNoCapsTabLabels()`（为 Material TabLayout 的 allCaps 打补丁）随之退役。
+        tabLayoutView.setItems(
+            listOf(
+                R.string.source_tab_base,
+                R.string.source_tab_start,
+                R.string.source_tab_list,
+                R.string.source_tab_web_view,
+            ).map(::getString)
+        )
         recyclerView.setEdgeEffectColor(primaryColor)
         val createSpanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
             override fun getSpanSize(position: Int): Int = when (adapter.getItemViewType(position)) {
@@ -739,21 +734,8 @@ class RssSourceEditActivity :
                 newFocus.postDelayed({ sendText("") }, 120)
             }
         }
-        tabLayoutView.setBackgroundColor(backgroundColor)
-        tabLayoutView.setSelectedTabIndicatorColor(accentColor)
-        tabLayoutView.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-            override fun onTabReselected(tab: TabLayout.Tab?) {
-
-            }
-
-            override fun onTabUnselected(tab: TabLayout.Tab?) {
-
-            }
-
-            override fun onTabSelected(tab: TabLayout.Tab?) {
-                setEditEntities(tab?.position)
-            }
-        })
+        // R14：AppTabStrip 无底色/指示器可覆写（选中即实心胶囊），只保留选中回调
+        tabLayoutView.onSelected = { setEditEntities(it) }
         // 监听源类型切换：type=2 为视频源，刷新 Adapter 以显示/隐藏 textVideoOnly 项
         spType.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -825,6 +807,8 @@ class RssSourceEditActivity :
             add(EditEntity("variableComment", rs.variableComment, R.string.variable_comment))
             add(EditEntity("concurrentRate", rs.concurrentRate, R.string.concurrent_rate))
             add(EditEntity("parseConcurrency", if (rs.parseConcurrency > 0) rs.parseConcurrency.toString() else "", R.string.source_parse_concurrency))
+            // R24.8：定时刷新间隔（小时，0=关闭）；与既有 lastUpdateTime（规则版本时间）无关
+            add(EditEntity("updateInterval", rs.updateInterval.toString(), R.string.rss_update_interval_label))
             add(EditEntity("jsLib", rs.jsLib, "jsLib"))
         }
         startEntities.clear()
@@ -878,6 +862,15 @@ class RssSourceEditActivity :
                     EditEntity.ViewType.checkBox
                 )
             )
+            // R24.8：有新文章时是否汇总提醒（默认 false；仅后台刷新到新增时生效）
+            add(
+                EditEntity(
+                    "notifyNew",
+                    rs.notifyNew.toString(),
+                    R.string.rss_notify_new_label,
+                    EditEntity.ViewType.checkBox
+                )
+            )
             add(EditEntity("ruleContent", rs.ruleContent, R.string.r_content))
             add(EditEntity("ruleRoutes", rs.ruleRoutes, R.string.r_routes, EditEntity.ViewType.textVideoOnly))
             add(EditEntity("ruleEpisodes", rs.ruleEpisodes, R.string.r_episodes, EditEntity.ViewType.textVideoOnly))
@@ -893,7 +886,7 @@ class RssSourceEditActivity :
                 )
             )
         }
-        tabLayoutView.selectTab(tabLayoutView.getTabAt(0))
+        tabLayoutView.setSelectedIndex(0)
         setEditEntities(0)
     }
 
@@ -925,6 +918,11 @@ class RssSourceEditActivity :
                 "concurrentRate" -> source.concurrentRate = it.value
                 "parseConcurrency" -> source.parseConcurrency =
                     it.value?.toIntOrNull()?.coerceIn(0, 20) ?: 0
+                // R24.8：定时刷新小时数（0=关闭；1..168 钳制，非法输入回退 0）
+                "updateInterval" -> source.updateInterval =
+                    io.legado.app.service.kernel.RssUpdatePolicy.normalizeIntervalHours(
+                        it.value?.toIntOrNull() ?: 0
+                    )
                 "searchUrl" -> source.searchUrl = it.value
                 "sortUrl" -> source.sortUrl = it.value
                 "jsLib" -> source.jsLib = it.value
@@ -969,6 +967,7 @@ class RssSourceEditActivity :
                 "loadWithBaseUrl" -> source.loadWithBaseUrl = it.value.isTrue()
                 "showWebLog" -> source.showWebLog = it.value.isTrue()
                 "cacheFirst" -> source.cacheFirst = it.value.isTrue()
+                "notifyNew" -> source.notifyNew = it.value.isTrue()
                 "ruleContent" -> source.ruleContent =
                     viewModel.ruleComplete(it.value, source.ruleArticles)
 

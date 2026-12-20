@@ -27,6 +27,8 @@ setlocal EnableDelayedExpansion
 ::    build-legado.bat                          (test package, default)
 ::    build-legado.bat release                  (release package, default)
 ::    build-legado.bat debug - 3.26.082918     (test package with explicit version, 与正式包版本对齐)
+::    build-legado.bat tv                       (TV 测试包 assembleTvDebug → output/apk/tv-test/)
+::    build-legado.bat tv release 3.26.082918   (TV 正式包 assembleTvRelease → output/apk/tv-release/)
 ::    build-legado.bat clean
 :: ============================================================
 
@@ -43,23 +45,33 @@ if /i "%~1"=="clean" goto DO_CLEAN
 if /i "%~1"=="daemon-stop" goto DO_DAEMON_STOP
 
 :: Parse build type
+:: 2026-12-08 TV 版：支持 `build-legado.bat tv [debug|release|full] [version]`
+set "TV_BUILD=0"
+set "ARG_BUILD=%~1"
+set "ARG_VERSION=%~2"
+if /i "%~1"=="tv" (
+    set "TV_BUILD=1"
+    set "ARG_BUILD=%~2"
+    set "ARG_VERSION=%~3"
+    if "%~2"=="" set "ARG_BUILD=debug"
+)
 set "BUILD_TYPE=debug"
-if /i "%~1"=="release" set "BUILD_TYPE=release"
-if /i "%~1"=="-r" set "BUILD_TYPE=release"
+if /i "%ARG_BUILD%"=="release" set "BUILD_TYPE=release"
+if /i "%ARG_BUILD%"=="-r" set "BUILD_TYPE=release"
 
 :: 构建档位（2026-12-03）：debug 默认 fast（本地迭代），full=完整 R8（交付/发版）。
 :: 发版链路 publish_release.py 显式置 LEGADO_BUILD_PROFILE=full，保证包体积口径不变。
 set "BUILD_PROFILE=fast"
 if /i "%LEGADO_BUILD_PROFILE%"=="full" set "BUILD_PROFILE=full"
 if /i "%LEGADO_BUILD_PROFILE%"=="fast" set "BUILD_PROFILE=fast"
-if /i "%~1"=="full" set "BUILD_PROFILE=full"
+if /i "%ARG_BUILD%"=="full" set "BUILD_PROFILE=full"
 if "%LEGADO_FAST_BUILD%"=="1" set "BUILD_PROFILE=fast"
 if "%LEGADO_FAST_BUILD%"=="0" set "BUILD_PROFILE=full"
 if "%BUILD_TYPE%"=="release" set "BUILD_PROFILE=full"
 
 :: Parse explicit version (2nd arg, e.g. 3.26.082918) - 保证双包同版本发版
 set "APP_VERSION="
-if not "%~2"=="" set "APP_VERSION=%~2"
+if not "%ARG_VERSION%"=="" set "APP_VERSION=%ARG_VERSION%"
 
 :: ABI 渠道（offline-tts-llm-productization 1.5 / S1 单 ABI 分包，2026-11-03）
 :: 用法：set LEGADO_ABI=arm64|x86_64|arm32|both 再调用本脚本（build_and_smoke.py 会按设备 ABI 自动设置）。
@@ -69,10 +81,13 @@ set "ABI_TARGET=%LEGADO_ABI%"
 if "%ABI_TARGET%"=="" (
     if "%BUILD_TYPE%"=="release" (set "ABI_TARGET=both") else (set "ABI_TARGET=arm64")
 )
+:: TV：MiTV4 需 armeabi-v7a ⇒ tvDebug 默认也走双 ABI（真实 ABI 由 build.gradle 的 TV 分支决定）
+if "%TV_BUILD%"=="1" if "%ABI_TARGET%"=="arm64" set "ABI_TARGET=both"
 echo   ABI target : %ABI_TARGET%
 
-:: Final applicationId（2026-09-23 取消共存包，仅 io.legado.miss.app）
+:: Final applicationId（2026-09-23 取消共存包，仅 io.legado.miss.app；TV 追加 .tv）
 set "FINAL_APP_ID=%DEFAULT_APP_ID%"
+if "%TV_BUILD%"=="1" set "FINAL_APP_ID=%DEFAULT_APP_ID%.tv"
 
 echo ============================================================
 echo   Legado APK Builder
@@ -187,6 +202,10 @@ set HEAP_ARGS=-Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx6g -Xms256m -XX:MaxMe
 
 set "BUILD_TASK=assembleAppDebug"
 if "%BUILD_TYPE%"=="release" set "BUILD_TASK=assembleAppRelease"
+if "%TV_BUILD%"=="1" (
+    set "BUILD_TASK=assembleTvDebug"
+    if "%BUILD_TYPE%"=="release" set "BUILD_TASK=assembleTvRelease"
+)
 
 :: 本地迭代快速模式（2026-12-03 起 debug 默认开启）：
 ::   fast = -PdebugNoMinify=true，跳过测试包 R8/shrinkResources；minify 关闭后 lintVital 不再创建，
@@ -272,7 +291,16 @@ if "%BUILD_TYPE%"=="debug" (
     )
 )
 set "DIST_DIR=%PROJECT_DIR%\output\apk\%APK_SUBDIR%"
+:: TV 产物独立子目录：tv-test / tv-release（发布链路只扫 tv-release，互不污染）
+:: 注意：块内必须用 !APK_SUBDIR! 延迟展开——%APK_SUBDIR% 在整块解析时即展开为块外的旧值(relase/test)，
+:: 实测导致 TV 包被错拷到 output\apk\{release|test}，发布链路扫描 tv-release 落空（2026-12-09 修复）
+if "%TV_BUILD%"=="1" (
+    set "APK_SUBDIR=tv-test"
+    if "%BUILD_TYPE%"=="release" set "APK_SUBDIR=tv-release"
+    set "DIST_DIR=%PROJECT_DIR%\output\apk\!APK_SUBDIR!"
+)
 set "APK_BUILD_DIR=%APK_OUTPUT_DIR%\app\%BUILD_TYPE%"
+if "%TV_BUILD%"=="1" set "APK_BUILD_DIR=%APK_OUTPUT_DIR%\tv\%BUILD_TYPE%"
 if not exist "%DIST_DIR%" mkdir "%DIST_DIR%"
 
 for %%f in ("%APK_BUILD_DIR%\*.apk") do (

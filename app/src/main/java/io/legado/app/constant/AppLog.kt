@@ -43,7 +43,7 @@ object AppLog {
     const val TAG_NETWORK_LOG = "HttpLog"               // B4 网络日志（HttpLog 复用）
     const val TAG_SEARCH_STORAGE = "SearchStorage"      // B5 搜索存储上限
     const val TAG_BOOK_ORIGIN_MIGRATE = "BookOriginMigrate" // B6 书源 URL 迁移
-    const val TAG_SOURCE_RECYCLE_BIN = "SourceRecycleBin"   // B7 规则回收站
+    const val TAG_SOURCE_RECYCLE_BIN = "SourceRecycleBin"   // B7 回收站
     const val TAG_SPECIAL_CONTENT = "SpecialContent"    // B8 特殊内容保护
     const val TAG_SHELF_PROGRESS = "ShelfProgress"      // B9 书架阅读进度
     const val TAG_MEMORY_PRESSURE = "MemoryPressure"    // B13 内存压力监控

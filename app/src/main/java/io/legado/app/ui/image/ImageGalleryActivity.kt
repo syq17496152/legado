@@ -174,17 +174,11 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
     /** 任务条自动消退任务（重复刷新时先取消上一个，避免提前消退） */
     private var refreshDismissRunnable: Runnable? = null
 
-    // ==================== Phase 3.4: 智能预加载（滚动速度判断） ====================
-    /** 上次滚动时间戳（用于计算滚动速度） */
-    private var lastScrollTime = 0L
-    /** 上次滚动 Y 偏移（用于计算滚动速度） */
-    private var lastScrollDy = 0
-    /** 滚动速度阈值（px/ms，超过此值视为快速滚动，跳过预加载） */
-    private val scrollSpeedThreshold = 2.0f
-    /** 预加载去抖延迟（ms，停止滚动后延迟触发预加载） */
-    private val preloadDebounceMs = 150L
-    /** 预加载待执行任务（用于去抖） */
-    private var preloadRunnable: Runnable? = null
+    // ==================== 分页门控 & 视口预取（rss-image-canvas-rehab） ====================
+    /** 是否发生过真实用户滚动（仅真实滚动才允许触发下一篇加载，杜绝默认连锁加载到末尾） */
+    private var hasUserScrolled = false
+    /** 视口预取器（RecyclerViewPreloader，随 RecyclerView 生命周期） */
+    private var recyclerViewPreloader: com.bumptech.glide.integration.recyclerview.RecyclerViewPreloader<Any>? = null
 
     // ==================== 方案A：WebView 预热（Cloudflare 防护） ====================
     /** 待预热的图片 CDN 域名队列（V4 AD-05：复用源码现有字段，串行预热） */
@@ -203,18 +197,6 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
      * 导致重新布局。此处兜底：首次插入后强制滚动到第一张图片。
      */
     private var isInitialScrollDone = false
-
-    /**
-     * I-P0-2: 降级预热待重载映射（域名 → 待重载 position 集合）
-     *
-     * 流程：onWebViewFallback 登记 position → 预热完成(onPageFinished)/5s超时 →
-     * triggerFallbackReload 取出集合并 remove → canvasAdapter.markPreheatReload 触发
-     * re-bind（bypass failUrl + skipMemory 强制重新拉取，此时 CookieManager 已 flush，
-     * enabledCookieJar 可携 WebView cookies）。
-     *
-     * 一个域名可能有多张 403 图，故 value 为 Set；remove 语义保证只触发一次（幂等）。
-     */
-    private val pendingFallbackReload = mutableMapOf<String, MutableSet<Int>>()
 
     /** 选择图片保存目录 */
     private val selectImageDir = registerForActivityResult(HandleFileContract()) {
@@ -449,6 +431,8 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         )
         setBackgroundColor(Color.BLACK)
+        // 预布局左右相邻页：配合统一缓存键，切页首帧更快可见
+        offscreenPageLimit = 1
         visibility = View.GONE
     }
 
@@ -607,7 +591,8 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
         // 复位画布数据源（修复重复追加）+ 允许重新执行「首次插入后回到顶部」
         ImagePlay.clearImageCanvasState()
         isInitialScrollDone = false
-        canvasAdapter?.notifyDataSetChanged()
+        hasUserScrolled = false
+        canvasAdapter?.onDataReset()
         // 任务条：进行中
         isRefreshing = true
         refreshDismissRunnable?.let { binding.root.removeCallbacks(it) }
@@ -643,94 +628,25 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
      * - OnScrollListener：快速滚动暂停 Glide（AD-08）
      */
     private fun initRecyclerView() {
-        // V3 B-7：onItemClick 回调中传递 listPosition + sharedView，由 Activity 启动 ImageDetailActivity
-        // V4 6.1.3-6.1.5：添加 onWebViewFallback + onWebModeFallback 降级3/4 回调
+        // 重构（rss-image-canvas-rehab）：静态 ImageView + Glide 采样 + 长图分片；
+        // 列表内不再自动触发 WebView 预热/网页模式弹窗（收敛为逐项失败+重试 + 顶部手动网页模式入口）。
         canvasAdapter = ImageCanvasAdapter(
             onItemClick = { listPosition, sharedView ->
                 onCanvasItemClick(listPosition, sharedView)
             },
+            onItemLongClick = { url -> showImageActionMenu(url) },
             onRetryClick = {
-                // V-004-P0-ImageRetry: 修复重试按钮无效（铁证：004 日志 19:01:14 进入 16 秒退出，重试无效）
-                // 根因：onRetryClick 原调用 loadNextArticle，但首次加载失败时 loadedArticleIndices 空，
-                // loadNextArticle 检查 maxOrNull()=null 直接 return，重试按钮无效
-                // 方案：检查 loadedArticleIndices 是否空，空则调用 loadInitialArticle（重试首次加载），非空调用 loadNextArticle
-                AppLog.putDebugWithTag(AppLog.TAG_IMAGE_CANVAS, "onRetryClick: retry, loadedArticleIndicesEmpty=${ImagePlay.loadedArticleIndices.isEmpty()}", level = AppLog.Level.INFO)
+                // 首次加载失败时 loadedArticleIndices 为空 ⇒ 重试首篇；否则续加载下一篇
+                AppLog.putDebugWithTag(
+                    AppLog.TAG_IMAGE_CANVAS,
+                    "onRetryClick: retry, loadedEmpty=${ImagePlay.loadedArticleIndices.isEmpty()}",
+                    level = AppLog.Level.INFO
+                )
                 if (ImagePlay.loadedArticleIndices.isEmpty()) {
                     viewModel.loadInitialArticle()
                 } else {
                     viewModel.loadNextArticle()
                 }
-            },
-            onWebViewFallback = { url, position ->
-                // 降级3: WebView 即时预热（V4 6.1.3）
-                // I-P0-2 修复：本回调源自 Glide RequestListener（工作线程），
-                // WebView.loadUrl 必须 UI 线程——原实现直接调用，异常被 runCatching 吞掉，
-                // 预热从未执行（86 张 403 降级链断裂的直接根因）。
-                AppLog.putDebugWithTag(
-                    AppLog.TAG_IMAGE_CANVAS,
-                    "ImageFallback: webview preheat request position=$position url=/path/${url.hashCode()}",
-                    level = AppLog.Level.INFO
-                )
-                runOnUiThread {
-                    if (isDestroyed || isFinishing) return@runOnUiThread
-                    kotlin.runCatching {
-                        // 登记 position → 域名映射，预热完成/超时后统一触发重载
-                        val domain = kotlin.runCatching { NetworkUtils.getSubDomain(url) }.getOrNull()
-                        if (domain != null) {
-                            pendingFallbackReload[domain]?.add(position)
-                                ?: pendingFallbackReload.put(domain, mutableSetOf(position))
-                        }
-                        preheatWebView.loadUrl(url)
-                        AppLog.putDebugWithTag(
-                            AppLog.TAG_IMAGE_CANVAS,
-                            "ImageFallback: webview preheat start, domain=***, position=$position",
-                            level = AppLog.Level.INFO
-                        )
-                        // 5s 超时兜底：onPageFinished 未触发也执行重载（弱网/WebView 卡住场景）
-                        preheatWebView.postDelayed({
-                            if (!isDestroyed && !isFinishing) {
-                                triggerFallbackReload(domain)
-                            }
-                        }, 5000)
-                    }.onFailure { e ->
-                        AppLog.putDebugWithTag(
-                            AppLog.TAG_IMAGE_CANVAS,
-                            "onWebViewFallback failed: ${e.message}",
-                            level = AppLog.Level.ERROR
-                        )
-                    }
-                }
-            },
-            onWebModeFallback = { articleIndex ->
-                // 降级4: 网页模式回退（V4 6.1.4 + 7.2.2 改为 alert DSL）
-                // 弹出 alert DSL 询问用户是否切换到网页模式
-                AppLog.putDebugWithTag(
-                    AppLog.TAG_IMAGE_CANVAS,
-                    "onWebModeFallback: prompt user articleIndex=$articleIndex",
-                    level = AppLog.Level.INFO
-                )
-                showComposeConfirmDialog(
-                    title = "图片加载失败",
-                    message = "已尝试所有自动恢复方案仍无法加载图片，是否切换到网页模式查看？",
-                    positiveText = "切换网页模式",
-                    negativeText = "取消",
-                    onPositive = {
-                        AppLog.putDebugWithTag(
-                            AppLog.TAG_IMAGE_CANVAS,
-                            "onWebModeFallback: user confirm switch to ReadRssActivity articleIndex=$articleIndex",
-                            level = AppLog.Level.INFO
-                        )
-                        // 跳转 ReadRssActivity（网页模式）
-                        val article = ImagePlay.rssArticles?.getOrNull(articleIndex)
-                        if (article != null) {
-                            val intent = Intent(this@ImageGalleryActivity, io.legado.app.ui.rss.read.ReadRssActivity::class.java).apply {
-                                putExtra("articleIndex", articleIndex)
-                            }
-                            startActivity(intent)
-                            finish()
-                        }
-                    }
-                )
             },
             // F179：长画布失败点在最底部，footer 提供原地「返回顶部」逃生口
             onBackToTop = { recyclerView.smoothScrollToPosition(0) }
@@ -746,27 +662,33 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
             // AD-13: 允许动态高度（图片高度自适应）
             setHasFixedSize(false)
 
-            // AD-04: 滚动监听触发分页加载 + 快速滚动暂停 Glide + Phase 3.4 智能预加载
+            // UX-5：RecyclerViewPreloader 视口预取（张数 min(漫画预下载,4)，长图分片项由适配器跳过）
+            val preloadCount = minOf(io.legado.app.help.config.AppConfig.mangaPreDownloadNum, 4)
+                .coerceAtLeast(1)
+            val sizeProvider = com.bumptech.glide.util.FixedPreloadSizeProvider<Any>(
+                resources.displayMetrics.widthPixels,
+                com.bumptech.glide.request.target.Target.SIZE_ORIGINAL
+            )
+            recyclerViewPreloader = com.bumptech.glide.integration.recyclerview.RecyclerViewPreloader(
+                com.bumptech.glide.Glide.with(this@ImageGalleryActivity),
+                canvasAdapter!!,
+                sizeProvider,
+                preloadCount
+            )
+            recyclerViewPreloader?.let { addOnScrollListener(it) }
+
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                    // 缺陷修复（2026-09-25，CE 5.2 第 9 页顺手修）：原实参为 `(recyclerView, dy, dy)`
-                    // ⇒ dx 被误写成 dy；基类实现为空故无可见影响，但属真实签名误传，改为正确传参。
                     super.onScrolled(recyclerView, dx, dy)
-                    // 修复（image-canvas-3fix-20260728 Q1修复3）：首次插入未完成时禁用 loadNextArticle
-                    // 根因：首次插入 24 项后 80ms 触发 loadNextArticle（铁证：008 日志 L107），
-                    // loadNextArticle 加载下一篇并插入，破坏初始滚动定位。
-                    // 修复：isInitialScrollDone=true 后才允许触发 loadNextArticle，
-                    // 确保初始滚动定位稳定。
-                    if (!isInitialScrollDone) {
-                        return
-                    }
                     val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
+                    // 首屏定位未完成前不处理分页/页码
+                    if (!isInitialScrollDone) return
+                    updateCanvasPageIndex(layoutManager)
+                    // 分页门控：必须真实用户滚动过，才允许触发下一篇（杜绝默认连锁加载到末尾）
+                    if (!hasUserScrolled) return
                     val totalItemCount = layoutManager.itemCount
                     val lastVisible = layoutManager.findLastVisibleItemPosition()
-                    // 更新右下角画布页码悬浮（当前文章图片索引/总数）
-                    updateCanvasPageIndex(layoutManager)
                     val remaining = totalItemCount - lastVisible
-                    // AD-04: 剩余项数 ≤ 阈值时触发下一篇加载
                     if (remaining <= ImageCanvasAdapter.PAGINATION_THRESHOLD) {
                         AppLog.putDebugWithTag(
                             AppLog.TAG_IMAGE_CANVAS,
@@ -775,59 +697,23 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
                         )
                         viewModel.loadNextArticle()
                     }
-
-                    // ==================== Phase 3.4: 智能预加载（滚动速度判断） ====================
-                    val currentTime = System.currentTimeMillis()
-                    val timeDelta = currentTime - lastScrollTime
-                    // 计算滚动速度（px/ms）
-                    val scrollSpeed = if (timeDelta > 0) {
-                        kotlin.math.abs(dy).toFloat() / timeDelta.toFloat()
-                    } else {
-                        0f
-                    }
-                    lastScrollTime = currentTime
-                    lastScrollDy = dy
-
-                    // 快速滚动时跳过预加载（避免浪费带宽）
-                    if (scrollSpeed > scrollSpeedThreshold) {
-                        // 取消待执行的预加载任务
-                        preloadRunnable?.let { recyclerView.removeCallbacks(it) }
-                        preloadRunnable = null
-                        AppLog.putDebugWithTag(
-                            AppLog.TAG_IMAGE_CANVAS,
-                            "Scroll: fast scroll skip preload speed=${"%.2f".format(scrollSpeed)}px/ms dy=$dy",
-                            level = AppLog.Level.INFO
-                        )
-                        return
-                    }
-
-                    // 慢速/停止时：去抖延迟触发预加载
-                    preloadRunnable?.let { recyclerView.removeCallbacks(it) }
-                    preloadRunnable = Runnable {
-                        // 预加载当前可见位置前后各 1 张图片
-                        canvasAdapter?.preloadAround(lastVisible, range = 1)
-                    }
-                    recyclerView.postDelayed(preloadRunnable, preloadDebounceMs)
                 }
 
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     super.onScrollStateChanged(recyclerView, newState)
-                    // AD-08: 快速滚动时暂停 Glide 加载，停止后恢复
-                    // Bug-fix 2026-07-26: Activity 销毁过程中（onDetachedFromWindow→stopScroll→onScrollStateChanged）
-                    // 调用 Glide.with(activity) 会抛 IllegalArgumentException: destroyed activity
-                    // 必须检查 isDestroyed 跳过（铁证：crash-2026-07-26-21-52-34.log）
                     if (isDestroyed || isFinishing) return
                     when (newState) {
                         RecyclerView.SCROLL_STATE_DRAGGING -> {
+                            hasUserScrolled = true
                             com.bumptech.glide.Glide.with(this@ImageGalleryActivity).pauseRequests()
                         }
+
+                        RecyclerView.SCROLL_STATE_SETTLING -> {
+                            hasUserScrolled = true
+                        }
+
                         RecyclerView.SCROLL_STATE_IDLE -> {
                             com.bumptech.glide.Glide.with(this@ImageGalleryActivity).resumeRequests()
-                            // Phase 3.4: 滚动停止时立即触发预加载（无需去抖）
-                            val layoutManager = recyclerView.layoutManager as? LinearLayoutManager
-                            val lastVisible = layoutManager?.findLastVisibleItemPosition() ?: return
-                            preloadRunnable?.let { recyclerView.removeCallbacks(it) }
-                            canvasAdapter?.preloadAround(lastVisible, range = 1)
                         }
                     }
                 }
@@ -1149,30 +1035,22 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
                 "observeNewItems: notifyItemRangeInserted startPos=$startPos itemCount=$itemCount",
                 level = AppLog.Level.INFO
             )
-            canvasAdapter?.notifyItemRangeInserted(startPos, itemCount)
-            // 修复（image-canvas-3fix-20260728 Q1修复2）：首次插入后滚动到第一张图片（布局完成后执行）
-            // 根因：原 post 在布局完成前执行被后续布局覆盖（铁证：008 日志 L107 lastVisible=24，
-            // 80ms 后触发 loadNextArticle，scrollToPosition(0) 未生效或被覆盖）。
-            // 修复：使用 OnGlobalLayoutListener 等待 RecyclerView 完成布局后执行 scrollToPosition(0)，
-            // 此时高度已测量，滚动定位准确且不会被布局过程覆盖。
+            // 由适配器按自身显示行旧长度计算插入起点（长图分片后 列表位置≠快照位置）
+            canvasAdapter?.onItemsAppended()
+            // 首屏：布局完成后可靠定位到第一张图（scrollToPositionWithOffset 比 scrollToPosition 稳）
             if (!isInitialScrollDone && startPos == 0 && itemCount > 0) {
-                isInitialScrollDone = true
-                recyclerView.viewTreeObserver.addOnGlobalLayoutListener(
-                    object : ViewTreeObserver.OnGlobalLayoutListener {
-                        override fun onGlobalLayout() {
-                            recyclerView.viewTreeObserver.removeOnGlobalLayoutListener(this)
-                            recyclerView.scrollToPosition(0)
-                            AppLog.putDebugWithTag(
-                                AppLog.TAG_IMAGE_CANVAS,
-                                "observeNewItems: initial scroll to position 0 (after layout)",
-                                level = AppLog.Level.INFO
-                            )
-                            // 初始滚动完成后更新页码
-                            val lm = recyclerView.layoutManager as? LinearLayoutManager
-                            if (lm != null) updateCanvasPageIndex(lm)
-                        }
-                    }
-                )
+                recyclerView.post {
+                    if (isDestroyed || isFinishing) return@post
+                    val lm = recyclerView.layoutManager as? LinearLayoutManager
+                    lm?.scrollToPositionWithOffset(0, 0)
+                    isInitialScrollDone = true
+                    AppLog.putDebugWithTag(
+                        AppLog.TAG_IMAGE_CANVAS,
+                        "observeNewItems: initial scroll to 0",
+                        level = AppLog.Level.INFO
+                    )
+                    lm?.let { updateCanvasPageIndex(it) }
+                }
             }
         }
     }
@@ -1189,60 +1067,25 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
      * - 显示 "{当前文章内索引+1} / {当前文章图片总数}"
      */
     private fun updateCanvasPageIndex(layoutManager: LinearLayoutManager) {
-        val snapshot = ImagePlay.allImageUrls.value
-        if (snapshot.isEmpty()) {
+        val first = layoutManager.findFirstVisibleItemPosition()
+        val last = layoutManager.findLastVisibleItemPosition()
+        if (first == RecyclerView.NO_POSITION) {
             canvasPageIndexVisible = false
             return
         }
-        val firstVisiblePos = layoutManager.findFirstVisibleItemPosition()
-        if (firstVisiblePos == RecyclerView.NO_POSITION || firstVisiblePos >= snapshot.size) {
-            canvasPageIndexVisible = false
-            return
+        // 找到第一个可见的图片行（跳过分隔符/分片），用适配器映射取页码元数据
+        var meta: ImageCanvasAdapter.PageMeta? = null
+        var pos = first
+        while (pos >= 0 && pos <= last) {
+            meta = canvasAdapter?.pageMetaAtRow(pos)
+            if (meta != null) break
+            pos++
         }
-        // 找到第一个可见的 ImageItem（跳过 ArticleDivider）
-        var currentPos = firstVisiblePos
-        var currentItem: ImageCanvasItem.ImageItem? = null
-        while (currentPos <= layoutManager.findLastVisibleItemPosition() && currentPos < snapshot.size) {
-            val item = snapshot[currentPos]
-            if (item is ImageCanvasItem.ImageItem) {
-                currentItem = item
-                break
-            }
-            currentPos++
-        }
-        if (currentItem == null) {
-            canvasPageIndexVisible = false
-            return
-        }
-        val articleIndex = currentItem.articleIndex
-        // 计算该 articleIndex 的图片总数和当前图片在该 articleIndex 内的索引
-        var articleTotal = 0
-        var currentIndexInArticle = 0
-        for (i in 0..currentPos) {
-            val item = snapshot[i]
-            if (item is ImageCanvasItem.ImageItem && item.articleIndex == articleIndex) {
-                articleTotal++
-                if (i < currentPos) {
-                    currentIndexInArticle++
-                }
-            }
-        }
-        // 补全后续同 articleIndex 的图片数（currentPos 之后可能还有同 articleIndex 的图片）
-        for (i in (currentPos + 1) until snapshot.size) {
-            val item = snapshot[i]
-            if (item is ImageCanvasItem.ImageItem && item.articleIndex == articleIndex) {
-                articleTotal++
-            } else if (item is ImageCanvasItem.ArticleDivider) {
-                // 遇到下一个文章的分隔符，停止计数
-                break
-            }
-        }
-        if (articleTotal <= 1) {
-            // 单图时隐藏页码
+        if (meta == null || meta.totalInArticle <= 1) {
             canvasPageIndexVisible = false
         } else {
             canvasPageIndexVisible = true
-            canvasPageIndexText = "${currentIndexInArticle + 1} / $articleTotal"
+            canvasPageIndexText = "${meta.indexInArticle + 1} / ${meta.totalInArticle}"
         }
     }
 
@@ -1283,9 +1126,6 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
                     "Preheat: domain completed preheatedCount=${preheatedDomains.size} remaining=${pendingPreheatDomains.size}",
                     level = AppLog.Level.INFO
                 )
-                // I-P0-2: 降级预热完成触发待重载 position（cookies 已 flush，可携 WebView cookies 重新拉取）
-                // 与 onWebViewFallback 的 5s 超时兜底幂等（remove 语义，先触发者生效）
-                triggerFallbackReload(domain)
                 // V4 AD-05: 串行触发下一个域名
                 processNextPreheat()
             }
@@ -1351,27 +1191,6 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
         preheatWebView.loadUrl(preheatUrl)
     }
 
-    /**
-     * I-P0-2: 触发降级预热完成后的图片重载
-     *
-     * 调用时机（两处，幂等——remove 语义先触发者生效，后到者取 null 直接 return）：
-     * 1. onPageFinished 正常完成（cookies 已 flush）
-     * 2. onWebViewFallback 的 5s 超时兜底（弱网/WebView 卡住，onPageFinished 未触发）
-     *
-     * @param domain 预热完成的域名（null/blank 时防御性跳过）
-     */
-    private fun triggerFallbackReload(domain: String?) {
-        if (domain.isNullOrBlank()) return
-        val positions = pendingFallbackReload.remove(domain) ?: return
-        if (positions.isEmpty()) return
-        AppLog.putDebugWithTag(
-            AppLog.TAG_IMAGE_CANVAS,
-            "ImageFallback: trigger reload positionCount=${positions.size} positions=${positions.sorted()}",
-            level = AppLog.Level.INFO
-        )
-        canvasAdapter?.markPreheatReload(positions)
-    }
-
     // ==================== 私有方法 ====================
 
     /**
@@ -1400,9 +1219,6 @@ class ImageGalleryActivity : VMBaseActivity<ViewBinding, ImageCanvasViewModel>()
 
     override fun onDestroy() {
         super.onDestroy()
-        // Phase 3.4: 清理预加载任务（避免 Activity 销毁后执行）
-        preloadRunnable?.let { recyclerView.removeCallbacks(it) }
-        preloadRunnable = null
         // F179: 清理任务条自动消退任务
         refreshDismissRunnable?.let { binding.root.removeCallbacks(it) }
         refreshDismissRunnable = null

@@ -75,6 +75,11 @@ class CoverImageView @JvmOverloads constructor(
         }
     }
     // S3: Compose 组件库封面风格枚举（由 ui/widget/compose 使用，含圆角/阴影参数）
+    //
+    // P2 4.14 / D11：圆角与阴影**收敛为 2 档**（`layout-grid.md`：列表/网格 8dp、详情 16dp；
+    // `frontend-ui-spec.md` G9：阴影 2 档、无描边）。改前 7 风格各有 7/8/10/12 四档圆角与
+    // 0/1/1.5/2/5/6 六档阴影 ⇒ 同一张封面在不同页面「长相不同」（ui-audit-inventory D6）。
+    // 现统一：列表族（FLAT/COMPACT/LIST/GRID）= 8dp/0dp，详情族（DETAIL/PREVIEW）= 16dp/4dp。
     enum class CoverStyle(
         val radiusDp: Float,
         val elevationDp: Float,
@@ -82,11 +87,11 @@ class CoverImageView @JvmOverloads constructor(
         val strokeAlpha: Float
     ) {
         FLAT(8f, 0f, 0f, 0f),
-        COMPACT(7f, 1f, 0f, 0f),
-        LIST(8f, 1.5f, 0f, 0f),
-        GRID(8f, 2f, 0f, 0f),
-        DETAIL(12f, 5f, 0f, 0f),
-        PREVIEW(10f, 6f, 0f, 0f)
+        COMPACT(8f, 0f, 0f, 0f),
+        LIST(8f, 0f, 0f, 0f),
+        GRID(8f, 0f, 0f, 0f),
+        DETAIL(16f, 4f, 0f, 0f),
+        PREVIEW(16f, 4f, 0f, 0f)
     }
 
     private var viewWidth: Float = 0f

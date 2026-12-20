@@ -37,6 +37,8 @@ import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.help.config.ShareNoteTemplateManager
 import io.legado.app.help.glide.ImageLoader
+import io.legado.app.help.share.ShareEntry
+import io.legado.app.help.share.ShareLauncher
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.themeCardColorOrDefault
@@ -52,7 +54,6 @@ import io.legado.app.ui.book.read.config.ReaderTextAction
 import io.legado.app.ui.book.read.config.rememberReaderMenuDialogStyle
 import io.legado.app.ui.config.ShareNoteTemplateManageActivity
 import io.legado.app.utils.dpToPx
-import io.legado.app.utils.share
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
@@ -638,7 +639,8 @@ class ShareNotePreviewOverlay private constructor(
             }.onSuccess { file ->
                 if (isActiveRender(token)) {
                     runCatching {
-                        activity.share(file, "image/png")
+                        // R28.1：摘录图片卡片走统一入口（ShareEntry 载荷 + ShareLauncher 发起）
+                        ShareLauncher.share(activity, ShareEntry.forExcerpt(file, ""))
                     }.onFailure {
                         activity.toastOnUi(it.localizedMessage ?: activity.getString(R.string.can_not_share))
                     }

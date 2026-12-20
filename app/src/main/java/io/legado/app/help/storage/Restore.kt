@@ -53,6 +53,9 @@ import io.legado.app.help.config.ThemeConfig
 import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
 import io.legado.app.model.BookCover
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.tv.TvChannelConfig
+import io.legado.app.model.tv.TvChannelStore
+import io.legado.app.model.tv.TvChannelValidator
 import io.legado.app.ui.book.read.config.HighlightRuleStore
 import io.legado.app.utils.ACache
 import io.legado.app.utils.FileUtils
@@ -187,8 +190,26 @@ object Restore {
         return true
     }
 
-    private suspend fun restore(path: String) {
-        val aes = BackupAES()
+    /**
+     * TV 频道配置恢复（Phase 4.4）：`tv/channels.json` 按频道 id + 频道级 `updatedAt` 合并，
+     * 新者胜、单侧独有保留；写入仍走原子替换。包内缺失/损坏时跳过（不阻断整包恢复）。
+     */
+    internal suspend fun restoreTvChannels(path: String) {
+        val file = File(path, "tv/channels.json")
+        if (!file.isFile) return
+        val remote = runCatching {
+            GSON.fromJson(file.readText(), TvChannelConfig::class.java)
+        }.getOrNull() ?: run {
+            AppLog.put("TV 频道配置解析失败，已跳过（不中断恢复）")
+            return
+        }
+        val store = TvChannelStore(File(appCtx.filesDir, "tv/channels.json"))
+        val merged = TvChannelValidator.merge(store.load(), remote)
+            .copy(updatedAt = System.currentTimeMillis())
+        store.save(merged)
+    }
+
+    private suspend fun restore(path: String) {        val aes = BackupAES()
         fileToListT<Book>(path, "bookshelf.json")?.let {
             it.forEach { book ->
                 book.upType()
@@ -274,6 +295,9 @@ object Restore {
             // R18（B4）：写源入口 ④备份恢复（订阅源）
             SourceQueryCache.invalidate()
         }
+        // TV 版 V1（Phase 4.4）：频道配置恢复 —— 按频道 id + updatedAt 合并（REQ-20），
+        // 缺失该文件（旧包/未勾选）时静默跳过，不阻断整包恢复。
+        restoreTvChannels(path)
         fileToListT<RssStar>(path, "rssStar.json")?.let {
             withContext(IO) { appDb.rssStarDao.insert(*it.toTypedArray()) }
         }

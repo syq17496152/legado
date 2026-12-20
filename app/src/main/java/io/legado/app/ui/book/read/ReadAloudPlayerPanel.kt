@@ -2404,7 +2404,7 @@ internal fun ReadAloudCapsuleSurface(
             Box(contentAlignment = Alignment.Center) {
                 if (state.playbackBusy) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp,
                         color = Color.Black.copy(alpha = 0.72f),
                         trackColor = Color.Black.copy(alpha = 0.12f)
@@ -2996,7 +2996,7 @@ private fun RolePreviewList(
             ) {
                 if (state.roleStatusRunning) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp,
                         color = colors.accent
                     )

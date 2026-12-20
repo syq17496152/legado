@@ -56,7 +56,10 @@ object CacheManifestHelper {
     fun listManifests(cacheDirs: List<File>): List<CacheBookManifest> {
         return cacheDirs
             .asSequence()
-            .mapNotNull { read(File(it, MANIFEST_FILE_NAME)) }
+            .mapNotNull { dir ->
+                // ADR-02：扫描读路径走 mtime/size 缓存，避免每次进入全量解析大 manifest JSON
+                CacheScanCache.manifest(File(dir, MANIFEST_FILE_NAME)) { read(it) }
+            }
             .toList()
     }
 
@@ -140,6 +143,7 @@ object CacheManifestHelper {
         // 而该状态要等到这本书**下一次写入缓存**才会自愈（已完结的书永远不会）—— 用户侧表现为
         // 缓存包「无缓存可导出」且无任何报错。同目录 .tmp + rename，rename 失败退化覆盖写。
         writeAtomically(file, GSON.toJson(manifest))
+        CacheScanCache.invalidateManifest(file)
         return manifest
     }
 
@@ -157,13 +161,21 @@ object CacheManifestHelper {
     }
 
     fun delete(book: Book) {
-        manifestFile(book).delete()
+        val file = manifestFile(book)
+        file.delete()
+        CacheScanCache.invalidateManifest(file)
+        file.parentFile?.let { CacheScanCache.invalidateDir(it) }
     }
 
     fun delete(manifest: CacheBookManifest) {
         val folderName = manifest.folderName.takeIf { it.isNotBlank() }
             ?: toBook(manifest).getFolderName()
-        resolveManifestDeleteTarget(File(BookHelp.cachePath), folderName)?.delete()
+        val file = resolveManifestDeleteTarget(File(BookHelp.cachePath), folderName)
+        file?.delete()
+        if (file != null) {
+            CacheScanCache.invalidateManifest(file)
+            file.parentFile?.let { CacheScanCache.invalidateDir(it) }
+        }
     }
 
     /**

@@ -74,9 +74,22 @@ object ApiRouteBootstrap {
             // 第 5 轮 UX/IA 重构（IF-22 修复）：应用设置域补全 4 条（应用偏好读/写、设置检索、主题模式）
             // —— 同上，内核与 MCP 工具早已存在，此处只补 REST 投影；`HttpServer.kt` 仍零改动。
             *AppSettingsRoutes.routes,
+            // TV 变体专属路由（tv-client-20261207）：src/tv 的 TvRoutes 通过反射注入。
+            // 手机包（app flavor）不含该类的 class ⇒ 返回空数组，G-82「手机 0 TV 类」不受影响。
+            *tvRoutes(),
         )
         installed = true
     }
+
+    /**
+     * 反射加载 TV 变体路由（仅 tv flavor 的 classpath 存在 `io.legado.app.tv.web.TvRoutes`）。
+     * 加载失败（手机变体/类缺失）一律返回空数组，不阻断安装。
+     */
+    private fun tvRoutes(): Array<ApiRoute> = kotlin.runCatching {
+        val holder = Class.forName("io.legado.app.tv.web.TvRoutes")
+        val field = holder.getField("routes")
+        (field.get(null) as Array<*>).filterIsInstance<ApiRoute>().toTypedArray()
+    }.getOrDefault(emptyArray())
 
     /** 是否已安装（单测断言用）。 */
     val isInstalled: Boolean get() = installed

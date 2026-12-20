@@ -1,4 +1,4 @@
-package io.legado.app.ui.book.bookmark
+﻿package io.legado.app.ui.book.bookmark
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,14 +33,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.ui.widget.components.AppDropdownMenu
 import io.legado.app.ui.widget.components.EmptyStatePlaceholder
+import io.legado.app.ui.widget.components.ShelfListSkeleton
 import io.legado.app.ui.widget.components.GlassTopAppBar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.legado.app.ui.widget.components.GroupHeader
 import io.legado.app.ui.widget.components.MenuAction
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
@@ -58,13 +64,19 @@ fun AllBookmarkScreen(
     onExportMd: () -> Unit,
     onItemClick: (Bookmark) -> Unit,
     onItemLongClick: (Bookmark) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Rev3：首次加载中 → 骨架占位，空态后置。 */
+    loading: Boolean = false
 ) {
     var moreMenuVisible by remember { mutableStateOf(false) }
     var collapsedGroups by rememberSaveable { mutableStateOf(emptyList<String>()) }
 
-    val groups = remember(bookmarks) {
-        bookmarks.groupBy { with(it) { "$bookName($bookAuthor)" } }
+    // Rev3：分组 O(N) 聚合移出组合期主线程；null=计算中（骨架承接），保留上一帧 Map 避免更新闪烁
+    var groups by remember { mutableStateOf<Map<String, List<Bookmark>>?>(null) }
+    LaunchedEffect(bookmarks) {
+        groups = withContext(Dispatchers.Default) {
+            bookmarks.groupBy { with(it) { "$bookName($bookAuthor)" } }
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -90,9 +102,16 @@ fun AllBookmarkScreen(
                     )
                 }
             )
-            if (groups.isEmpty()) {
+            val grouped = groups
+            if ((loading && bookmarks.isEmpty()) || (grouped == null && bookmarks.isNotEmpty())) {
+                ShelfListSkeleton(
+                    compact = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (bookmarks.isEmpty()) {
                 EmptyStatePlaceholder(
-                    icon = Icons.Default.Bookmarks,
+                    // D8b：空态改用脚本生成的插画（多形状；fillColor 由 Icon tint 着色，不写死主题色）
+                    icon = ImageVector.vectorResource(R.drawable.ill_empty_bookmark),
                     title = stringResource(R.string.all_bookmark_empty_title),
                     subtitle = stringResource(R.string.all_bookmark_empty_subtitle),
                     modifier = Modifier.fillMaxSize()
@@ -104,7 +123,7 @@ fun AllBookmarkScreen(
                         .navigationBarsPadding(),
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
-                    groups.forEach { (groupName, items) ->
+                    grouped.orEmpty().forEach { (groupName, items) ->
                         val collapsed = groupName in collapsedGroups
                         item(key = "header_$groupName") {
                             GroupHeader(

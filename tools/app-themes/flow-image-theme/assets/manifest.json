@@ -1,0 +1,41 @@
+{
+  "base": "app/src/main/assets/theme_bg/dark_purple_bg.png",
+  "files": {
+    "day/background.png": {
+      "sha256": "379452a044b944f0fccf260d3a4f3f1e689aa676e8a63a6ba92a3d6543486bc3",
+      "size": 139531,
+      "source": "app/src/main/assets/theme_bg/dark_purple_bg.png",
+      "derived": "day"
+    },
+    "day/book_info_background.png": {
+      "sha256": "f9dcfb40364d293737f36e941c2eb717d508a03e6e5288cfe1ae9dd9a530cd4d",
+      "size": 97495,
+      "source": "app/src/main/assets/theme_bg/dark_purple_bg.png",
+      "derived": "day"
+    },
+    "day/panel_background.png": {
+      "sha256": "72077b69d61bb1198ac2017adf1ef58318e92af8935ccfc5cc0e88f3f37de34d",
+      "size": 158997,
+      "source": "app/src/main/assets/theme_bg/dark_purple_bg.png",
+      "derived": "day"
+    },
+    "night/background.png": {
+      "sha256": "379452a044b944f0fccf260d3a4f3f1e689aa676e8a63a6ba92a3d6543486bc3",
+      "size": 139531,
+      "source": "app/src/main/assets/theme_bg/dark_purple_bg.png",
+      "derived": "night"
+    },
+    "night/book_info_background.png": {
+      "sha256": "341a6c0ec171e10a70703f51f34c71d1f0b3c92db0ed079eac9adba1e262630a",
+      "size": 82863,
+      "source": "app/src/main/assets/theme_bg/dark_purple_bg.png",
+      "derived": "night"
+    },
+    "night/panel_background.png": {
+      "sha256": "ed1026d37a7e06b2bfa3dedf90f1d38ebcbe878f16d0fccc11891f8cfdda73c0",
+      "size": 135338,
+      "source": "app/src/main/assets/theme_bg/dark_purple_bg.png",
+      "derived": "night"
+    }
+  }
+}

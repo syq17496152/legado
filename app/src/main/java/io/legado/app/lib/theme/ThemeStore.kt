@@ -8,6 +8,7 @@ import androidx.annotation.CheckResult
 import androidx.annotation.ColorInt
 import androidx.annotation.ColorRes
 import androidx.core.content.ContextCompat
+import io.legado.app.help.config.AppConfig
 import io.legado.app.utils.ColorUtils
 import splitties.init.appCtx
 import androidx.core.graphics.toColorInt
@@ -303,9 +304,16 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun backgroundColor(context: Context = appCtx): Int {
-            return prefs(context).getInt(
+            val stored = prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_BACKGROUND_COLOR,
                 ThemeUtils.resolveColor(context, android.R.attr.colorBackground)
+            )
+            // R11.9 OLED 纯黑：双栈唯一页底色口在此收敛（判据单源 ColorUtils.resolveOledBackground）。
+            // 只在本口收敛的原因：Compose 变黑而宿主窗口仍读原底色会出现「黑页 + 紫底」夹层（2026-12-15 实测）。
+            return ColorUtils.resolveOledBackground(
+                stored,
+                AppConfig.oledPureBlack,
+                ColorUtils.isColorLight(stored)
             )
         }
 

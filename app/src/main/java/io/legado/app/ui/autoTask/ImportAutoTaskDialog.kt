@@ -142,6 +142,8 @@ class ImportAutoTaskDialog() : ComposeDialogFragment(),
         val style = rememberAppDialogStyle()
         AppDialogFrame(
             title = stringResource(R.string.import_auto_task),
+            // 导入结果列表是 LazyColumn：关闭框架外层 verticalScroll，避免无限高度约束崩溃
+            scrollContent = false,
             content = {
                 when {
                     loading -> Box(

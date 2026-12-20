@@ -47,6 +47,21 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
 
     private lateinit var titleComposeView: ComposeView
     private var titleText by mutableStateOf("")
+    /**
+     * R6.4（T5 大标题收起）：当前子页上报的滚动收起进度（0=展开 20sp，1=收起 18sp）。
+     *
+     * 由子页（如 [ComposeSettingFragment]）按列表滚动传入，顶栏只改字号不动动作位；
+     * 切页时子页会重新上报（首帧即归零），不需要宿主手动复位。
+     */
+    private var titleCollapseFraction by mutableStateOf(0f)
+
+    /** 子页上报顶栏大标题收起进度（0～1，超界自动夹取）。 */
+    fun setPageTitleCollapseFraction(fraction: Float) {
+        val normalized = fraction.coerceIn(0f, 1f)
+        if (normalized != titleCollapseFraction) {
+            titleCollapseFraction = normalized
+        }
+    }
     // H6: 内部属性用 menuActions（delegate 自动 setter 与下方 setConfigMenuActions 方法 JVM 同名为 clash）
     var menuActions by mutableStateOf<List<MenuAction>>(emptyList())
 
@@ -116,6 +131,8 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
                     title = titleText,
                     navIcon = Icons.AutoMirrored.Filled.ArrowBack,
                     onNavClick = ::supportFinishAfterTransition,
+                    // R6.4（T5）：设置页顶栏大标题随列表滚动收起（与书架页同一判据 AppTopBarCollapseSpec）
+                    collapseFraction = titleCollapseFraction,
                     actions = { ConfigMenuActions(actions = menuActions) }
                 )
             }
@@ -131,11 +148,15 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
                 ConfigTag.DECORATION_APPEARANCE,
                 DecorationAnchor.APPEARANCE_COVER
             )
-            // 旧「欢迎页配置」降级为外观细节的欢迎页锚点
-            ConfigTag.WELCOME_CONFIG -> openDecorationAppearance(
-                ConfigTag.DECORATION_APPEARANCE,
-                DecorationAnchor.APPEARANCE_WELCOME
-            )
+            // R39.2：欢迎页独立成页（从「外观细节」迁出，入口收编进「首屏与欢迎」格内）
+            ConfigTag.WELCOME_CONFIG -> {
+                if (intent.getStringExtra("targetKey").isNullOrBlank()) {
+                    val targetKey = intent.getStringExtra(EXTRA_DECORATION_TARGET_KEY)
+                        ?: io.legado.app.constant.PreferKey.welcomeShowTime
+                    intent.putExtra("targetKey", targetKey)
+                }
+                replaceFragment(configTag, WelcomeConfigFragment::class.java)
+            }
             ConfigTag.PRECISE_MANAGE -> replaceFragment(configTag, PreciseManageFragment::class.java)
             ConfigTag.DISCOVERY_SUBSCRIPTION_CONFIG ->
                 replaceFragment(configTag, DiscoverySubscriptionConfigFragment::class.java)

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.viewbinding.ViewBinding
-import com.google.android.material.tabs.TabLayout
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -34,16 +33,17 @@ import io.legado.app.base.composeShell
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssStar
-import io.legado.app.lib.theme.accentColor
 import io.legado.app.ui.main.MainActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.compose.AppUiTokens
 import io.legado.app.ui.widget.components.AppDropdownMenu
+import io.legado.app.ui.widget.components.AppTabStrip
 import io.legado.app.ui.widget.components.ConfirmDialog
 import io.legado.app.ui.widget.components.EmptyStateAction
 import io.legado.app.ui.widget.components.EmptyStatePlaceholder
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.components.MenuAction
+import io.legado.app.ui.widget.components.ShelfListSkeleton
 import io.legado.app.utils.gone
 import io.legado.app.utils.visible
 import kotlinx.coroutines.Dispatchers.IO
@@ -57,7 +57,7 @@ import kotlinx.coroutines.launch
  * 收藏夹
  *
  * L-D7 S2 改造：Compose 顶栏桥接（GlassTopAppBar + AppDropdownMenu 分组/删除菜单，
- * Compose ConfirmDialog 删除确认），ViewPager + TabLayout + 分组 Fragment 内核保留。
+ * Compose ConfirmDialog 删除确认），ViewPager + AppTabStrip + 分组 Fragment 内核保留。
  */
 class RssFavoritesActivity : BaseActivity<ViewBinding>() {
 
@@ -66,12 +66,12 @@ class RssFavoritesActivity : BaseActivity<ViewBinding>() {
 
     /**
      * 原 XML `tab_layout` / `view_pager` 的程序化等价物（CE-b）。**必须是 Activity 字段**：
-     * `onActivityCreated` 的 `initView()` 就要 `viewPager.adapter = adapter` 与
-     * `tabLayout.setupWithViewPager(viewPager)`，工厂内创建会扑空（交接文档 §8-㉕）。
+     * `onActivityCreated` 的 `initView()` 就要 `viewPager.adapter = adapter` 与 Tab 选中联动，工厂内创建会扑空（交接文档 §8-㉕）。
+     *
+     * R14（2026-12-14）归一：Tab 从 Material `TabLayout` 换成 [AppTabStrip]（唯一 Tab 实现），
+     * 因不再有 `setupWithViewPager`，改由「列表 + 下标」双向同步（见 `initView`）。
      */
-    private val tabLayout: TabLayout by lazy {
-        TabLayout(this).apply { tabMode = TabLayout.MODE_SCROLLABLE }
-    }
+    private val tabLayout: AppTabStrip by lazy { AppTabStrip(this) }
     // XML `android:id="@+id/view_pager"`：**必须显式赋 id** ——
     // `FragmentStatePagerAdapter.startUpdate` 会 `require(container.id != View.NO_ID)`，
     // 程序化构造缺 id 时在 `ViewPager.onMeasure` 首帧即抛 IllegalStateException（真机实测）
@@ -81,6 +81,8 @@ class RssFavoritesActivity : BaseActivity<ViewBinding>() {
 
     // Compose 桥接状态：分组列表 / 当前分组 / 菜单展开 / 待删除确认
     private var composeGroups by mutableStateOf(listOf<String>())
+    /** Rev3：首次加载中 → 骨架占位，空态后置。 */
+    private val loading = mutableStateOf(true)
     private var currentGroup by mutableStateOf("")
     private var menuExpanded by mutableStateOf(false)
     private var groupMenuExpanded by mutableStateOf(false)
@@ -107,7 +109,8 @@ class RssFavoritesActivity : BaseActivity<ViewBinding>() {
             }
             lifecycleScope.launch {
                 delay(100)
-                tabLayout.getTabAt(item)?.select()
+                // R14：等价原 getTabAt(item)?.select() —— AppTabStrip 用下标选中
+                tabLayout.setSelectedIndex(item)
             }
         }
     }
@@ -187,7 +190,12 @@ class RssFavoritesActivity : BaseActivity<ViewBinding>() {
                             .fillMaxWidth()
                     ) {
                         AndroidView(modifier = Modifier.fillMaxSize(), factory = { viewPager })
-                        if (composeGroups.isEmpty()) {
+                        if (loading.value && composeGroups.isEmpty()) {
+                            ShelfListSkeleton(
+                                compact = true,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else if (composeGroups.isEmpty()) {
                             EmptyStatePlaceholder(
                                 icon = Icons.Outlined.StarBorder,
                                 title = getString(R.string.favorites_empty_title),
@@ -294,23 +302,31 @@ class RssFavoritesActivity : BaseActivity<ViewBinding>() {
 
             override fun onPageSelected(position: Int) {
                 currentGroup = groupList[position]
+                // R14：ViewPager 反向同步 Tab 选中（替代原 setupWithViewPager 的自动联动）
+                tabLayout.setSelectedIndex(position)
             }
 
             override fun onPageScrollStateChanged(state: Int) {}
 
         })
-        tabLayout.setupWithViewPager(viewPager)
-        tabLayout.setSelectedTabIndicatorColor(accentColor)
+        // R14：Tab 点击 → 切页（替代原 setupWithViewPager 的自动联动）
+        tabLayout.onSelected = { index ->
+            if (index != viewPager.currentItem) viewPager.currentItem = index
+        }
     }
 
     private fun upFragments() {
         lifecycleScope.launch {
             appDb.rssStarDao.flowGroups().catch {
+                loading.value = false
                 AppLog.put("订阅分组数据获取失败\n${it.localizedMessage}", it)
             }.distinctUntilChanged().flowOn(IO).collect {
                 groupList.clear()
                 groupList.addAll(it)
                 composeGroups = it
+                loading.value = false
+                // R14：分组清单变化 → 同步 Tab 项（原 setupWithViewPager 会自动取 getPageTitle）
+                tabLayout.setItems(it)
                 if (groupList.size == 1) {
                     tabLayout.gone()
                 } else {

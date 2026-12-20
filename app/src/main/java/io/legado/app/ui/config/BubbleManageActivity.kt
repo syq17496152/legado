@@ -106,7 +106,7 @@ class BubbleManageActivity : BaseActivity<ViewBinding>(),
             if (value.startsWith("http://", true) || value.startsWith("https://", true)) {
                 showDialogFragment(
                     ComposeConfirmDialog.create(
-                        title = "上传成功",
+                        title = getString(R.string.uiux_b4_bubble_upload_success_title),
                         message = value,
                         positiveText = getString(R.string.copy_text),
                         negativeText = getString(R.string.cancel),
@@ -406,7 +406,7 @@ class BubbleManageActivity : BaseActivity<ViewBinding>(),
         val config = editingConfig ?: return
         showDialogFragment(
             ComposeNumberPickerDialog.create(
-                title = "大小倍率",
+                title = getString(R.string.uiux_b4_bubble_size_scale_title),
                 value = (config.sizeScale.coerceIn(
                     BubblePackageManager.MIN_SIZE_SCALE,
                     BubblePackageManager.MAX_SIZE_SCALE
@@ -507,7 +507,7 @@ class BubbleManageActivity : BaseActivity<ViewBinding>(),
     private fun importNetZipAlert() {
         showDialogFragment(
             ComposeTextInputDialog.create(
-                title = "网络导入",
+                title = getString(R.string.uiux_b4_bubble_net_import_title),
                 hint = "https://...",
                 initialValue = "",
                 positiveText = getString(R.string.ok),

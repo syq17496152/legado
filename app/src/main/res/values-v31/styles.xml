@@ -1,0 +1,17 @@
+<resources>
+
+    <!-- R11.6 启动页（API 31+）：系统 SplashScreen 三项与 `values/styles.xml` 的页底色单一来源对齐。
+         为什么必须重声明整段：style 按「配置最匹配」整块替换（非合并），v31 若只写增量项，
+         `windowNoTitle`/`windowBackground` 会丢失。
+         `windowSplashScreenIconBackgroundColor` 与背景同色：避免图标被系统加一块对比底色（白方块）。 -->
+        <!-- R15（2026-12-16）：冷启动闪大图标修复 —— windowSplashScreenAnimatedIcon 改为 1×1 透明 drawable，
+         冷启动只显示页底色 windowSplashScreenBackground，不再绘制放大的应用图标。 -->
+<style name="AppTheme.Welcome" parent="Base.AppTheme">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:windowSplashScreenBackground">@color/background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_transparent</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/background</item>
+    </style>
+
+</resources>

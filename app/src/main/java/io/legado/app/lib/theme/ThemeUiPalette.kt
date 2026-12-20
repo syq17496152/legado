@@ -194,7 +194,12 @@ private fun Context.themePanelImageSignature(): String {
 
 @ColorInt
 fun Context.themeCardColorOrDefault(): Int {
-    return themeColorOrNull(PreferKey.themeCardColor) ?: deriveSurfaceColor(cardSurfaceStep)
+    // 卡片面走 SurfaceLadder.cardColor（日间向白提亮 / 夜间提亮一阶 / 极亮背景兜底 / E-Ink 同背景）
+    return themeColorOrNull(PreferKey.themeCardColor) ?: SurfaceLadder.cardColor(
+        ThemeStore.backgroundColor(this),
+        AppConfig.isNightTheme,
+        AppConfig.isEInkMode
+    )
 }
 
 @ColorInt
@@ -231,9 +236,6 @@ fun Context.themeTabBackgroundColorOrDefault(): Int {
  * （夜间提亮 / 日间压暗）。出厂默认主题下阶梯结果与既有静态灰资源逐通道一致（±1 色阶，肉眼无差）
  * ⇒ T1 默认 / T4 夜间观感零变化；用户改主题背景色后各面随主题联动 ⇒ T2 / T3 生效。
  */
-private val Context.cardSurfaceStep: Int
-    get() = SurfaceLadder.cardStep(AppConfig.isNightTheme)
-
 /** 次级面阶梯（chip / Tab / 搜索框 / 弱化底）：日间压暗一阶（md_grey_200）、夜间提亮两阶（md_grey_800） */
 private val Context.secondarySurfaceStep: Int
     get() = SurfaceLadder.secondaryStep(AppConfig.isNightTheme)
@@ -263,22 +265,76 @@ internal object SurfaceLadder {
     private const val DARK_CHANNEL = 0x00
     private const val LIGHT_CHANNEL = 0xFF
 
-    /** 卡片面阶梯：日间与背景同阶；夜间较背景高一阶 */
-    fun cardStep(night: Boolean): Int = if (night) 1 else 0
+    /**
+     * 日间卡片提亮量：浅色背景下把卡片推向纯白（白卡浮起，与背景拉开 ≥6 色阶）。
+     * 0.85 保留 15% 背景色调 ⇒ 自定义浅色主题下卡片仍带主题色相，不变成死白。
+     */
+    const val DAY_CARD_WHITE_ALPHA_HIGH = 0.85f
+
+    /** 日间卡片提亮量：深色自定义背景（非夜间模式）下只轻微提亮，避免突兀白块。 */
+    const val DAY_CARD_WHITE_ALPHA_LOW = 0.10f
+
+    /** 判定「浅色背景」的相对亮度阈值。 */
+    const val DAY_CARD_LUMINANCE_HIGH = 0.80f
+
+    /** 判定「背景已接近纯白」的相对亮度阈值：此时提亮无效，改压暗一阶保证可见。 */
+    const val DAY_CARD_LUMINANCE_TOO_HIGH = 0.96f
 
     /** 次级面阶梯（chip / Tab / 搜索框）：日间压暗一阶、夜间提亮两阶 */
     fun secondaryStep(night: Boolean): Int = if (night) 2 else 1
 
+    /**
+     * 卡片面取色（P1 面层次，替代原「日间与背景同阶」口径）。
+     *
+     * 原口径 `cardStep(night=false) = 0` ⇒ 日间卡片与背景**同色**，只能靠 1dp 描边区分，
+     * 这正是「日间卡片与背景分不开」的根因（真机实测 #F5F5F5 背景 / 同色卡面）。
+     *
+     * 现口径三档：
+     * 1) 夜间：沿用阶梯提亮一阶（与旧 `background_card` 夜间值一致，观感零变化）；
+     * 2) 日间浅色背景：向纯白混合 0.85 ⇒ 卡片浮起且保留主题色相；
+     * 3) 日间极亮背景（≥0.96）：提亮无效，改压暗一阶兜底；
+     * 4) E-Ink：纯纸面观感，卡片面 = 背景色（维持现状，不引入灰块）。
+     */
+    fun cardColor(baseColor: Int, night: Boolean, eInk: Boolean = false): Int {
+        if (eInk) return baseColor
+        if (night) return derive(baseColor, true, 1)
+        val luminance = relativeLuminance(baseColor)
+        return when {
+            luminance >= DAY_CARD_LUMINANCE_TOO_HIGH -> derive(baseColor, false, 1)
+            luminance >= DAY_CARD_LUMINANCE_HIGH ->
+                blend(baseColor, LIGHT_CHANNEL, DAY_CARD_WHITE_ALPHA_HIGH)
+            else -> blend(baseColor, LIGHT_CHANNEL, DAY_CARD_WHITE_ALPHA_LOW)
+        }
+    }
+
     fun derive(baseColor: Int, night: Boolean, step: Int): Int {
         if (step <= 0) return baseColor
         val alpha = ((if (night) NIGHT_ALPHA else DAY_ALPHA) * step).coerceIn(0f, 1f)
-        val inverse = 1f - alpha
         val target = if (night) LIGHT_CHANNEL else DARK_CHANNEL
-        val a = baseColor ushr 24 and 0xFF
-        val r = ((baseColor shr 16 and 0xFF) * inverse + target * alpha).toInt()
-        val g = ((baseColor shr 8 and 0xFF) * inverse + target * alpha).toInt()
-        val b = ((baseColor and 0xFF) * inverse + target * alpha).toInt()
-        return (a shl 24) or (r shl 16) or (g shl 8) or b
+        return blend(baseColor, target, alpha)
+    }
+
+    /** 位运算混色（目标通道常量）；不用 ColorUtils 以保 JVM 单测可断言。 */
+    private fun blend(baseColor: Int, target: Int, alpha: Float): Int {
+        val a = alpha.coerceIn(0f, 1f)
+        val inverse = 1f - a
+        val alphaChannel = baseColor ushr 24 and 0xFF
+        val r = ((baseColor shr 16 and 0xFF) * inverse + target * a).toInt()
+        val g = ((baseColor shr 8 and 0xFF) * inverse + target * a).toInt()
+        val b = ((baseColor and 0xFF) * inverse + target * a).toInt()
+        return (alphaChannel shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    /** sRGB 相对亮度（WCAG 口径，纯运算；不用 ColorUtils 以保 JVM 单测可断言）。 */
+    fun relativeLuminance(color: Int): Float {
+        fun linear(channel: Int): Float {
+            val v = channel / 255f
+            return if (v <= 0.04045f) v / 12.92f
+            else Math.pow(((v + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+        }
+        return 0.2126f * linear(color shr 16 and 0xFF) +
+            0.7152f * linear(color shr 8 and 0xFF) +
+            0.0722f * linear(color and 0xFF)
     }
 }
 

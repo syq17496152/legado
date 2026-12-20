@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -22,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -33,6 +33,8 @@ import io.legado.app.model.VideoPlay
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.AppSettingPalette
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
+import io.legado.app.ui.widget.components.AppFilterChip
+import io.legado.app.ui.widget.components.AppShapes
 
 /**
  * add-dlna-cast AD-16 + dlna-cast-cache-unify AD-04/AD-08：**投屏缓存与预取设置**。
@@ -70,7 +72,7 @@ fun DlnaCastSettingsPanel(onDismiss: () -> Unit) {
         content = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // ---- 档位模式（自动 / 自定义）----
-                ChoiceChipRow(
+                ChoiceOptionRow(
                     title = stringResource(R.string.dlna_setting_tuning_mode),
                     labels = listOf(
                         stringResource(R.string.dlna_setting_mode_auto),
@@ -242,7 +244,7 @@ private fun OptionRow(
 ) {
     val offLabel = stringResource(R.string.dlna_setting_off)
     val labels = options.map { if (zeroAsOff && it == 0) offLabel else "$it$unit" }
-    ChoiceChipRow(
+    ChoiceOptionRow(
         title = title,
         labels = labels,
         selectedIndex = options.indexOf(current),
@@ -257,7 +259,7 @@ private fun OptionRow(
  * [enabled] 为 false 时整行置灰且不可点（用于"复用开启后磁盘缓存项由播放器接管"）。
  */
 @Composable
-private fun ChoiceChipRow(
+private fun ChoiceOptionRow(
     title: String,
     labels: List<String>,
     selectedIndex: Int,
@@ -276,22 +278,15 @@ private fun ChoiceChipRow(
             color = if (enabled) palette.primaryText else palette.secondaryText
         )
         Spacer(Modifier.height(6.dp))
+        // R16 / tasks 16.6：档位选择 = **选择**语义 ⇒ 大药丸轨 AppFilterChip（唯一外观），不再自绘
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             labels.forEachIndexed { index, label ->
-                val selected = index == selectedIndex
-                Text(
+                AppFilterChip(
                     text = label,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = when {
-                        !enabled -> palette.secondaryText
-                        selected -> palette.onAccent
-                        else -> palette.primaryText
-                    },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected && enabled) palette.accent else Color(palette.row))
-                        .then(if (enabled) Modifier.clickable { onSelectIndex(index) } else Modifier)
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                    selected = index == selectedIndex,
+                    // 禁用态：压暗且点击无效（原实现为整行置灰不可点）
+                    modifier = Modifier.alpha(if (enabled) 1f else 0.5f),
+                    onClick = { if (enabled) onSelectIndex(index) }
                 )
             }
         }

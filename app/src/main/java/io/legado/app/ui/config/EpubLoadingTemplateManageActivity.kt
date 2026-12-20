@@ -2,15 +2,31 @@ package io.legado.app.ui.config
 
 import android.net.Uri
 import android.os.Bundle
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import androidx.viewbinding.ViewBinding
 import io.legado.app.R
@@ -18,15 +34,20 @@ import io.legado.app.base.BaseActivity
 import io.legado.app.base.attachComposeContent
 import io.legado.app.base.composeShell
 import io.legado.app.constant.AppLog
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.EpubLoadingTemplate
 import io.legado.app.help.config.EpubLoadingTemplateManager
+import io.legado.app.service.kernel.AppSettingsKernel
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.GlassTopAppBar
 import io.legado.app.ui.widget.components.TopBarActionRow
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
+import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.ComposeConfirmDialog
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +73,8 @@ class EpubLoadingTemplateManageActivity : BaseActivity<ViewBinding>() {
 
     private val templatesState = mutableStateOf<List<EpubLoadingTemplate>>(emptyList())
     private val selectedIdState = mutableStateOf(EpubLoadingTemplate.DEFAULT.id)
+    /** R39.2：首屏效果开关状态（与 `PreferKey.epubLoadingEnabled` 同步）。 */
+    private val loadingEnabledState = mutableStateOf(true)
     private var loadJob: Job? = null
 
     /** 正在被 JSON 覆盖的自定义模板 id；为空表示新增导入（`save` 的 `editingId` 语义）。 */
@@ -106,12 +129,21 @@ class EpubLoadingTemplateManageActivity : BaseActivity<ViewBinding>() {
     override fun manageBackgroundAlphaEnabled(): Boolean = true
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        loadingEnabledState.value = AppConfig.epubLoadingEnabled
         initComposeContent()
         loadTemplates()
     }
 
+    private var skipFirstResumeReload = true
+
     override fun onResume() {
         super.onResume()
+        loadingEnabledState.value = AppConfig.epubLoadingEnabled
+        // R43.5：onActivityCreated 已加载 ⇒ 首次 onResume 不重复加载（返回本页时仍刷新）
+        if (skipFirstResumeReload) {
+            skipFirstResumeReload = false
+            return
+        }
         // 模板可能在别处变动 / 夜间主题切换（预览与回落都依赖）⇒ 回来时刷新
         loadTemplates()
     }
@@ -128,10 +160,24 @@ class EpubLoadingTemplateManageActivity : BaseActivity<ViewBinding>() {
             LegadoTheme {
                 Column(modifier = Modifier.fillMaxSize()) {
                     GlassTopAppBar(
-                        title = getString(R.string.epub_loading_template_manage),
+                        // R39.2：本页为宫格「首屏与欢迎」格的唯一管理面（首屏开关 + 欢迎页 + 模板）
+                        title = getString(R.string.decoration_category_launch),
                         navIcon = Icons.AutoMirrored.Filled.ArrowBack,
                         onNavClick = { finish() },
                         actions = { TopBarActionRow(emptyList()) }
+                    )
+                    LaunchWelcomeHeader(
+                        enabled = loadingEnabledState.value,
+                        onToggleEnabled = { checked ->
+                            loadingEnabledState.value = checked
+                            // G-77：UI 不直写 AppConfig，经内核唯一写口落盘
+                            AppSettingsKernel.epubLoadingSave(checked)
+                        },
+                        onOpenWelcome = {
+                            startActivity<ConfigActivity> {
+                                putExtra("configTag", ConfigTag.WELCOME_CONFIG)
+                            }
+                        }
                     )
                     Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                         EpubLoadingTemplateManageScreen(
@@ -198,7 +244,7 @@ class EpubLoadingTemplateManageActivity : BaseActivity<ViewBinding>() {
     private fun launchImportPicker() {
         importTemplate.launch {
             mode = HandleFileContract.FILE
-            title = "导入首屏加载模板（JSON）"
+            title = getString(R.string.uiux_b4_epub_loading_import_title)
             allowExtensions = arrayOf("json")
         }
     }
@@ -269,5 +315,74 @@ class EpubLoadingTemplateManageActivity : BaseActivity<ViewBinding>() {
         private const val ImportDisclaimer =
             "请确认该模板文件来源可信。模板仅包含配色与自研插画参数，不含任何可执行内容；" +
                 "导入后会经格式与上限校验（单件 ≤ 48KB、最多 32 套）。"
+    }
+}
+
+/**
+ * R39.2：首屏与欢迎页顶部区域 —— 首屏效果开关（可关闭）+ 欢迎页入口。
+ *
+ * 取色走 `rememberAppManagementPalette`（不硬编码色），与管理页族一致。
+ */
+@Composable
+private fun LaunchWelcomeHeader(
+    enabled: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onOpenWelcome: () -> Unit,
+) {
+    val palette: AppManagementPalette = rememberAppManagementPalette()
+    val radius = palette.miuix.panelRadius ?: 14.dp
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(radius))
+                .background(Color(palette.settings.row))
+                .clickable { onToggleEnabled(!enabled) }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.decoration_launch_enabled),
+                    color = palette.settings.primaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = stringResource(R.string.decoration_launch_enabled_summary),
+                    color = palette.settings.secondaryText,
+                    fontSize = 12.sp
+                )
+            }
+            Switch(checked = enabled, onCheckedChange = onToggleEnabled)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(radius))
+                .background(Color(palette.settings.row))
+                .clickable(onClick = onOpenWelcome)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.decoration_welcome_entry),
+                    color = palette.settings.primaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = stringResource(R.string.decoration_welcome_entry_summary),
+                    color = palette.settings.secondaryText,
+                    fontSize = 12.sp
+                )
+            }
+        }
     }
 }

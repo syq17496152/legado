@@ -1,6 +1,5 @@
 package io.legado.app.ui.source.debug
 
-import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,11 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
@@ -32,8 +26,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -65,6 +57,9 @@ import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
+import io.legado.app.utils.toastOnUi
+import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.widget.components.AppTagNavRow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -181,7 +176,7 @@ fun openDebugFullContent(activity: AppCompatActivity, title: String, content: St
     val key = "debug_content_${System.currentTimeMillis()}"
     CacheManager.putMemory(key, formatted)
     if (CacheManager.getFromMemory(key) == null) {
-        Toast.makeText(activity, "内容过大，已回落弹框显示", Toast.LENGTH_SHORT).show()
+        activity.toastOnUi(R.string.debug_content_too_large_fallback)
         activity.showDialogFragment(TextDialog(title, content, TextDialog.Mode.TEXT))
         return
     }
@@ -193,45 +188,25 @@ fun openDebugFullContent(activity: AppCompatActivity, title: String, content: St
             putExtra("languageName", if (isHtml) "text.html.basic" else "source.js")
         }
     }.onFailure {
-        Toast.makeText(activity, it.localizedMessage ?: "打开全文失败", Toast.LENGTH_SHORT).show()
+        activity.toastOnUi(it.localizedMessage ?: activity.getString(R.string.debug_open_full_text_failed))
         activity.showDialogFragment(TextDialog(title, content, TextDialog.Mode.TEXT))
     }
 }
 
-/** 横滑 Chips 行（fadingEdge 由使用方按需叠加，先保持简单） */
+/**
+ * 调试过滤 chip 行（R16 / tasks 16.6：筛选语义 = 小药丸轨 [AppTagNavRow]，替代 M3 `FilterChip` 直用）。
+ */
 @Composable
-fun DebugChipRow(
-    content: LazyListScope.() -> Unit
-) {
-    val state = rememberLazyListState()
-    LazyRow(
-        state = state,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        content = content,
-    )
-}
-
-@Composable
-fun DebugFilterChips(
+fun DebugFilterRow(
     selected: DebugFilter,
     onSelect: (DebugFilter) -> Unit,
 ) {
-    val settings = rememberAppSettingPalette()
-    DebugChipRow {
-        items(DebugFilter.entries, key = { it.name }) { filter ->
-            FilterChip(
-                selected = selected == filter,
-                onClick = { onSelect(filter) },
-                label = { Text(filter.title) },
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = Color(settings.row),
-                    labelColor = settings.secondaryText,
-                    selectedContainerColor = settings.accent,
-                    selectedLabelColor = settings.onAccent
-                )
-            )
-        }
-    }
+    val entries = DebugFilter.entries
+    AppTagNavRow(
+        items = entries.map { it.title },
+        selectedIndices = setOf(entries.indexOf(selected)),
+        onSelected = { index -> entries.getOrNull(index)?.let(onSelect) }
+    )
 }
 
 /**
@@ -265,7 +240,7 @@ fun DebugControlPanel(
     val settings = rememberAppSettingPalette()
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = AppShapes.Button,
         colors = CardDefaults.cardColors(containerColor = Color(settings.row)),
     ) {
         Column(
@@ -273,22 +248,13 @@ fun DebugControlPanel(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SectionLabel("调试目标")
-            DebugChipRow {
-                items(targets.size, key = { it }) { index ->
-                    FilterChip(
-                        selected = selectedTarget == index,
-                        enabled = enabled,
-                        onClick = { onSelectTarget(index) },
-                        label = { Text(targets[index]) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Color(settings.row),
-                            labelColor = settings.secondaryText,
-                            selectedContainerColor = settings.accent,
-                            selectedLabelColor = settings.onAccent
-                        )
-                    )
-                }
-            }
+            // R16 / tasks 16.6：目标切换 = 小药丸轨（AppTagNavRow），`enabled` 透传运行中禁用
+            AppTagNavRow(
+                items = targets,
+                selectedIndices = setOf(selectedTarget),
+                onSelected = onSelectTarget,
+                enabled = enabled
+            )
             SectionLabel("输入")
             OutlinedTextField(
                 value = query,
@@ -314,16 +280,17 @@ fun DebugControlPanel(
             )
             if (examples.isNotEmpty()) {
                 SectionLabel("示例")
-                DebugChipRow {
-                    items(examples, key = { it.first + ":" + it.second }) { example ->
-                        FilterChip(
-                            selected = query == example.second,
-                            enabled = enabled,
-                            onClick = { onExampleClick(example.second) },
-                            label = { Text(example.first) },
-                        )
-                    }
-                }
+                // R16 / tasks 16.6：示例快捷项 = 小药丸轨（选中态表示「输入框当前等于该示例」）
+                AppTagNavRow(
+                    items = examples.map { it.first },
+                    selectedIndices = examples.indices
+                        .filter { examples[it].second == query }
+                        .toSet(),
+                    onSelected = { index ->
+                        examples.getOrNull(index)?.let { onExampleClick(it.second) }
+                    },
+                    enabled = enabled
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -342,7 +309,7 @@ fun DebugControlPanel(
                     Icon(
                         imageVector = if (running) Icons.Default.Stop else Icons.Default.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(if (running) "停止" else "开始调试")
@@ -403,7 +370,7 @@ fun DebugLogToolbar(
                 )
             }
         }
-        DebugFilterChips(selected = filter, onSelect = onSelectFilter)
+        DebugFilterRow(selected = filter, onSelect = onSelectFilter)
         if (running) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth().height(2.dp),
@@ -479,7 +446,7 @@ fun DebugSummaryBar(
     }
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = AppShapes.Button,
         colors = CardDefaults.cardColors(containerColor = container, contentColor = content),
     ) {
         Column(
@@ -583,7 +550,7 @@ fun DebugEntryCard(
                 }
             }
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        shape = RoundedCornerShape(12.dp),
+        shape = AppShapes.Button,
         colors = CardDefaults.cardColors(containerColor = container, contentColor = content),
     ) {
         Column(
@@ -622,7 +589,7 @@ fun DebugEntryCard(
 private fun StageBadge(text: String, color: Color) {
     Box(
         modifier = Modifier
-            .background(color.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
+            .background(color.copy(alpha = 0.14f), AppShapes.Tiny)
             .padding(horizontal = 4.dp, vertical = 1.dp),
     ) {
         Text(
@@ -640,6 +607,6 @@ fun rememberCopyEntry(): (String) -> Unit {
     val context = LocalContext.current
     return { text ->
         clipboard.setText(AnnotatedString(text))
-        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+        context.toastOnUi(R.string.debug_copied)
     }
 }

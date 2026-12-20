@@ -39,10 +39,12 @@ import io.legado.app.help.webView.SilentSslWebViewClient
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
+import io.legado.app.lib.theme.themeTabBackgroundColorOrDefault
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.ModernActionPopup
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.applyThemedPressBackground
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.gone
 import io.legado.app.utils.toastOnUi
@@ -117,6 +119,10 @@ class SelectionWebSearchDialog() : BottomSheetDialogFragment(R.layout.dialog_sel
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         binding.root.applyUiBodyTypefaceDeep(requireContext().uiTypeface())
+        // AD-07：搜索条图标按下态底改运行时主题色（XML 静态 @color/background_menu 不随装扮主题）
+        val pressColor = requireContext().themeTabBackgroundColorOrDefault()
+        binding.btnBack.applyThemedPressBackground(pressColor)
+        binding.btnMore.applyThemedPressBackground(pressColor)
         applyStyle()
         binding.webViewContainer.addView(
             webView,

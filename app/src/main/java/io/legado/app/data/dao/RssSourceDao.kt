@@ -40,6 +40,16 @@ interface RssSourceDao {
     @Query("SELECT * FROM rssSources order by customOrder")
     fun flowAll(): Flow<List<RssSource>>
 
+    /**
+     * 订阅文件夹首屏轻量投影（ADR-09）：只取分组/图标/类型/启用/登录地址判定所需字段，
+     * 不读取规则/JS 大字段；口径与文件夹原 `sources().filter { it.enabled }` 一致（按 customOrder 排序）。
+     */
+    @Query(
+        "select sourceUrl, sourceName, sourceGroup, sourceIcon, type, enabled, loginUrl " +
+            "from rssSources where enabled = 1 order by customOrder asc"
+    )
+    fun enabledFolderParts(): List<io.legado.app.data.entities.RssSourceFolderItem>
+
     @Query(
         """SELECT * FROM rssSources
         where instr(lower(sourceName), lower(:key)) > 0
@@ -188,6 +198,14 @@ interface RssSourceDao {
 
     @Query("update rssSources set lastHost = :lastHost where sourceUrl = :sourceUrl")
     fun updateLastHost(sourceUrl: String, lastHost: String?)
+
+    /** R24.6：后台刷新完成时间（定点更新，避免整行回写覆盖用户并发修改）。 */
+    @Query("update rssSources set lastRefreshTime = :time where sourceUrl = :sourceUrl")
+    suspend fun updateLastRefreshTime(sourceUrl: String, time: Long)
+
+    /** R24.7：新内容提醒发出时间（同源 24h 去重用）。 */
+    @Query("update rssSources set lastNotifyTime = :time where sourceUrl = :sourceUrl")
+    suspend fun updateLastNotifyTime(sourceUrl: String, time: Long)
 
     @Query("update rssSources set customOrder = :customOrder where sourceUrl = :sourceUrl")
     fun upOrder(sourceUrl: String, customOrder: Int)

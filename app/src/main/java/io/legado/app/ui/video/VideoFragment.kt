@@ -203,6 +203,9 @@ internal fun doubleTapZone(x: Float, widthPx: Int): DoubleTapZone {
 /** 双击快进/快退步长（±10s，对齐竞品横屏短剧） */
 private const val DOUBLE_TAP_SEEK_MS = 10_000L
 
+/** P-01：锁定态解锁按钮自动淡出延迟（与普通控件自动隐藏同口径 3 秒） */
+private const val LOCK_BUTTON_AUTO_HIDE_MS = 3000L
+
 /**
  * 灰条写值决策（AD-39，纯函数便于单测）。
  *
@@ -369,6 +372,11 @@ class VideoFragment : Fragment() {
     /** 锁定态：播放区手势全拦截，仅解锁按钮可点；切集/退出自动解锁 */
     private var isVideoLocked = false
     private var btnLockToggle: ImageButton? = null
+    /** 锁定态解锁按钮自动淡出计时（独立于普通控件自动隐藏，互不覆盖） */
+    private val lockButtonHideHandler = Handler(Looper.getMainLooper())
+    /** 按钮显隐动画代次：每次唤出/取消自增，淡出结束回调据此丢弃过期结果（防竞态误隐藏） */
+    private var lockButtonAnimToken = 0
+    private val lockButtonHideRunnable = Runnable { hideLockButtonAnimated() }
 
     // ==================== F2: 控件自动隐藏（3秒无操作后隐藏） ====================
     /** 自动隐藏 Handler：控件显示 3 秒后自动切换到 PURE 态 */
@@ -437,6 +445,7 @@ class VideoFragment : Fragment() {
                 "pagerCurrent=${(activity as? VideoPlayerActivity)?.currentEpisodeIndex() ?: -1}"
         )
         cancelAutoHide()  // F2: 清理自动隐藏 Handler
+        cancelLockButtonAutoHide()  // P-01: 清理解锁按钮自动淡出计时
         stopBufferUpdate()  // F1: 停止缓冲进度更新
         stopProgressMonitor()  // 阶段8 F10：停止进度监听
         // T1.8: 先释放嗅探资源（取消嗅探协程 + isReleased 标志位），再 releasePlayer（释放 mInternalPlayer）
@@ -1135,9 +1144,12 @@ class VideoFragment : Fragment() {
                 updateFullscreenButtonIcon(true)
             }
         }
-        // P-01：锁定态仅保留解锁按钮；非锁定跟随当前状态（PURE 隐藏）
+        // P-01：锁定态解锁按钮显隐由自动淡出/点屏唤出逻辑独占（此处不得强制 visible，否则常驻不消失）；
+        // 非锁定跟随当前状态（PURE 隐藏）
         btnLockToggle?.let { btn ->
-            if (isVideoLocked || state != PlayState.PURE) btn.visible() else btn.gone()
+            if (!isVideoLocked) {
+                if (state != PlayState.PURE) btn.visible() else btn.gone()
+            }
         }
     }
 
@@ -1413,19 +1425,62 @@ class VideoFragment : Fragment() {
         // 否则 ViewPager 仍会先拦截上下滑并切集/换片，锁定形同虚设
         (activity as? VideoPlayerActivity)?.onPlayerLockChanged(locked)
         if (locked) {
-            // P4：锁定期间取消自动隐藏计时，且让解锁按钮始终处于最上层可点
+            // P4：锁定期间取消普通控件自动隐藏计时（否则会误触 PURE 态逻辑）
             cancelAutoHide()
             hideControlsAnimated()
             // 锁定态必须同时关掉 GSY 自带底栏（进度/倍速/静音）与中央按钮，否则防误触形同虚设
             // （2026-11-25 MEmu 实证：仅隐藏自定义控件层时底栏仍在，可点可拖）
             _playerView?.setGsyControlVisibility(false)
             btn.bringToFront()
-            btn.visible()
+            // P-01（2026-12-19 用户反馈）：解锁按钮不再常驻，唤出后过会儿自动淡出，点屏任意位置可再唤出
+            revealLockButton()
         } else {
+            cancelLockButtonAutoHide()
+            if (currentState == PlayState.PURE) btn.gone() else btn.visible()
             showControlsAnimated()
             // 解锁后按当前播放态恢复 GSY 控件（PURE 态保持隐藏，避免解锁即闪出底栏）
             _playerView?.setGsyControlVisibility(currentState != PlayState.PURE)
         }
+    }
+
+    /** 唤出锁定态解锁按钮并重新计时自动淡出（锁定时 / 锁定态点屏任意位置时调用） */
+    private fun revealLockButton() {
+        val btn = btnLockToggle ?: return
+        lockButtonHideHandler.removeCallbacks(lockButtonHideRunnable)
+        lockButtonAnimToken++
+        btn.animate().cancel()
+        if (btn.visibility != View.VISIBLE || btn.alpha < 1f) {
+            btn.visible()
+            btn.animate().alpha(1f).setDuration(200).start()
+        }
+        btn.bringToFront()
+        lockButtonHideHandler.postDelayed(lockButtonHideRunnable, LOCK_BUTTON_AUTO_HIDE_MS)
+    }
+
+    /** 锁定态解锁按钮淡出（仅隐藏按钮，不改变锁定态；用户点屏任意位置会再次唤出） */
+    private fun hideLockButtonAnimated() {
+        val btn = btnLockToggle ?: return
+        if (!isVideoLocked || btn.visibility != View.VISIBLE) return
+        val token = ++lockButtonAnimToken
+        btn.animate()
+            .alpha(0f)
+            .setDuration(250)
+            .withEndAction {
+                // 动画期间若已解锁或重新唤出（token 变化），丢弃本次隐藏
+                if (token == lockButtonAnimToken && isVideoLocked) {
+                    btn.gone()
+                    btn.alpha = 1f
+                }
+            }
+            .start()
+    }
+
+    /** 取消解锁按钮自动淡出计时与进行中的动画（解锁 / 销毁时调用） */
+    private fun cancelLockButtonAutoHide() {
+        lockButtonHideHandler.removeCallbacks(lockButtonHideRunnable)
+        lockButtonAnimToken++
+        btnLockToggle?.animate()?.cancel()
+        btnLockToggle?.alpha = 1f
     }
 
     // ==================== 下载（video-download-manager） ====================
@@ -1709,8 +1764,12 @@ class VideoFragment : Fragment() {
     private fun installGestureTouchListener() {
         val touchTarget: View? = _playerView?.findViewById(R.id.surface_container) ?: _playerView
         touchTarget?.setOnTouchListener { _, event ->
-            // P-01：锁定态下播放区所有手势一律吞掉（解锁按钮在独立控件层，不受影响）
+            // P-01：锁定态下播放区所有手势一律吞掉（解锁按钮在独立控件层，不受影响）；
+            // 2026-12-19：点屏任意位置仅唤出解锁按钮（过会儿再自动淡出），不触发其它手势
             if (isVideoLocked) {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    revealLockButton()
+                }
                 return@setOnTouchListener true
             }
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {

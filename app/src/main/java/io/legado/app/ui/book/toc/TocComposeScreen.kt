@@ -1,6 +1,8 @@
 package io.legado.app.ui.book.toc
 
 import io.legado.app.ui.widget.components.AppShapes
+import io.legado.app.ui.widget.components.AppTabRow
+import io.legado.app.ui.widget.components.EmptyStatePlaceholder
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -508,28 +511,13 @@ fun TocComposeScreen(
 
 @Composable
 private fun TocEmptyState(text: String) {
-    val palette = rememberAppManagementPalette()
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        AppManagementCard(
-            palette = palette,
-            insidePadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
-            drawPanelImage = true
-        ) {
-            Text(
-                text = text,
-                color = palette.settings.secondaryText,
-                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                fontWeight = FontWeight.Medium,
-                fontFamily = palette.settings.bodyFontFamily,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-    }
+    // 空态三要素（P2 4.5）：图标 / 标题 / 说明，复用全站 `EmptyStatePlaceholder`。
+    // 改前为「AppManagementCard 内单行文本」——无图标、无说明，与设置/发现页空态不同族。
+    EmptyStatePlaceholder(
+        icon = Icons.Filled.List,
+        title = text,
+        modifier = Modifier.fillMaxSize()
+    )
 }
 
 /** NB-05a：目录加载三态（Loading 保持既有骨架，Success/Error 为终态）。 */
@@ -685,7 +673,7 @@ private fun TocSearchField(
                 painter = painterResource(id = R.drawable.ic_search),
                 contentDescription = null,
                 tint = palette.settings.secondaryText,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
             BasicTextField(
                 value = query,
@@ -716,6 +704,11 @@ private fun TocSearchField(
     }
 }
 
+/**
+ * R14 Tab 归一（2026-12-14）：删除自绘 `TocTabButton`（34dp / 9dp 圆角 / 淡底 + 独立 badge）。
+ * 未读数改为标签后缀（唯一 Tab 实现 [AppTabRow] 不接受自定义子内容），
+ * 外观统一为 36dp 胶囊 / 13sp / 选中实心强调色 + 反色文字。
+ */
 @Composable
 private fun TocTabs(
     selectedPage: TocPage,
@@ -723,76 +716,18 @@ private fun TocTabs(
     unreadCount: Int,
     modifier: Modifier = Modifier
 ) {
-    val palette = rememberAppManagementPalette()
-    Row(
-        modifier = modifier
-            .clip(AppShapes.rounded(12))
-            .background(Color(palette.settings.row))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        TocTabButton(
-            text = stringResource(R.string.chapter_list),
-            selected = selectedPage == TocPage.Chapters,
-            onClick = { onSelectPage(TocPage.Chapters) },
-            badge = unreadCount.takeIf { it > 0 }?.let { stringResource(R.string.toc_unread_chapters, it) },
-            modifier = Modifier.weight(1f)
-        )
-        TocTabButton(
-            text = stringResource(R.string.bookmark),
-            selected = selectedPage == TocPage.Bookmarks,
-            onClick = { onSelectPage(TocPage.Bookmarks) },
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun TocTabButton(
-    text: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    badge: String? = null
-) {
-    val palette = rememberAppManagementPalette()
-    val interactionSource = remember { MutableInteractionSource() }
-    Box(
-        modifier = modifier
-            .height(34.dp)
-            .clip(AppShapes.rounded(9))
-            .background(
-                if (selected) palette.settings.accent.copy(alpha = 0.16f) else Color.Transparent
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = text,
-                color = if (selected) palette.settings.accent else palette.settings.primaryText,
-                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontFamily = palette.settings.bodyFontFamily,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            badge?.let {
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = it,
-                    color = palette.settings.accent,
-                    fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                    fontFamily = palette.settings.bodyFontFamily,
-                    maxLines = 1
-                )
-            }
-        }
-    }
+    val chaptersLabel = stringResource(R.string.chapter_list) +
+        (unreadCount.takeIf { it > 0 }
+            ?.let { " · " + stringResource(R.string.toc_unread_chapters, it) }
+            ?: "")
+    AppTabRow(
+        items = listOf(chaptersLabel, stringResource(R.string.bookmark)),
+        selectedIndex = if (selectedPage == TocPage.Chapters) 0 else 1,
+        onSelected = { index ->
+            onSelectPage(if (index == 0) TocPage.Chapters else TocPage.Bookmarks)
+        },
+        modifier = modifier,
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -952,7 +887,7 @@ internal fun TocChapterRow(
                 contentDescription = null,
                 tint = palette.settings.secondaryText,
                 modifier = Modifier
-                    .size(18.dp)
+                    .size(20.dp)
                     .padding(end = 4.dp)
             )
         }

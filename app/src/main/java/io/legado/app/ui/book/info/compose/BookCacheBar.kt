@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +47,7 @@ import io.legado.app.ui.book.cache.AudioCacheTaskManager
 import io.legado.app.ui.widget.compose.AppManagementCard
 import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.components.AppShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -209,7 +209,7 @@ private fun BookCacheBarForKind(
                     fontSize = 13.sp,
                     fontFamily = palette.settings.bodyFontFamily,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(AppShapes.Chip)
                         .clickable(enabled = status.running || !done) {
                             if (status.running) {
                                 stopCache(context, book, kind)
@@ -228,7 +228,7 @@ private fun BookCacheBarForKind(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(AppShapes.rounded(2))
                         .background(Color(palette.settings.rowPressed))
                 ) {
                     Box(

@@ -100,7 +100,11 @@ abstract class ComposeSettingFragment : Fragment(),
                             highlightTargetKey = highlightTargetKey.value,
                             onTargetReady = ::handleTargetReady,
                             onTargetMissing = ::consumeMissingTarget,
-                            onItemClick = ::handleItemClick
+                            onItemClick = ::handleItemClick,
+                            // R6.4（T5）：列表滚动进度上报宿主顶栏，由 ConfigActivity 驱动大标题收起
+                            onCollapseFractionChange = { fraction ->
+                                (activity as? ConfigActivity)?.setPageTitleCollapseFraction(fraction)
+                            }
                         )
                     }
                 }

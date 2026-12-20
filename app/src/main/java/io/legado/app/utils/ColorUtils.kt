@@ -29,6 +29,25 @@ object ColorUtils {
     }
 
     /**
+     * R11.9 OLED 纯黑：暗色页底 + 用户开关开启时，页底色收敛为纯黑（#000000）。
+     *
+     * @param isLightBackground 页底是否偏亮（由 [isColorLight] 判定后传入，避免本函数依赖 android.graphics
+     *   而无法在纯 JVM 单测中驱动——本项目单测 `returnDefaultValues = true`）
+     *
+     * 判据为什么看**页底亮度**而不是「是否夜间模式」：主题包可自带暗底而 `AppConfig.isNightTheme=false`，
+     * 用夜间标记判会把这类用户整片漏掉（2026-12-15 设备实测：主题包暗底 + 开关打开仍不生效）。
+     * 亮底一律不生效——纯黑底配深色文字会打穿对比度。
+     *
+     * 调用点唯一：`ThemeStore.backgroundColor`（View/Compose 双栈页底色口），
+     * 否则会出现「Compose 黑页 + 宿主窗口仍是主题底色」的夹层观感。
+     */
+    fun resolveOledBackground(
+        @ColorInt bgColor: Int,
+        oledPureBlack: Boolean,
+        isLightBackground: Boolean
+    ): Int = if (oledPureBlack && !isLightBackground) 0xFF000000.toInt() else bgColor
+
+    /**
      * 前景对比色单源（R31，2026-09-23；U60 修复 2026-12-07）：按**实际 WCAG 对比度**在黑/白中择优。
      *
      * 原实现 `if (isColorLight) BLACK else WHITE` 的亮度阈值 0.5 对浅强调色（如 `#FF8A65`）

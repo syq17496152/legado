@@ -986,7 +986,8 @@ object ReadBookConfig {
                         }
                     }
                     1 -> {
-                        val path = "bg" + File.separator + curBgStr
+                        // 旧预设名（如羊皮纸3.jpg）已被移出 assets，读取时做别名解析
+                        val path = PresetBackgrounds.assetPath(curBgStr)
                         val bitmap = BitmapUtils.decodeAssetsBitmap(appCtx, path, width, height)
                         bitmap?.resizeAndRecycle(width, height)?.toDrawable(resources)
                     }

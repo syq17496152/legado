@@ -3,15 +3,10 @@ package io.legado.app.ui.about
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
-import android.widget.EditText
 import android.widget.ImageView
-import android.widget.LinearLayout
-import androidx.appcompat.app.AlertDialog
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,12 +23,7 @@ import io.legado.app.help.config.CoverCollectionManager
 import io.legado.app.help.config.CoverCollectionManager.isRealCoverPath
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.applyUiInputStyle
-import io.legado.app.lib.theme.applyUiSectionTitleStyle
-import io.legado.app.lib.theme.applyUiSubtleButtonStyle
-import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
 import io.legado.app.lib.theme.themeMutedColorOrDefault
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.BookCover
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.ui.book.info.BookInfoNavigator
@@ -47,8 +37,6 @@ import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.ui.widget.image.CoverImageView
 import io.legado.app.utils.ColorUtils
-import io.legado.app.utils.applyTint
-import io.legado.app.utils.dpToPx
 import io.legado.app.utils.startActivityForBook
 import io.legado.app.utils.toastOnUi
 
@@ -225,99 +213,6 @@ class ReadRecordRankDialog : ComposeDialogFragment() {
             }
         }
     }
-}
-
-fun Context.showReadRecordGoalDialog(
-    initial: ReadRecordGoalConfig,
-    onPickAvatarRequest: (((String) -> Unit) -> Unit)? = null,
-    onSave: (ReadRecordGoalConfig) -> Unit
-) {
-    val container = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(20.dpToPx(), 12.dpToPx(), 20.dpToPx(), 0)
-    }
-    container.applyUiBodyTypefaceDeep(uiTypeface())
-    val userNameInput = EditText(this).apply {
-        hint = getString(R.string.read_record_goal_user_name_hint)
-        setText(initial.userName.orEmpty())
-        inputType = InputType.TYPE_CLASS_TEXT
-        applyUiInputStyle(this@showReadRecordGoalDialog)
-    }
-    val avatarInput = EditText(this).apply {
-        hint = getString(R.string.read_record_goal_avatar_hint)
-        setText(initial.avatar.orEmpty())
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        applyUiInputStyle(this@showReadRecordGoalDialog)
-        maxLines = 2
-    }
-    val avatarButton = Button(this).apply {
-        text = getString(R.string.read_record_goal_avatar_pick)
-        applyUiSubtleButtonStyle(this@showReadRecordGoalDialog)
-        setOnClickListener {
-            onPickAvatarRequest?.invoke { value ->
-                avatarInput.setText(value)
-                avatarInput.setSelection(avatarInput.text?.length ?: 0)
-            }
-        }
-    }
-    val goalInput = EditText(this).apply {
-        hint = getString(R.string.read_record_goal_minutes)
-        setText(initial.dailyGoalMinutes.toString())
-        inputType = InputType.TYPE_CLASS_NUMBER
-        applyUiInputStyle(this@showReadRecordGoalDialog)
-    }
-    fun sectionTitle(textRes: Int) =
-        androidx.appcompat.widget.AppCompatTextView(this).apply {
-            text = getString(textRes)
-            applyUiSectionTitleStyle(this@showReadRecordGoalDialog)
-        }
-    container.addView(sectionTitle(R.string.read_record_goal_user_name))
-    container.addView(userNameInput)
-    container.addView(sectionTitle(R.string.read_record_goal_avatar).apply {
-        setPadding(0, 14.dpToPx(), 0, 0)
-    })
-    container.addView(
-        LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            addView(
-                avatarInput,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = 10.dpToPx()
-                }
-            )
-            addView(
-                avatarButton,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
-        }
-    )
-    container.addView(sectionTitle(R.string.read_record_goal_target).apply {
-        setPadding(0, 14.dpToPx(), 0, 0)
-    })
-    container.addView(goalInput)
-    AlertDialog.Builder(this)
-        .setTitle(R.string.read_record_goal_card)
-        .setView(container)
-        .setPositiveButton(android.R.string.ok) { _, _ ->
-            val minutes = goalInput.text?.toString()?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 120
-            onSave(
-                ReadRecordGoalConfig(
-                    userName = userNameInput.text?.toString()?.trim().orEmpty().ifBlank { null },
-                    avatar = avatarInput.text?.toString()?.trim().orEmpty().ifBlank { null },
-                    dailyGoalMinutes = minutes
-                )
-            )
-        }
-        .setNegativeButton(android.R.string.cancel, null)
-        .create()
-        .apply {
-            setOnShowListener { applyTint() }
-        }
-        .show()
 }
 
 fun buildReadRecordPreviewBackground(context: Context, weight: Float = 1f): GradientDrawable {

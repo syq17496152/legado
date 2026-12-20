@@ -20,6 +20,9 @@ object PreferKey {
 
     /** 四期 S7「一键断电」待补标记：断电时中继在线吊销未完成则置 true，下次中继连接成功后补吊销并清位。 */
     const val publicWebRelayRevokePending = "publicWebRelayRevokePending"
+
+    /** R28.5：本机持久化的中继分享清单（JSON 数组；由 `RelayShareStore` 单源读写） */
+    const val publicWebRelayShareList = "publicWebRelayShareList"
     const val editThemeDark = "editThemeDark"
     const val editTemeAuto = "editTemeAuto"
     const val showUnread = "showUnread"
@@ -85,7 +88,7 @@ object PreferKey {
     const val blockSourceDialogs = "blockSourceDialogs"         // P0-S3 书源弹窗拦截开关
     const val bookSourceCacheScoped = "bookSourceCacheScoped"       // P0-S2 脚本缓存按源隔离开关
     const val bookSourceClassPolicyLog = "bookSourceClassPolicyLog" // P0-S4 类导入观察日志开关
-    const val sourceRecycleBinEnabled = "sourceRecycleBinEnabled"
+    // 2026-12-18：回收站开关退役（回收站恒启用）⇒ 删声明 + 旧键入 BackupConfig.ignorePrefKeys
     const val processText = "process_text"
     // NEW-52（2026-10-16）：cleanCache 已退役（功能并入「精准管理 → 缓存管理」；旧处理逻辑与 XML 条目
     // 均已删）⇒ 删声明 + 键名入 `BackupConfig.ignorePrefKeys` 防旧备份写回（「删键三处」约定）。
@@ -323,6 +326,70 @@ object PreferKey {
     const val showBookshelfFastScroller = "showBookshelfFastScroller"
     const val importKeepEnable = "importKeepEnable"
     const val qualityReportFirstHint = "qualityReportFirstHint"
+
+    /** R30.5：书源列表行尾评分徽标（默认关，避免视觉噪音） */
+    const val sourceQualityBadge = "sourceQualityBadge"
+
+    /** R30.3：定时体检（每周一次，默认关） */
+    const val qualityAutoCheck = "qualityAutoCheck"
+
+    /** R30.3：定时体检后自动禁用低分 FAILED 源（默认关） */
+    const val qualityAutoCheckAutoDisable = "qualityAutoCheckAutoDisable"
+
+    /** R30.3：上次定时体检开始时刻（毫秒时间戳，0 = 从未执行） */
+    const val qualityAutoCheckLastAt = "qualityAutoCheckLastAt"
+
+    /** R25.3：点击区域改动后的一次性提示是否已确认（复用 videoGestureGuideShown 同款机制） */
+    const val readerGestureGuideShown = "readerGestureGuideShown"
+
+    /** R25.5：读屏开启时是否显示「上一页/下一页」悬浮翻页按钮（默认开，可在手势配置页关闭） */
+    const val readerA11yFloatingNavEnabled = "readerA11yFloatingNavEnabled"
+
+    /** R24.2：存储配额与自动清理总开关（默认关 ⇒ 与改造前零差异） */
+    const val storageAutoCleanEnabled = "storageAutoCleanEnabled"
+
+    /** R24.2：书籍正文缓存上限（MB；0 = 不启用，默认关） */
+    const val storageBookCacheQuotaMb = "storageBookCacheQuotaMb"
+
+    /** R24.2：TTS 缓存配额（MB；默认 200；0 = 关闭） */
+    const val storageTtsQuotaMb = "storageTtsQuotaMb"
+
+    /** R24.2：TTS 缓存最大保留天数（默认 7；0 = 关闭） */
+    const val storageTtsMaxAgeDays = "storageTtsMaxAgeDays"
+
+    /** R24.2：失败下载临时文件最大保留天数（默认 7；0 = 关闭） */
+    const val storageFailedDownloadMaxAgeDays = "storageFailedDownloadMaxAgeDays"
+
+    /** R24.2：备份与导入临时文件最大保留小时数（默认 24；0 = 关闭） */
+    const val storageTmpMaxAgeHours = "storageTmpMaxAgeHours"
+
+    /** R24.2：上次自动清理执行时刻（毫秒时间戳，0 = 从未执行） */
+    const val storageAutoCleanLastAt = "storageAutoCleanLastAt"
+
+    /** R29.2：通知与提醒 —— 分场景开关（默认开；关闭只停通知，不影响任务执行） */
+    const val notifyDownloadUpdateEnabled = "notifyDownloadUpdateEnabled"
+    const val notifyRssUpdateEnabled = "notifyRssUpdateEnabled"
+    const val notifyBackupEnabled = "notifyBackupEnabled"
+    const val notifyAutoTaskEnabled = "notifyAutoTaskEnabled"
+    const val notifyReadAloudCastEnabled = "notifyReadAloudCastEnabled"
+
+    /** R29.3：免打扰时段（仅订阅提醒；默认关，起止 22:00–07:00） */
+    const val dndEnabled = "dndEnabled"
+    const val dndStartMinute = "dndStartMinute"
+    const val dndEndMinute = "dndEndMinute"
+
+    /** R29.6：通知内「静默 1 小时」截止时刻（毫秒时间戳，仅订阅提醒） */
+    const val notifyRssSilentUntil = "notifyRssSilentUntil"
+
+    /** R29.6：首次通知权限引导（已询问过 / 待前台请求） */
+    const val notifyPermissionPromptAsked = "notifyPermissionPromptAsked"
+    const val notifyPermissionPromptPending = "notifyPermissionPromptPending"
+
+    /** R24.9：按源保留最近 N 条订阅文章（默认 200；0 = 不限制条数） */
+    const val rssKeepCount = "rssKeepCount"
+
+    /** R24.9：已读旧文章最大保留天数（默认 90；0 = 不按天清理；未读不动） */
+    const val rssReadMaxAgeDays = "rssReadMaxAgeDays"
     const val importShowComment = "importShowComment"
     const val clickImgWay = "clickImgWay"
     const val keyPageOnLongPress = "keyPageOnLongPress"
@@ -444,6 +511,11 @@ object PreferKey {
     const val sourceSort = "sourceSort"                   // 旧共享排序 key（迁移兼容）
     const val sourceMargin = "sourceMargin"               // 卡片间距 0-60
     const val folderMosaicSize = "folderMosaicSize"       // 文件夹拼图档位 2/3/4（经典订阅/发现/书架共用）
+    // 文件夹毛玻璃（三端共享；默认开启·中等强度 55）。设计：docs/specs/folder-glass-style-20261208
+    const val folderGlassEnabled = "folderGlassEnabled"   // 毛玻璃总开关（默认 true）
+    const val folderGlassLevel = "folderGlassLevel"       // 毛玻璃强度 0-100（默认 55）
+    const val folderGlassPageDim = "folderGlassPageDim"   // 页面底压暗 0-100（默认 0 = 完全透出壁纸）
+    const val folderPanelLiquidGlass = "folderPanelLiquidGlass" // 展开面板液态玻璃（Android 13+，默认 false）
     const val exploreFolderView = "exploreFolderView"     // 经典发现「文件夹视图」开关（默认关）
     const val exploreFolderOrder = "exploreFolderOrder"   // 发现文件夹自身顺序（groupKey 逗号串）
     const val rssFolderOrder = "rssFolderOrder"           // 订阅文件夹自身顺序（groupKey 逗号串）
@@ -481,6 +553,8 @@ object PreferKey {
     // 圆角/透明度/底色扩展（日夜拆分）
     const val uiCornerScale = "uiCornerScale"
     const val uiCornerScaleN = "uiCornerScaleNight"
+    /** 4.24 减弱视觉效果（无障碍/低端机）：开启后模糊降级为纯色、缩放与转场跳过 */
+    const val reduceVisualEffects = "reduceVisualEffects"
     /** CT-F-02 / 8F.6：外观风格档位（classic/archive），仅影响页面级间距 */
     const val uiStyle = "uiStyle"
     const val uiCornerEffectMode = "uiCornerEffectMode"
@@ -542,6 +616,21 @@ object PreferKey {
     const val bottomBarLayoutMode = "bottomBarLayoutMode"
     const val bottomBarSidebarGravity = "bottomBarSidebarGravity"
     const val bottomBarEffectMode = "bottomBarEffectMode"
+
+    /**
+     * 底栏图标下是否显示文字（2026-12-13 用户裁定：「设置一个开关，默认关闭文字，跟原来效果一样」）。
+     *
+     * 默认 false = 保持 icon-only 原有观感（浮动底栏 48dp / 图标 23dp）；
+     * true 才切 labeled（62dp / 22dp 图标 + 11sp 标签）。
+     */
+    const val bottomBarShowLabels = "bottomBarShowLabels"
+
+    /**
+     * 主界面底栏四栏目点击切换是否播放滑动过渡动画。
+     *
+     * 默认 true：四栏统一走 `ViewPager` 平滑切换；false 时四栏均瞬时切换。
+     */
+    const val mainTabSwitchAnimation = "mainTabSwitchAnimation"
     const val liquidGlassLevel = "liquidGlassLevel"
     const val frostedGlassLevel = "frostedGlassLevel"
     const val themePackageSyncTasks = "themePackageSyncTasks"
@@ -550,6 +639,21 @@ object PreferKey {
     const val coverCollectionNight = "coverCollectionNight"
     const val coverCollectionModeDay = "coverCollectionModeDay"
     const val coverCollectionModeNight = "coverCollectionModeNight"
+    // R48：封面统一页上次停留的顶层 Tab（book/folder，缺省 book）
+    const val coverManageLastTab = "coverManageLastTab"
+    // 主题级文件夹封面（R42 / KitComponentType.FOLDER_COVER，值为 folderCovers 目录名）
+    const val folderCoverDay = "folderCoverDay"
+    const val folderCoverNight = "folderCoverNight"
+    // R45：文件夹封面集合模式（空=跟随包默认；值 sequence/random/specified）与指定封面（统一/逐文件夹）
+    const val folderCoverModeDay = "folderCoverModeDay"
+    const val folderCoverModeNight = "folderCoverModeNight"
+    const val folderCoverSpecifiedDay = "folderCoverSpecifiedDay"
+    const val folderCoverSpecifiedNight = "folderCoverSpecifiedNight"
+    const val folderCoverSpecifiedMapDay = "folderCoverSpecifiedMapDay"
+    const val folderCoverSpecifiedMapNight = "folderCoverSpecifiedMapNight"
+
+    // R47：按主题套件的文件夹封面配置（JSON: kitId -> {day,night: KitFolderCoverConfig}）
+    const val folderCoverKitConfigs = "folderCoverKitConfigs"
     // 书籍详情页组件/样式
     const val bookInfoComponents = "bookInfoComponents"
     const val bookInfoPageStyle = "bookInfoPageStyle"
@@ -687,6 +791,14 @@ object PreferKey {
     const val manageBgAlpha = "manageBgAlpha"
     // AD-06 / 3.3：全新安装首启默认值幂等标记（写入首装默认键后置 true，防重复执行）
     const val uiFreshDefaultsApplied = "uiFreshDefaultsApplied"
+    // 全新安装首启待自动套用「流光幻境」主题套件的一次性标记：
+    // 仅 FreshInstallDefaults 在全新安装时写 true；IO 阶段流光套件预置并成功套用后清 false。
+    // 独立于 uiFreshDefaultsApplied，避免历史上已首装过但尚未自动套用套件的用户被误覆盖。
+    const val uiFreshFlowKitPending = "uiFreshFlowKitPending"
+    // 存量默认外观用户一次性迁移至「流光幻境 + 夜间」的标记：
+    // 仅对仍处于未自定义默认外观（暗夜紫/未配置主题与布局）的存量安装写 true，避免每次启动重复迁移，
+    // 也避免覆盖已自选主题/套件/顶栏/底栏/导航栏的用户配置。
+    const val uiLegacyFlowDefaultMigrated = "uiLegacyFlowDefaultMigrated"
     // 证书策略（2026-09-21 用户裁决）：全项目 WebView/网络层一律静默放行，开关已删除
     // （原 sslCertPassThrough 键废弃：关闭态会引入拦截+确认弹窗，与「禁止拦截默认拒绝」冲突）
     // F180：沉浸式播放器首次手势引导卡是否已展示（一次性；展示并点「知道了」后置 true）
@@ -698,6 +810,8 @@ object PreferKey {
     const val epubLoadingTemplate = "epubLoadingTemplate"
     // 自定义首屏加载模板库（JSON 数组文本）。内置三套是常量、**不进本键**（不可被用户改写）。
     const val epubLoadingTemplates = "epubLoadingTemplates"
+    // R39.2：首屏效果总开关（默认 true，不影响已配置用户）；false 时进入阅读器不播放首屏加载模板。
+    const val epubLoadingEnabled = "epubLoadingEnabled"
 
     // SD-02：无 kid 时的流式解密开关。默认 false——优先走「下载解密到本地明文」（对设备零依赖）；
     // 打开后才用 CencStreamingDataSource（边读边解，拖立即降级）。

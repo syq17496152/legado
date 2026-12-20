@@ -91,6 +91,18 @@ data class BookCacheIndex(
  */
 object Backup {
 
+    /** 备份阶段（R21.8）：收集 → 写 JSON（n/N）→ 打包 → 上传 */
+    enum class Stage { COLLECT, WRITE, PACK, UPLOAD }
+
+    /** 阶段回调（默认 null：其它调用点行为完全不变） */
+    private var stageListener: ((Stage, Int, Int) -> Unit)? = null
+    private var writtenFiles = 0
+    private var selectedTotal = 0
+
+    private fun report(stage: Stage, done: Int = writtenFiles, total: Int = selectedTotal) {
+        stageListener?.invoke(stage, done, total)
+    }
+
     internal const val runtimeSourceCacheFileName = "runtimeSourceCache.json"
     internal const val bookCacheFolderName = "book_cache"
     private const val bookCacheIndexFileName = "bookCacheIndex.json"
@@ -98,6 +110,8 @@ object Backup {
     // NEW-51：朗读配乐/音效音频目录（存储侧与 `ReadAloudBgmManageActivity` 的
     // `File(filesDir, "readAloudAudio/$assetType")` 同口径；备份/恢复共用本常量防再次漂移）。
     internal const val READ_ALOUD_AUDIO_DIR = "readAloudAudio"
+    // TV 版 V1（Phase 4.4）：频道配置在备份包内的相对条目（非 Room 表，按文件直拷）
+    internal const val TV_CHANNELS_ENTRY = "tv/channels.json"
 
     val backupPath: String by lazy {
         appCtx.filesDir.getFile("backup").createFolderIfNotExist().absolutePath
@@ -178,6 +192,24 @@ object Backup {
         val runtimeCaches = getRuntimeSourceCaches()
         FileUtils.createFileIfNotExist(rootPath + File.separator + runtimeSourceCacheFileName)
             .writeText(GSON.toJson(runtimeCaches))
+    }
+
+    /**
+     * TV 版 V1（Phase 4.4）：把 `files/tv/channels.json` 纳入备份包（`tv/channels.json`）。
+     *
+     * 该文件不是 Room 表，无法走 `writeListToJson`；直接复制原文件可保留频道结构
+     * （`TvChannelStore` 写入时已做原子写与清洗）。文件缺失时跳过（未使用 TV 版的用户）。
+     */
+    internal fun stageTvChannels(rootPath: String) {
+        val source = File(appCtx.filesDir, "tv/channels.json")
+        if (!source.isFile) return
+        runCatching {
+            val target = File(rootPath, "tv/channels.json")
+            target.parentFile?.mkdirs()
+            source.copyTo(target, overwrite = true)
+        }.onFailure {
+            LogUtils.d(TAG, "TV 频道配置备份失败")
+        }
     }
 
     /**
@@ -447,7 +479,8 @@ object Backup {
                     val hasTodayBackup =
                         AutoBackupDecision.matchesDayPrefix(latestCloud?.displayName, todayPrefix)
                     if (!hasTodayBackup && !AppCloudStorage.hasBackup(backupZipFileName)) {
-                        backup(context, AppConfig.backupPath)
+                        // B7：自动备份同样不得在云未配置时把整次备份判失败 —— 未配置就只落本地
+                        backup(context, AppConfig.backupPath, uploadCloud = AppCloudStorage.isOk)
                     } else {
                         LocalConfig.lastBackup = System.currentTimeMillis()
                     }
@@ -462,15 +495,21 @@ object Backup {
         context: Context,
         path: String?,
         uploadCloud: Boolean = true,
-        uploadWebDavFallback: Boolean = false
+        uploadWebDavFallback: Boolean = false,
+        onStage: ((Stage, Int, Int) -> Unit)? = null
     ) {
         // R9：与恢复共用跨流程共享锁；临界区内禁止再调 backupLocked/restoreLocked（不可重入）
         BackupRestoreLock.withStorageLock {
             withContext(IO) {
-                backup(context, path, uploadCloud, uploadWebDavFallback)
-                // 诊断埋点（2026-09-15 日志盲区审计 P1）：备份成功完成原只进 logcat（LogUtils.d），
-                // App 日志页不可见；数据安全操作成败必须留痕
-                AppLog.put("BackupDiag 备份完成: cloud=$uploadCloud")
+                stageListener = onStage
+                try {
+                    backup(context, path, uploadCloud, uploadWebDavFallback)
+                    // 诊断埋点（2026-09-15 日志盲区审计 P1）：备份成功完成原只进 logcat（LogUtils.d），
+                    // App 日志页不可见；数据安全操作成败必须留痕
+                    AppLog.put("BackupDiag 备份完成: cloud=$uploadCloud")
+                } finally {
+                    stageListener = null
+                }
             }
         }
     }
@@ -497,6 +536,9 @@ object Backup {
         if (selectedFiles.isEmpty()) {
             throw NoStackTraceException("未选择任何备份内容，已取消本次备份")
         }
+        writtenFiles = 0
+        selectedTotal = selectedFiles.size
+        report(Stage.COLLECT)
 
         // 数据库导出
         if (selectedFiles.contains("bookshelf.json")) {
@@ -581,6 +623,10 @@ object Backup {
         }
         if (selectedFiles.contains(CoverGalleryRepository.backupDirName)) {
             stageCoverGallery(backupPath)
+        }
+        // TV 版 V1（Phase 4.4）：频道配置（非 Room 表，按文件直拷；四处同名同文件铁律第 ② 处）
+        if (selectedFiles.contains(TV_CHANNELS_ENTRY)) {
+            stageTvChannels(backupPath)
         }
 
         // 服务器配置加密存储
@@ -727,6 +773,7 @@ object Backup {
 
         currentCoroutineContext().ensureActive()
 
+        report(Stage.PACK)
         val zipFileName = getNowZipFileName()
         val paths = getBackupPaths()
         FileUtils.delete(zipFilePath)
@@ -777,6 +824,7 @@ object Backup {
             }
             // 打包成功后按云存储类型上传（S3/WebDAV，对齐 archive 多云端能力）
             if (uploadCloud) {
+                report(Stage.UPLOAD)
                 val cloudType = if (uploadWebDavFallback) CloudStorageType.WEBDAV else AppCloudStorage.type
                 AppLog.put("Upload cloud backup: ${cloudType.name} $zipFileName")
                 if (uploadWebDavFallback) {
@@ -813,6 +861,8 @@ object Backup {
 
     private suspend fun writeListToJson(list: List<Any>, fileName: String, path: String) {
         currentCoroutineContext().ensureActive()
+        writtenFiles++
+        report(Stage.WRITE)
         withContext(IO) {
             if (list.isNotEmpty()) {
                 LogUtils.d(TAG, "阅读备份 $fileName 列表大小 ${list.size}")

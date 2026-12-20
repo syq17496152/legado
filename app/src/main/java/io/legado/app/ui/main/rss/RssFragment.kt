@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,13 +67,16 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
+import io.legado.app.data.entities.RssSourceFolderItem
 import io.legado.app.data.entities.SourceGroupCover
 import io.legado.app.databinding.FragmentRssBinding
 import io.legado.app.databinding.ItemRssBinding
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.source.getAbsoluteIcon
 import io.legado.app.help.source.sortUrls
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.service.kernel.RssSourceKernel
+import io.legado.app.ui.widget.compose.FolderCoverSpecifiedPicker
 import io.legado.app.ui.widget.compose.showComposeActionListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
@@ -83,13 +87,18 @@ import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.ui.adapter.FolderItem
 import io.legado.app.ui.adapter.SourceFolderAdapter
+import io.legado.app.ui.feature.folderdesktop.FolderBubbleAction
 import io.legado.app.ui.feature.folderdesktop.FolderDesktopGrid
 import io.legado.app.ui.feature.folderdesktop.FolderDesktopItem
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopSearch
 import io.legado.app.ui.feature.folderdesktop.FolderDropOperation
 import io.legado.app.ui.feature.folderdesktop.FolderGrouping
 import io.legado.app.ui.feature.folderdesktop.FolderMemberStyle
 import io.legado.app.ui.feature.folderdesktop.FolderMosaicItem
 import io.legado.app.ui.feature.folderdesktop.FolderReorderRequest
+import io.legado.app.ui.feature.folderdesktop.FolderSearchScopes
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopSnapshot
+import io.legado.app.ui.feature.folderdesktop.FolderDesktopSnapshotStore
 import io.legado.app.ui.feature.folderdesktop.reorderByKey
 import io.legado.app.ui.adapter.SourceFolderConfigDialog
 import io.legado.app.ui.login.SourceLoginActivity
@@ -105,6 +114,9 @@ import io.legado.app.ui.rss.source.edit.RssSourceEditActivity
 import io.legado.app.ui.rss.source.manage.RssSourceActivity
 import io.legado.app.ui.rss.subscription.RuleSubActivity
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.widget.components.AppEmptyState
+import io.legado.app.ui.widget.components.AppSearchBarSpec
+import io.legado.app.ui.widget.components.EmptyKind
 import io.legado.app.ui.widget.MainTopBarView
 import io.legado.app.ui.widget.ModernActionPopup
 import io.legado.app.ui.widget.RoundedTagBarView
@@ -129,12 +141,18 @@ import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.transaction
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import io.legado.app.utils.visible
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 
 /**
@@ -161,6 +179,13 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     private var rssWebView: WebView? = null
     private var selectedRssSource: RssSource? = null
     private val rssSources = mutableListOf<RssSource>()
+    // R18.4：顶栏胶囊就地过滤（源名/分组，150ms 防抖，纯内存）+ 无匹配空态 + 经典列表基表缓存
+    private var rssFilterQuery: String = ""
+    private var rssFilterEmpty by mutableStateOf(false)
+    private var rssSearchJob: Job? = null
+    private var rssSearchBackCallback: OnBackPressedCallback? = null
+    private var classicBaseSources: List<RssSource> = emptyList()
+    private var displayedRssSources: List<RssSource> = emptyList()
     private val currentSorts = mutableListOf<Pair<String, String>>()
     private var selectedTagIndex = 0
     private var currentSearchKey: String? = null
@@ -183,11 +208,24 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     private var folderComposeCovers by mutableStateOf(mapOf<String, String?>())
     // 经典订阅桌面文件夹：文件夹 + 未分组源混排数据（按类型时仅作样式，禁止拖拽）
     private var folderDesktopItems by mutableStateOf(listOf<FolderDesktopItem>())
-    private var folderDesktopSources by mutableStateOf(listOf<RssSource>())
+    // R17 同款主数据/展示分离：全量主数据不动，folderDesktopItems 只承载过滤后的展示集合
+    private var folderDesktopItemsAll: List<FolderDesktopItem> = emptyList()
+    private var folderDesktopSources by mutableStateOf(listOf<RssSourceFolderItem>())
+    /** 首次加载（无数据且无快照）期间为 true，用于骨架占位与空态门控。 */
+    private val folderLoading = mutableStateOf(false)
+    private var folderLoadJob: Job? = null
+    /** 编辑/登录页返回后待刷新文件夹（onResume 消费），避免返回后成员名称/规则/顺序陈旧。 */
+    private var folderRefreshPending = false
+    /** 文件夹轻量投影 → 完整订阅源实体按需缓存（打开/菜单动作使用，刷新后清空防陈旧）。 */
+    private val folderFullSourceCache = HashMap<String, RssSource>()
+    /** 分组流首次发射只建立基线，跳过与初始 upFolderView 重复的全量重建（Rev3）。 */
+    private var groupsFlowSeeded = false
     // rss-classic-layout-align：margin/列数以 Compose State 持有，配置变更经 upFolderView 重写即触发重组
     // （原 setContent 闭包静态捕获 AppConfig 值，需"切走再切回"重建 ComposeView 才生效）
     private var folderComposeMargin by mutableStateOf(AppConfig.sourceMargin)
     private var folderComposeSpanCount by mutableStateOf(2)
+    // U77：拼图档位同属 Compose 参数，必须以 State 承载（原直读 AppConfig 导致改档位不立即生效）
+    private var folderComposeMosaicSize by mutableStateOf(AppConfig.folderMosaicSize)
     // 更多菜单弹窗句柄（ModernActionPopup，生命周期由弹窗自身管理）
     private var moreMenuPopup: ModernActionPopup.Handle? = null
     // D1: 分组模式（sourceGroupStyle!=0 && sourceGroupMode==1）→ 文件夹视图
@@ -200,6 +238,8 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     // 点击文件夹进入分组列表时设为 false，但不修改 isFolderViewMode
     // 用户主动点击菜单"切换视图模式"时才同步修改 isFolderViewMode
     private var isShowingFolder: Boolean = false
+    // v1.1：文件夹展开面板是否可见（宿主据此隐藏/恢复顶栏，隔离全局搜索）
+    private var folderPanelExpanded: Boolean = false
     // F-01 修复：当前选中的分组（解耦搜索框，避免回填 "group:xxx" 污染搜索词）
     // null=全部, getString(R.string.no_group)=未分组, 其他字符串=指定分组名
     private var currentGroup: String? = null
@@ -248,7 +288,38 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         }
     }
 
+    private var contentInitialized = false
+
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        // R20.2②：首屏 4 Tab 懒加载 —— 重初始化（Compose 内容挂载/模式应用/数据订阅）延后到
+        // 本页首次 onResume：BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT 下只有当前 Tab 会被 resume，
+        // 非当前 Tab 不再参与冷启动首帧前的组合与加载。
+        if (isResumed) initContentOnce()
+    }
+
+    private fun initContentOnce() {
+        if (contentInitialized) return
+        contentInitialized = true
+        initRssContent()
+    }
+
+    private fun initRssContent() {
+        // R22.4：订阅空态统一走共享 AppEmptyState(SOURCE)（原 XML 三要素替换为 ComposeView 承载）
+        binding.emptyState.setContent {
+            io.legado.app.help.perf.StartupTrace.mark("compose.rss.empty")
+            LegadoTheme {
+                // R18.4/R18.11：过滤无命中 ≠ 没有订阅源（避免误判数据丢失）
+                if (rssFilterEmpty) {
+                    AppEmptyState(kind = EmptyKind.RESULT)
+                } else {
+                    AppEmptyState(
+                        kind = EmptyKind.SOURCE,
+                        title = stringResource(R.string.rss_source_empty),
+                        description = stringResource(R.string.rss_source_empty_hint)
+                    )
+                }
+            }
+        }
         applyRssMode()
         // S2: 订阅页模式切换即时生效（对齐 MainActivity NOTIFY_MAIN 消费；onResume 保留为兜底）
         observeEvent<Boolean>(EventBus.NOTIFY_MAIN) {
@@ -291,7 +362,12 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
 
     override fun onResume() {
         super.onResume()
+        initContentOnce()
         syncRssModeIfChanged()
+        if (folderRefreshPending) {
+            folderRefreshPending = false
+            refreshFolderAfterMutation()
+        }
         if (pendingRenderCurrentSort && usingModernRss) {
             binding.root.post {
                 if (pendingRenderCurrentSort) {
@@ -312,6 +388,8 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
      * 模式一致时的残留自愈保留（异模式容器可见即重建当前模式）。
      */
     fun syncRssModeIfChanged() {
+        // R20.2②：懒加载未完成前不做模式比对（默认值与真实配置不同会误触发 recreate）
+        if (!contentInitialized) return
         if (usingModernRss != AppConfig.modernRssPage) {
             activity?.recreate()
             return
@@ -338,6 +416,11 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     override fun onDestroyView() {
         groupsFlowJob?.cancel()
         groupsFlowJob = null
+        groupsFlowSeeded = false
+        folderLoadJob?.cancel()
+        folderLoadJob = null
+        folderFullSourceCache.clear()
+        folderLoading.value = false
         rssFlowJob?.cancel()
         rssFlowJob = null
         pendingRenderCurrentSort = false
@@ -349,6 +432,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         }
         rssWebView = null
         WebViewPool.destroyScope(WebViewPool.Scope.RSS)
+        folderPanelExpanded = false
         super.onDestroyView()
     }
 
@@ -362,6 +446,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         } else {
             applyClassicRssMode()
         }
+        syncRssTopBarForFolderPanel()
         activity?.invalidateOptionsMenu()
     }
 
@@ -391,6 +476,11 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         }
         // S5: per-mode 释放（adapter 复用，getHeaderCount 幂等兜底防重复挂载）
         classicHeaderReady = false
+        // R18.4：切回经典形态时清空过滤词/空态标记，避免残留
+        rssSearchJob?.cancel()
+        rssFilterQuery = ""
+        rssFilterEmpty = false
+        rssSearchBackCallback?.isEnabled = false
     }
 
     // 经典形态（对齐本项目增强：文件夹/标签/排序/内联搜索 + 更多菜单）
@@ -419,7 +509,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         binding.rssWebContainer.isGone = true
         binding.pbRssLoading.gone()
         binding.recyclerView.isVisible = true
-        binding.tvEmptyMsg.isGone = true
+        binding.emptyState.isGone = true
         initComposeTopBar()
         initTabLayout()  // D1: 初始化分组胶囊标签
         // F29（ui-subpage-optimization）：经典订阅是「一级分组/类型 → 二级源标签」两级导航，
@@ -435,6 +525,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         } else {
             upRssFlowJob()
         }
+        syncRssTopBarForFolderPanel()
         // 二次收敛（rss-classic-layout-align 守卫补强）：延迟校验 modern 容器/胶囊是否被
         // 日志静默区竞态重新渲染；是则强制再次清空。真机实锤"经典顶栏+modern 内容"混合态。
         binding.root.postDelayed({
@@ -453,8 +544,13 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     private fun applyModernRssMode() {
         groupsFlowJob?.cancel()
         rssFlowJob?.cancel()
+        // R18.4：切模式时收起搜索态并清空过滤词，避免旧词污染另一形态列表
+        rssSearchJob?.cancel()
+        rssFilterQuery = ""
+        rssFilterEmpty = false
+        rssSearchBackCallback?.isEnabled = false
         binding.recyclerView.gone()
-        binding.tvEmptyMsg.gone()
+        binding.emptyState.gone()
         binding.rssFragmentContainer.isGone = true
         binding.rssWebContainer.isGone = true
         binding.pbRssLoading.gone()
@@ -487,9 +583,8 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     @SuppressLint("SetJavaScriptEnabled")
     private fun initModernRssView() {
         binding.topBar.setMode(MainTopBarView.Mode.RSS)
-        // topbar-search-entry-align：modern 初始化路径必须关闭 searchEntry 胶囊（构造默认 open），
-        // 否则 selectSource 的 setSearchHint(源名) 会让搜索条显示源名，点击源名被误触为源内搜索跳转
-        binding.topBar.setSearchEntryVisible(false)
+        // R18.4：统一顶栏搜索胶囊（就地过滤订阅源 + 回车进订阅搜索页）
+        setupRssSearchEntry()
         binding.topBar.titleText.applyUiTitleTypeface(requireContext())
         binding.topBar.applyStatusBarPadding(withInitialPadding = true)
         binding.topBar.doOnLayout {
@@ -508,16 +603,13 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         }
         // 源标签（primaryBar）点击 → 切换源（无法现代渲染的单源走旧打开方式）
         binding.topBar.primaryBar.setOnTagClickListener { index ->
-            val source = rssSources.getOrNull(index) ?: return@setOnTagClickListener
+            // R18.4：index 对应过滤后的展示列表（displayedRssSources）
+            val source = displayedRssSources.getOrNull(index) ?: return@setOnTagClickListener
             if (source.canRenderInModernPage()) {
                 selectSource(source, reload = true)
             } else {
                 openRssLegacy(source)
             }
-        }
-        // 搜索入口
-        binding.topBar.searchEntry.setOnClickListener {
-            openRssSearch()
         }
         binding.topBar.loginButton.setOnClickListener {
             selectedRssSource?.let(::openRssLogin)
@@ -527,9 +619,6 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         }
         binding.topBar.refreshButton.setOnClickListener {
             refreshCurrentRssContent(forceWebRefresh = true)
-        }
-        binding.topBar.searchButton.setOnClickListener {
-            openRssSearch()
         }
         // 分类标签（tagsBar）点击 → 渲染对应分类
         binding.topBar.tagsBar.setOnTagClickListener { index ->
@@ -622,6 +711,11 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
                 rssSources.clear()
                 rssSources.addAll(sources)
                 renderRssSourceSelector()
+                // R18.4：过滤中时新数据到达直接按当前过滤词应用（不重置回全量选择）
+                if (rssFilterQuery.isNotBlank()) {
+                    applyRssFilter()
+                    return@collect
+                }
                 val keep = selectedRssSource?.sourceUrl?.let { key ->
                     sources.firstOrNull { it.sourceUrl == key && it.canRenderInModernPage() }
                 }
@@ -656,9 +750,10 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         binding.topBar.setTitle(
             if (binding.topBar.isRegularStyle() && hasSearch) getString(R.string.rss) else source.sourceName
         )
-        binding.topBar.setSearchHint(source.sourceName)
+        binding.topBar.setSearchHint(getString(R.string.search_rss_source))
         binding.topBar.loginButton.isVisible = !source.loginUrl.isNullOrBlank()
-        binding.topBar.searchButton.isVisible = hasSearch
+        // R18.4：订阅页搜索入口统一为顶栏胶囊（旧独立搜索按钮收口隐藏）
+        binding.topBar.setActionsVisible(search = false)
         binding.topBar.refreshButton.isVisible = source.ruleArticles.isNullOrBlank()
         renderRssSourceSelector()
         binding.topBar.post(::updateRssSourceNameWidth)
@@ -691,7 +786,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             renderEmptyState()
             return
         }
-        binding.tvEmptyMsg.gone()
+        binding.emptyState.gone()
         sortHostViewModel.url = source.sourceUrl
         sortHostViewModel.rssSource = source
         sortHostViewModel.sourceName = source.sourceName
@@ -877,8 +972,9 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         selectedRssSource = null
         currentSorts.clear()
         binding.topBar.setTitle(getString(R.string.rss))
-        binding.topBar.setSearchHint(getString(R.string.rss_search_hint))
-        binding.topBar.setSearchEntryVisible(false)
+        binding.topBar.setSearchHint(getString(R.string.search_rss_source))
+        // R18.4：空态也保留顶栏胶囊（可直接过滤订阅源）
+        binding.topBar.setSearchEntryVisible(true)
         renderRssSourceSelector()
         binding.topBar.loginButton.gone()
         binding.topBar.searchButton.gone()
@@ -888,7 +984,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         binding.rssFragmentContainer.gone()
         binding.rssWebContainer.gone()
         binding.pbRssLoading.gone()
-        binding.tvEmptyMsg.visible()
+        binding.emptyState.visible()
     }
 
     // 源选择弹窗（对齐 Archive L683-702）
@@ -937,21 +1033,212 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         return null
     }
 
+    /** R18.4：当前过滤词下的订阅源（纯内存，不查库） */
+    private fun currentFilteredRssSources(): List<RssSource> =
+        RssSourceLocalFilter.filter(rssSources, rssFilterQuery)
+
     // 源标签条（primaryBar）渲染（对齐 Archive L726-731）
-    private fun renderRssSourceSelector() {
+    private fun renderRssSourceSelector(
+        sources: List<RssSource> = currentFilteredRssSources()
+    ) {
         // 守卫：classic 态拒绝 modern 源名胶囊提交
         if (!usingModernRss) return
+        displayedRssSources = sources
         binding.topBar.setPrimaryItems(
-            rssSources.map { RoundedTagBarView.Item(it.sourceName) },
-            rssSources.indexOfFirst { it.sourceUrl == selectedRssSource?.sourceUrl }
+            sources.map { RoundedTagBarView.Item(it.sourceName) },
+            sources.indexOfFirst { it.sourceUrl == selectedRssSource?.sourceUrl }
         )
     }
 
-    // 源内搜索（本项目 RssSearchActivity 的 searchScope 为分组维度，对齐 Archive 的源内搜索意图）
-    private fun openRssSearch() {
-        val source = selectedRssSource ?: return
-        if (source.searchUrl.isNullOrBlank()) return
-        RssSearchActivity.start(requireContext(), null, source.sourceGroup, currentSearchLayoutMode())
+    /** R18.4：统一订阅搜索胶囊接线（经典/现代两形态共用）。 */
+    private fun setupRssSearchEntry() {
+        binding.topBar.setSearchHint(getString(R.string.search_rss_source))
+        binding.topBar.setSearchEntryVisible(true)
+        binding.topBar.setSearchEntryExpandable(true)
+        binding.topBar.setActionsVisible(search = false)
+        binding.topBar.searchEntry.setOnClickListener {
+            binding.topBar.setSearchExpanded(true)
+            rssSearchBackCallback?.isEnabled = true
+        }
+        binding.topBar.onSearchQueryChanged = ::scheduleRssSearch
+        // 回车 = 全量订阅搜索页（就地过滤只负责当前内存源列表），并把当前胶囊输入词带过去直接搜索；空白保持原行为
+        binding.topBar.onSearchSubmit = { query ->
+            RssSearchActivity.start(
+                requireContext(),
+                query.trim().ifEmpty { null },
+                buildSearchScope(),
+                currentSearchLayoutMode()
+            )
+        }
+        binding.topBar.onSearchCollapsed = { clearRssSearch() }
+        if (rssSearchBackCallback == null) {
+            val callback = object : OnBackPressedCallback(false) {
+                override fun handleOnBackPressed() {
+                    // 展开态先收起搜索（收起回调会清词并恢复全量）
+                    binding.topBar.setSearchExpanded(false)
+                }
+            }
+            rssSearchBackCallback = callback
+            requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, callback)
+        }
+    }
+
+    /** R18.4：150ms 防抖写过滤词并触发就地过滤。 */
+    private fun scheduleRssSearch(raw: String) {
+        rssSearchJob?.cancel()
+        if (raw.isBlank()) {
+            if (rssFilterQuery.isNotEmpty()) {
+                rssFilterQuery = ""
+                applyRssFilter()
+            }
+            return
+        }
+        rssSearchJob = viewLifecycleOwner.lifecycleScope.launch {
+            delay(AppSearchBarSpec.DEBOUNCE_MS)
+            rssFilterQuery = raw
+            applyRssFilter()
+        }
+    }
+
+    /** R18.4：收起胶囊：清空过滤词并恢复全量。 */
+    private fun clearRssSearch() {
+        rssSearchJob?.cancel()
+        rssSearchJob = null
+        rssFilterQuery = ""
+        applyRssFilter()
+        rssSearchBackCallback?.isEnabled = false
+    }
+
+    /** R18.4：按当前形态应用就地过滤（现代=源芯片+当前源联动；经典=列表/二级标签联动）。 */
+    private fun applyRssFilter() {
+        if (!usingModernRss) {
+            applyClassicRssFilter()
+            return
+        }
+        val query = rssFilterQuery
+        if (query.isBlank()) {
+            renderRssSourceSelector()
+            if (rssFilterEmpty) {
+                rssFilterEmpty = false
+                binding.emptyState.gone()
+                val source = selectedRssSource
+                if (source != null) {
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        presentSource(source, rssSourceVersion)
+                    }
+                } else {
+                    renderEmptyState()
+                }
+            }
+            return
+        }
+        val filtered = currentFilteredRssSources()
+        renderRssSourceSelector(filtered)
+        if (filtered.isEmpty()) {
+            rssFilterEmpty = true
+            binding.emptyState.visible()
+            binding.rssFragmentContainer.gone()
+            binding.rssWebContainer.gone()
+            binding.topBar.showTags(false)
+            return
+        }
+        rssFilterEmpty = false
+        binding.emptyState.gone()
+        val selected = selectedRssSource
+        if (selected == null || filtered.none { it.sourceUrl == selected.sourceUrl }) {
+            val first = filtered.firstOrNull { it.canRenderInModernPage() }
+            if (first != null) {
+                selectSource(first, reload = true)
+            } else {
+                renderEmptyState()
+            }
+        } else if (binding.rssFragmentContainer.isGone && binding.rssWebContainer.isGone) {
+            // 从「无匹配」空态恢复到当前源
+            viewLifecycleOwner.lifecycleScope.launch {
+                presentSource(selected, rssSourceVersion)
+            }
+        }
+    }
+
+    /**
+     * R17 订阅文件夹搜索：主数据 [folderDesktopItemsAll] 不动，只写展示集合 [folderDesktopItems]。
+     * 无结果复用订阅现有空态容器（`rssFilterEmpty` → AppEmptyState(RESULT)），避免误报「没有订阅源」。
+     */
+    private fun applyFolderSearch(query: String) {
+        if (!isShowingFolder) return
+        folderDesktopItems = FolderDesktopSearch.filter(folderDesktopItemsAll, query)
+        val noMatch = query.isNotBlank() && folderDesktopItems.isEmpty()
+        rssFilterEmpty = noMatch
+        binding.folderComposeView.isVisible = !noMatch
+        binding.emptyState.isVisible = noMatch
+    }
+
+    /**
+     * v1.1：顶栏可见性单一同步入口：文件夹展开面板期间隐藏顶栏（全局搜索不可用）；
+     * 现代形态自身用 topBar 作顶栏，切换后必须恢复可见。
+     */
+    private fun syncRssTopBarForFolderPanel() {
+        if (view == null) return
+        binding.topBar.isGone = folderPanelExpanded && isShowingFolder && !usingModernRss
+    }
+
+    /** v1.1：面板展开/收起回调（隐藏/恢复顶栏；进入文件夹时隔离并清空顶栏全局搜索）。 */
+    private fun setRssFolderPanelExpanded(expanded: Boolean) {
+        if (folderPanelExpanded == expanded) return
+        folderPanelExpanded = expanded
+        // Compose 销毁兜底回调可能晚于视图解绑：仅标志复位，不触碰 binding
+        if (view == null) return
+        if (expanded) {
+            // 进入文件夹：顶栏搜索只作用于看板 ⇒ 收起展开态并清空过滤词，看板回到全量
+            if (binding.topBar.isSearchExpanded) {
+                binding.topBar.setSearchExpanded(false)
+            }
+            if (rssFilterQuery.isNotBlank()) {
+                clearRssSearch()
+            }
+        }
+        syncRssTopBarForFolderPanel()
+    }
+
+    /** v1.1：面板搜索条回车 → 携带文件夹作用域（分组名 / @type:N）打开订阅搜索页。 */
+    private fun submitRssFolderSearch(folder: FolderDesktopItem.Folder, query: String) {
+        val byType = AppConfig.sourceGroupStyle == 1
+        RssSearchActivity.start(
+            requireContext(),
+            query.trim().ifEmpty { null },
+            FolderSearchScopes.rssScope(byType, folder.groupKey),
+            currentSearchLayoutMode(),
+        )
+    }
+
+    /** R18.4：经典形态本地过滤（基表缓存 classicBaseSources，不重查 DB）。 */
+    private fun applyClassicRssFilter() {
+        if (usingModernRss) return
+        if (isShowingFolder) {
+            applyFolderSearch(rssFilterQuery)
+            return
+        }
+        val filtered = RssSourceLocalFilter.filter(classicBaseSources, rssFilterQuery)
+        val items = if (selectedRssTag.isNullOrBlank()) filtered
+        else filtered.filter { it.sourceName == selectedRssTag }
+        adapter.setItems(items)
+        renderRssSecondaryTags(filtered)
+        val queryActive = rssFilterQuery.isNotBlank()
+        if (queryActive && items.isEmpty()) {
+            rssFilterEmpty = true
+            binding.recyclerView.gone()
+            binding.emptyState.visible()
+        } else if (queryActive) {
+            if (rssFilterEmpty) {
+                rssFilterEmpty = false
+                binding.emptyState.gone()
+                binding.recyclerView.visible()
+            }
+        } else if (rssFilterEmpty) {
+            rssFilterEmpty = false
+            binding.emptyState.gone()
+            binding.recyclerView.visible()
+        }
     }
 
     // fix-rss-search-scope: 按当前浏览上下文计算搜索范围（分组/类型/未分组），全部时 null 保持全局
@@ -992,14 +1279,9 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         binding.topBar.applyStatusBarPadding(withInitialPadding = true)
         binding.topBar.setMode(MainTopBarView.Mode.RSS)
         binding.topBar.setTitle(getString(R.string.rss))
-        binding.topBar.setSearchHint(getString(R.string.rss_search_key))
-        // 顶栏搜索按钮：弹 RssSearchActivity 全屏搜索页（key=null 空关键词进入）
-        // fix-rss-search-scope: 按当前浏览上下文（分组/类型/未分组）限定搜索范围，根目录保持全局
-        binding.topBar.searchButton.setOnClickListener {
-            RssSearchActivity.start(requireContext(), null, buildSearchScope(), currentSearchLayoutMode())
-        }
-        // 登录为每源入口（列表长按菜单），不在订阅页顶栏显示；搜索已改为弹全屏搜索页，隐藏内置搜索条
-        binding.topBar.setSearchEntryVisible(false)
+        // R18.4：统一顶栏搜索胶囊（就地过滤订阅源 + 回车进订阅搜索页，范围沿用当前分组/类型）
+        setupRssSearchEntry()
+        // 登录为每源入口（列表长按菜单），不在订阅页顶栏显示
         // ui-batch-fix-0905：星标/刷新等一级按钮收口到三点菜单（setMode(Mode.RSS) 默认隐藏 moreButton，
         // 此处经典路径手动启用；modern 形态走 initModernRssView → setMode 自动隐藏，互不影响）
         binding.topBar.setActionsVisible(star = false, refresh = false, login = false)
@@ -1093,6 +1375,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     // margin 单源驱动——sourceMargin 变更经 onConfigChanged→applyView→upFolderView 重组重读）
     private fun initFolderComposeView() {
         binding.folderComposeView.setContent {
+            io.legado.app.help.perf.StartupTrace.mark("compose.rss.folder")
             LegadoTheme {
                 // 按类型（sourceGroupStyle==1）只是文件夹样式的视觉变化：类型不是用户分组，
                 // 因此**禁用长按拖拽合并**（用户 2026-12-01 裁定）；按分组时才允许拖拽。
@@ -1111,30 +1394,83 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
                     }
                 FolderDesktopGrid(
                     items = folderDesktopItems,
-                    gridSize = AppConfig.folderMosaicSize,
+                    gridSize = folderComposeMosaicSize,
                     columns = folderComposeSpanCount,
                     spacing = folderComposeMargin.dp,
+                    folderKeyPrefix = "rss",
                     // 类型分组是虚拟分组：文件夹自身不可拖（避免误合并）；搜索中结果非固定序也禁用
-                    dragEnabled = !groupingByType && currentSearchKey.isNullOrBlank(),
-                    reorderEnabled = !groupingByType && currentSearchKey.isNullOrBlank(),
+                    dragEnabled = !groupingByType && currentSearchKey.isNullOrBlank() && rssFilterQuery.isBlank(),
+                    reorderEnabled = !groupingByType && currentSearchKey.isNullOrBlank() && rssFilterQuery.isBlank(),
                     reorderFolders = !groupingByType,
                     // 成员排序：按类型分组也开放（用户 2026-12-05 要求）；搜索中禁用
-                    reorderMembers = currentSearchKey.isNullOrBlank(),
+                    reorderMembers = currentSearchKey.isNullOrBlank() && rssFilterQuery.isBlank(),
                     // 类型分组点开原地展开面板（成员可拖拽）；不再跳回旧列表
                     expandInPlace = true,
-                    onReorder = if (currentSearchKey.isNullOrBlank()) {
+                    onReorder = if (currentSearchKey.isNullOrBlank() && rssFilterQuery.isBlank()) {
                         ::handleRssReorder
                     } else {
                         null
                     },
                     onOpenSource = { source ->
                         folderDesktopSources.firstOrNull { it.sourceUrl == source.id }
-                            ?.let { openRss(it) }
+                            ?.let { item -> resolveFolderFullSource(item) { openRss(it) } }
                     },
                     // 长按订阅源（网格条目与文件夹面板成员）恢复原源列表菜单（编辑/置顶/登录/删除/禁用）
                     onLongPressSource = { source ->
                         folderDesktopSources.firstOrNull { it.sourceUrl == source.id }
                             ?.let(::showFolderRssSourceMenu)
+                    },
+                    // 长按即时气泡：长按立刻出现操作项，移动超过 slop 自动收起转拖拽
+                    longPressActions = { item ->
+                        when (item) {
+                            is FolderDesktopItem.Folder -> {
+                                if (groupingByType) {
+                                    emptyList()
+                                } else {
+                                    listOf(
+                                        FolderBubbleAction(getString(R.string.edit)) {
+                                            showFolderEdit(item)
+                                        },
+                                        FolderBubbleAction(getString(R.string.folder_dissolve)) {
+                                            dissolveRssFolder(item)
+                                        }
+                                    ) + if (FolderCoverSpecifiedPicker.canSpecify(AppConfig.isNightTheme)) {
+                                        listOf(
+                                            FolderBubbleAction(getString(R.string.folder_cover_specified_for_folder)) {
+                                                FolderCoverSpecifiedPicker.show(
+                                                    context = requireContext(),
+                                                    isNight = AppConfig.isNightTheme,
+                                                    folderKey = "rss:${item.groupKey}"
+                                                ) { upFolderView() }
+                                            }
+                                        )
+                                    } else {
+                                        emptyList()
+                                    } + listOf(
+                                        FolderBubbleAction(getString(R.string.disable_source)) {
+                                            batchDisableRssFolder(item)
+                                        },
+                                        FolderBubbleAction(getString(R.string.move_to_recycle_bin)) {
+                                            batchRecycleRssFolder(item)
+                                        },
+                                        FolderBubbleAction(getString(R.string.delete), danger = true) {
+                                            batchDeleteRssFolder(item)
+                                        }
+                                    )
+                                }
+                            }
+
+                            is FolderDesktopItem.Source ->
+                                folderDesktopSources.firstOrNull { it.sourceUrl == item.id }
+                                    ?.let { buildFolderRssBubbleActions(it) }
+                                    .orEmpty()
+                        }
+                    },
+                    // 展开面板成员：携带父文件夹 key，用于在成员气泡首项追加「移出」；按类型虚拟分组不注入
+                    folderMemberLongPressActions = { folderKey, source ->
+                        folderDesktopSources.firstOrNull { it.sourceUrl == source.id }
+                            ?.let { buildFolderRssBubbleActions(it, folderKey.takeIf { !groupingByType }) }
+                            .orEmpty()
                     },
                     onEditFolder = editFolder,
                     onDrop = drop,
@@ -1148,6 +1484,10 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
                     },
                     // 展开面板内保持源列表的 50dp 图标尺寸（不再放大成整格封面）
                     expandMemberStyle = FolderMemberStyle.Icon,
+                    loading = folderLoading.value,
+                    onPanelExpandedChange = ::setRssFolderPanelExpanded,
+                    onFolderSearchSubmit = ::submitRssFolderSearch,
+                    folderSearchHint = getString(R.string.search_rss_source),
                 )
             }
         }
@@ -1195,8 +1535,11 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             binding.topBar.showTags(false)
             binding.topBar.setPrimaryItems(emptyList(), 0)
             binding.recyclerView.isGone = true
+            // R17 订阅文件夹搜索：先清掉列表/现代形态残留的空态，再按当前过滤词重放
+            binding.emptyState.gone()
             binding.folderComposeView.isVisible = true
             upFolderView()
+            applyFolderSearch(rssFilterQuery)
         } else {
             // 列表视图（标签模式 或 列表平铺 或 文件夹点击后）
             binding.folderComposeView.isGone = true
@@ -1208,7 +1551,11 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
                 binding.topBar.setPrimaryItems(emptyList(), 0)
             }
             applyListView()
+            if (rssFilterQuery.isNotBlank() && classicBaseSources.isNotEmpty()) {
+                applyClassicRssFilter()
+            }
         }
+        syncRssTopBarForFolderPanel()
     }
 
     // source-layout-deep-refactor 文件夹视图配置对话框（Compose 版，对齐书架布局弹框样式）
@@ -1248,23 +1595,69 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         // （"文件夹间距不立即生效"根因：只写 AppConfig 不写 State，Compose 读到的仍是旧值）
         folderComposeMargin = AppConfig.sourceMargin
         folderComposeSpanCount = effectiveSpanCount()
-        // source-folder-cover: 批量加载分组封面缓存（内核单源，UI 不直连 DAO）
-        viewLifecycleOwner.lifecycleScope.launch {
-            val covers = kotlin.runCatching {
-                RssSourceKernel.groupCovers()
-            }.getOrDefault(emptyMap())
-            val allSources = kotlin.runCatching {
-                RssSourceKernel.sources()
-            }.getOrDefault(emptyList()).filter { it.enabled }
-            val folderOrder = readRssFolderOrder()
-            if (!isAdded) return@launch
-            folderComposeCovers = covers
-            buildFolderDesktopItems(
-                allSources = allSources,
-                covers = covers,
-                byType = AppConfig.sourceGroupStyle == 1,
-                folderOrder = folderOrder,
-            )
+        folderComposeMosaicSize = AppConfig.folderMosaicSize
+        folderLoadJob?.cancel()
+        folderLoadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val currentJob = coroutineContext[Job]
+            // Rev3：进程内快照首帧——热返回/视图重建先用上一帧渲染（不出骨架），后台静默刷新覆盖
+            if (folderDesktopItems.isEmpty()) {
+                FolderDesktopSnapshotStore.get<RssSourceFolderItem>(
+                    FolderDesktopSnapshotStore.KEY_RSS
+                )?.takeIf { it.items.isNotEmpty() }?.let { snapshot ->
+                    folderComposeCovers = snapshot.covers
+                    folderDesktopSources = snapshot.sources
+                    folderDesktopItemsAll = snapshot.items
+                    applyFolderSearch(rssFilterQuery)
+                    folderLoading.value = false
+                }
+            }
+            // 仅无数据且无快照时展示骨架；已有数据刷新不闪骨架
+            if (folderDesktopItems.isEmpty()) {
+                folderLoading.value = true
+            }
+            try {
+                // 轻量投影 + 分组封面并行拉取；分组/映射/图标绝对化下沉 Default（Rev3）
+                val (covers, allSources) = coroutineScope {
+                    val coversDeferred = async {
+                        kotlin.runCatching { RssSourceKernel.groupCovers() }
+                            .getOrDefault(emptyMap())
+                    }
+                    val sourcesDeferred = async {
+                        kotlin.runCatching { RssSourceKernel.enabledFolderParts() }
+                            .getOrDefault(emptyList())
+                    }
+                    coversDeferred.await() to sourcesDeferred.await()
+                }
+                val folderOrder = readRssFolderOrder()
+                val byType = AppConfig.sourceGroupStyle == 1
+                val typeLabels = Triple(
+                    getString(R.string.type_web),
+                    getString(R.string.type_image),
+                    getString(R.string.type_video),
+                )
+                val built = withContext(Dispatchers.Default) {
+                    buildFolderDesktopData(allSources, covers, byType, folderOrder, typeLabels)
+                }
+                if (!isAdded) return@launch
+                folderComposeCovers = covers
+                folderDesktopSources = allSources
+                folderDesktopItemsAll = built
+                folderFullSourceCache.clear()
+                FolderDesktopSnapshotStore.put(
+                    FolderDesktopSnapshotStore.KEY_RSS,
+                    FolderDesktopSnapshot(built, allSources, covers),
+                )
+                applyFolderSearch(rssFilterQuery)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("订阅文件夹加载失败", e)
+            } finally {
+                // 仅最新任务可结束 loading，防止旧任务取消时把新任务的骨架关掉
+                if (folderLoadJob === currentJob) {
+                    folderLoading.value = false
+                }
+            }
         }
     }
 
@@ -1277,10 +1670,17 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
                 viewLifecycleOwner.lifecycle,
                 Lifecycle.State.RESUMED,
                 AppDatabase.RSS_SOURCE_TABLE_NAME
-            ).conflate().collect {
-                groups = it.toCollection(linkedSetOf())
-                if (isShowingFolder) {
-                    upFolderView()
+            ).conflate().collect { incoming ->
+                val nextGroups = incoming.toCollection(linkedSetOf())
+                val changed = nextGroups != groups
+                groups = nextGroups
+                // Rev3：首次发射仅建立基线，避免与初始 upFolderView 重复全量重建；
+                // 后续真实分组变化仍刷新文件夹（不再用 drop(1) 以免生命周期重启丢首帧）
+                if (!groupsFlowSeeded) {
+                    groupsFlowSeeded = true
+                    if (isTagMode) upTabLayout()
+                } else if (isShowingFolder) {
+                    if (changed) upFolderView()
                 } else if (isTagMode) {
                     upTabLayout()  // D1: 标签模式下刷新 Tab
                 }
@@ -1331,12 +1731,9 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
                     .onFailure { AppLog.put("订阅源未读标记查询失败", it) }
                     .getOrDefault(emptyList()).toHashSet()
                 adapter.unreadOrigins = unreadOrigins
-                // D1: 二级源标签过滤到单个源（选中标签）/ 全部
-                adapter.setItems(
-                    if (selectedRssTag.isNullOrBlank()) sorted
-                    else sorted.filter { it.sourceName == selectedRssTag }
-                )
-                renderRssSecondaryTags(sorted)
+                // R18.4：缓存排序后基表，过滤/标签切换均在此内存表上做，不再查库
+                classicBaseSources = sorted
+                applyClassicRssFilter()
             }
         }
     }
@@ -1422,19 +1819,23 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         )
     }
 
-    private fun buildFolderDesktopItems(
-        allSources: List<RssSource>,
+    /**
+     * 纯数据构建（可在 Default 线程调用）：只读入参、产出新列表，不写 Fragment 状态。
+     * Rev3：主线程只负责取文案标签与写状态，避免 5000+ 源分组/排序阻塞 UI。
+     */
+    private fun buildFolderDesktopData(
+        allSources: List<RssSourceFolderItem>,
         covers: Map<String, String?>,
-        byType: Boolean = false,
-        folderOrder: List<String> = emptyList(),
-    ) {
-        folderDesktopSources = allSources
+        byType: Boolean,
+        folderOrder: List<String>,
+        typeLabels: Triple<String, String, String>,
+    ): List<FolderDesktopItem> {
         if (byType) {
             // 按类型：类型不是用户分组 ⇒ 仅作视觉文件夹，禁止拖拽/编辑（见 initFolderComposeView）
-            val typeFolders = listOf(
-                Triple(SourceGroupCover.KEY_TYPE_WEB, getString(R.string.type_web), 0),
-                Triple(SourceGroupCover.KEY_TYPE_IMAGE, getString(R.string.type_image), 1),
-                Triple(SourceGroupCover.KEY_TYPE_VIDEO, getString(R.string.type_video), 2),
+            return listOf(
+                Triple(SourceGroupCover.KEY_TYPE_WEB, typeLabels.first, 0),
+                Triple(SourceGroupCover.KEY_TYPE_IMAGE, typeLabels.second, 1),
+                Triple(SourceGroupCover.KEY_TYPE_VIDEO, typeLabels.third, 2),
             ).map { (key, label, type) ->
                 FolderDesktopItem.Folder(
                     groupKey = key,
@@ -1442,18 +1843,16 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
                     members = allSources.filter { it.type == type }.map { source ->
                         FolderMosaicItem(
                             key = source.sourceUrl,
-                            icon = source.sourceIcon,
+                            icon = source.getAbsoluteIcon(),
                             tileText = source.sourceName,
                         )
                     },
                     customCover = covers[key],
                 )
             }
-            folderDesktopItems = typeFolders
-            return
         }
-        val grouped = LinkedHashMap<String, MutableList<RssSource>>()
-        val ungrouped = mutableListOf<RssSource>()
+        val grouped = LinkedHashMap<String, MutableList<RssSourceFolderItem>>()
+        val ungrouped = mutableListOf<RssSourceFolderItem>()
         allSources.forEach { source ->
             // 组标签去重：避免历史重复标签让同一源在同一文件夹出现两次（LazyGrid 重复 key 崩溃）
             val tags = source.sourceGroup?.splitNotBlank(",")?.filter { it.isNotBlank() }?.distinct()
@@ -1471,7 +1870,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
                 members = list.distinctBy { it.sourceUrl }.map { source ->
                     FolderMosaicItem(
                         key = source.sourceUrl,
-                        icon = source.sourceIcon,
+                        icon = source.getAbsoluteIcon(),
                         tileText = source.sourceName,
                     )
                 },
@@ -1482,7 +1881,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             FolderDesktopItem.Source(
                 id = source.sourceUrl,
                 label = source.sourceName,
-                icon = source.sourceIcon,
+                icon = source.getAbsoluteIcon(),
                 tileText = source.sourceName,
             )
         }
@@ -1491,7 +1890,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             val indexMap = folderOrder.withIndex().associate { it.value to it.index }
             folders.sortedBy { indexMap[it.groupKey] ?: Int.MAX_VALUE }
         }
-        folderDesktopItems = orderedFolders + scattered
+        return orderedFolders + scattered
     }
 
     /**
@@ -1592,42 +1991,189 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         }
         dialog.onDelete = {
             viewLifecycleOwner.lifecycleScope.launch {
-                RssSourceKernel.deleteGroup(folder.groupKey)
+                RssSourceKernel.dissolveGroup(folder.groupKey)
                 upFolderView()
             }
         }
         showDialogFragment(dialog)
     }
 
+    /** 文件夹长按「解散」：二次确认后把当前分组从全部成员的分组字段中精确移除（保留其它分组，源保留）。 */
+    private fun dissolveRssFolder(folder: FolderDesktopItem.Folder) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val members = kotlin.runCatching {
+                RssSourceKernel.exactSourcesInGroup(folder.groupKey)
+            }.getOrDefault(emptyList())
+            if (members.isEmpty()) return@launch
+            showComposeConfirmDialog(
+                title = getString(R.string.folder_dissolve),
+                message = getString(R.string.folder_dissolve_msg, folder.label, members.size),
+                positiveText = getString(R.string.yes),
+                negativeText = getString(R.string.no),
+                onPositive = {
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        kotlin.runCatching { RssSourceKernel.dissolveGroup(folder.groupKey) }
+                        refreshFolderAfterMutation()
+                        toastOnUi(getString(R.string.folder_dissolve_done, folder.label))
+                    }
+                }
+            )
+        }
+    }
+
+    /** 批量/成员动作后刷新文件夹数据（文件夹仅在分组集合变化时自动重建，写源动作必须显式刷新兜底）。 */
+    private fun refreshFolderAfterMutation() {
+        if (isShowingFolder) upFolderView()
+    }
+
+    /** 文件夹长按「禁用」：把精确归属该分组的全部源置为禁用，成功 Toast 计数。 */
+    private fun batchDisableRssFolder(folder: FolderDesktopItem.Folder) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val members = kotlin.runCatching {
+                RssSourceKernel.exactSourcesInGroup(folder.groupKey)
+            }.getOrDefault(emptyList())
+            if (members.isEmpty()) return@launch
+            val count = RssSourceKernel.setEnabled(members.map { it.sourceUrl }, false)
+            refreshFolderAfterMutation()
+            toastOnUi(getString(R.string.folder_batch_disabled, count))
+        }
+    }
+
+    /** 文件夹长按「移入回收站」：二次确认后强制回收精确归属的全部源。 */
+    private fun batchRecycleRssFolder(folder: FolderDesktopItem.Folder) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val members = kotlin.runCatching {
+                RssSourceKernel.exactSourcesInGroup(folder.groupKey)
+            }.getOrDefault(emptyList())
+            if (members.isEmpty()) return@launch
+            showComposeConfirmDialog(
+                title = getString(R.string.draw),
+                message = getString(R.string.folder_batch_recycle_msg, folder.label, members.size),
+                positiveText = getString(R.string.yes),
+                negativeText = getString(R.string.no),
+                onPositive = {
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        RssSourceKernel.moveSourcesToRecycleBin(members)
+                        refreshFolderAfterMutation()
+                    }
+                }
+            )
+        }
+    }
+
+    /** 文件夹长按「删除」：二次确认后批量删除精确归属的全部源（遵循全局回收站开关）。 */
+    private fun batchDeleteRssFolder(folder: FolderDesktopItem.Folder) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val members = kotlin.runCatching {
+                RssSourceKernel.exactSourcesInGroup(folder.groupKey)
+            }.getOrDefault(emptyList())
+            if (members.isEmpty()) return@launch
+            showComposeConfirmDialog(
+                title = getString(R.string.draw),
+                message = getString(R.string.folder_batch_delete_msg, folder.label, members.size),
+                positiveText = getString(R.string.yes),
+                negativeText = getString(R.string.no),
+                dangerPositive = true,
+                onPositive = {
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        RssSourceKernel.deleteSources(members)
+                        refreshFolderAfterMutation()
+                    }
+                }
+            )
+        }
+    }
+
     /**
      * 文件夹内订阅源长按菜单：复刻原源列表长按（R.menu.rss_main_item）——
      * 编辑 / 置顶 / 登录（有登录 URL 时）/ 删除 / 禁用。
      */
-    private fun showFolderRssSourceMenu(rssSource: RssSource) {
+    private fun showFolderRssSourceMenu(item: RssSourceFolderItem) {
         // Compose 网格没有 anchor View，复用原菜单资源的文案 + 项目统一的 Compose 动作列表。
-        val menu = android.widget.PopupMenu(requireContext(), null)
-        menu.menuInflater.inflate(R.menu.rss_main_item, menu.menu)
-        val entries = (0 until menu.menu.size())
-            .map { menu.menu.getItem(it) }
-            .filter { it.itemId != R.id.menu_login || !rssSource.loginUrl.isNullOrBlank() }
+        // 菜单标签用轻量投影即时渲染，具体动作按需异步取完整实体（ADR-09）。
+        val entries = folderRssMenuEntries(item.loginUrl)
         showComposeActionListDialog(
-            title = rssSource.sourceName,
+            title = item.sourceName,
             labels = entries.map { it.title.toString() },
             dangerIndices = entries.indices
                 .filter { entries[it].itemId == R.id.menu_del }
                 .toSet(),
             onSelected = { index ->
-                when (entries.getOrNull(index)?.itemId) {
-                    R.id.menu_edit -> edit(rssSource)
-                    R.id.menu_top -> toTop(rssSource)
-                    R.id.menu_login -> login(rssSource)
-                    R.id.menu_move_recycle -> moveToRecycleBin(rssSource)
-                    R.id.menu_del -> del(rssSource)
-                    R.id.menu_disable -> disable(rssSource)
-                    else -> Unit
-                }
+                val itemId = entries.getOrNull(index)?.itemId
+                resolveFolderFullSource(item) { full -> dispatchFolderRssMenu(full, itemId) }
             },
         )
+    }
+
+    /**
+     * 长按即时气泡：与 [showFolderRssSourceMenu] 同源动作（编辑/置顶/登录/删除/禁用）。
+     * 文件夹展开面板内的成员传入 [folderKey] 时，在首项追加「移出」（仅退出当前文件夹分组）。
+     */
+    private fun buildFolderRssBubbleActions(
+        item: RssSourceFolderItem,
+        folderKey: String? = null,
+    ): List<FolderBubbleAction> = buildList {
+        if (folderKey != null) {
+            add(
+                FolderBubbleAction(getString(R.string.folder_remove_from_folder)) {
+                    removeSourceFromFolder(item.sourceUrl, folderKey)
+                }
+            )
+        }
+        folderRssMenuEntries(item.loginUrl).forEach { entry ->
+            add(
+                FolderBubbleAction(
+                    label = entry.title.toString(),
+                    danger = entry.itemId == R.id.menu_del,
+                ) { resolveFolderFullSource(item) { full -> dispatchFolderRssMenu(full, entry.itemId) } }
+            )
+        }
+    }
+
+    /** 文件夹成员长按「移出」：仅移除当前文件夹分组标签，保留其它分组。 */
+    private fun removeSourceFromFolder(sourceUrl: String, folderKey: String) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val ok = kotlin.runCatching {
+                RssSourceKernel.removeSourceFromGroup(sourceUrl, folderKey)
+            }.getOrDefault(false)
+            if (!ok) return@launch
+            refreshFolderAfterMutation()
+            toastOnUi(getString(R.string.folder_remove_from_folder_done, folderKey))
+        }
+    }
+
+    private fun folderRssMenuEntries(loginUrl: String?): List<android.view.MenuItem> {
+        val menu = android.widget.PopupMenu(requireContext(), null)
+        menu.menuInflater.inflate(R.menu.rss_main_item, menu.menu)
+        return (0 until menu.menu.size())
+            .map { menu.menu.getItem(it) }
+            .filter { it.itemId != R.id.menu_login || !loginUrl.isNullOrBlank() }
+    }
+
+    /** 轻量投影按需解析完整订阅源实体（会话级缓存；文件夹刷新后清空防陈旧）。 */
+    private fun resolveFolderFullSource(item: RssSourceFolderItem, action: (RssSource) -> Unit) {
+        folderFullSourceCache[item.sourceUrl]?.let {
+            action(it)
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val full = kotlin.runCatching { RssSourceKernel.source(item.sourceUrl) }
+                .getOrNull() ?: return@launch
+            folderFullSourceCache[item.sourceUrl] = full
+            action(full)
+        }
+    }
+
+    private fun dispatchFolderRssMenu(rssSource: RssSource, itemId: Int?) {
+        when (itemId) {
+            R.id.menu_edit -> edit(rssSource)
+            R.id.menu_top -> toTop(rssSource)
+            R.id.menu_login -> login(rssSource)
+            R.id.menu_move_recycle -> moveToRecycleBin(rssSource)
+            R.id.menu_del -> del(rssSource)
+            R.id.menu_disable -> disable(rssSource)
+            else -> Unit
+        }
     }
 
     private fun onFolderDrop(
@@ -1750,10 +2296,17 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     override fun toTop(rssSource: RssSource) {
-        viewModel.topSource(rssSource)
+        viewLifecycleOwner.lifecycleScope.launch {
+            // 置顶会改 customOrder（文件夹成员按 customOrder 升序），写库完成后刷新才能看到新顺序
+            kotlin.runCatching { RssSourceKernel.moveToTop(rssSource.sourceUrl) }
+                .onFailure { toastOnUi(it.localizedMessage ?: "") }
+            refreshFolderAfterMutation()
+        }
     }
 
     override fun login(rssSource: RssSource) {
+        // 登录可能改变登录态/分组字段，返回时刷新文件夹
+        folderRefreshPending = true
         startActivity<SourceLoginActivity> {
             putExtra("type", "rssSource")
             putExtra("key", rssSource.sourceUrl)
@@ -1761,6 +2314,8 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     override fun edit(rssSource: RssSource) {
+        // 编辑保存可能改名称/图标/分组，返回时刷新文件夹
+        folderRefreshPending = true
         startActivity<RssSourceEditActivity> {
             putExtra("sourceUrl", rssSource.sourceUrl)
         }
@@ -1774,7 +2329,13 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             negativeText = getString(R.string.no),
             dangerPositive = true,
             onPositive = {
-                viewModel.del(rssSource)
+                viewLifecycleOwner.lifecycleScope.launch {
+                    // 删除=彻底删除（不入回收站）；挂起完成后再刷新，避免读到写前旧数据
+                    kotlin.runCatching {
+                        RssSourceKernel.deleteSources(listOf(rssSource))
+                    }.onFailure { toastOnUi(it.localizedMessage ?: "") }
+                    refreshFolderAfterMutation()
+                }
             }
         )
     }
@@ -1786,12 +2347,23 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             positiveText = getString(R.string.yes),
             negativeText = getString(R.string.no),
             onPositive = {
-                viewModel.moveToRecycleBin(rssSource)
+                viewLifecycleOwner.lifecycleScope.launch {
+                    // 显式移入：强制入库后删除主表；挂起完成后再刷新文件夹
+                    kotlin.runCatching {
+                        RssSourceKernel.moveSourcesToRecycleBin(listOf(rssSource))
+                    }.onFailure { toastOnUi(it.localizedMessage ?: "") }
+                    refreshFolderAfterMutation()
+                }
             }
         )
     }
 
     override fun disable(rssSource: RssSource) {
-        viewModel.disable(rssSource)
+        viewLifecycleOwner.lifecycleScope.launch {
+            kotlin.runCatching {
+                RssSourceKernel.setEnabled(listOf(rssSource.sourceUrl), false)
+            }.onFailure { toastOnUi(it.localizedMessage ?: "") }
+            refreshFolderAfterMutation()
+        }
     }
 }

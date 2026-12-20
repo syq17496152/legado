@@ -107,6 +107,8 @@ class ChapterReviewDialog() : ComposeDialogFragment() {
 
                 AppDialogFrame(
                     title = stringResource(R.string.chapter_review_title),
+                    // 段评列表是 LazyColumn：关闭框架外层 verticalScroll，避免无限高度约束崩溃
+                    scrollContent = false,
                     content = {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             when (val s = state) {
@@ -184,7 +186,9 @@ class ChapterReviewDialog() : ComposeDialogFragment() {
             fieldSurface = Color(ColorUtils.blendColors(surface, accent, 0.10f)),
             primaryText = Color(primary),
             secondaryText = Color(ColorUtils.withAlpha(primary, 0.72f)),
-            stroke = Color(ColorUtils.withAlpha(primary, 0.16f))
+            stroke = Color(ColorUtils.withAlpha(primary, 0.16f)),
+            // 阅读页内浮层跟阅读背景纯色，不得叠 App 主题面板壁纸
+            drawPanelImage = false
         )
     }
 

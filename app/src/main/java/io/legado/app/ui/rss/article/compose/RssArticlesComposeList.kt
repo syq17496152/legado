@@ -8,7 +8,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,8 +30,6 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed as staggeredItemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +56,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.ui.widget.recycler.LoadMoreView
+import io.legado.app.ui.widget.components.AppShapes
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 
@@ -183,7 +181,7 @@ object RssArticleListSpacing {
  * - **样式 0**（`item_rss_article`）：100dp 定高行、纵向 16dp 内边距 + **左右 `OUTER_DP`(4dp)**（原 16dp）；
  *   标题 16sp 粗体 2 行（已读转 `tv_text_summary`）、日期 12sp 斜体、右侧 110×68 圆角 12dp 封面（未加载留白）。
  * - **样式 1**（`item_rss_article_1`）：整宽封面 220dp（上 12dp / **左右 `OUTER_DP`(4dp)** 外边距，原左右各 12dp）+
- *   标题 15sp 粗体 2 行 + 日期 11sp + 末尾 8dp `bg_divider_line` 分隔块。
+ *   标题 15sp 粗体 2 行 + 日期 11sp（底部 12dp 留白；2026-12-19 用户反馈去除原 8dp `bg_divider_line` 分隔黑条）。
  * - **样式 2**（`item_rss_article_2`）：两列网格，条目**纵向**内边距 t8/b6；封面 272dp、标题 13sp、日期 11sp。
  * - **样式 4**（`item_rss_article_4`）：三列网格，条目**纵向**内边距 t8/b6；封面 182dp（其余同上）。
  * - **样式 2/4 的横向留白**：外沿 = 容器头尾 `contentPadding = OUTER_DP`，条目间距 =
@@ -192,9 +190,8 @@ object RssArticleListSpacing {
  *   底色 + 0.8dp `card_border_water` 描边），封面高度按**真实宽高比**回填；竖屏 2 列 / 横屏 3 列，
  *   横屏下标题 16sp/5 行、日期 14sp（原 XML 是两个变体，此处按配置折叠为同一实现）；
  *   横向与纵向间距同为 `GAP_DP`（原为 px 等价的 40px 横向 / 60px 纵向 —— 随屏幕密度反向放大）。
- * - 线性样式的行间分隔线沿用原 `VerticalDivider`（即 `@drawable/ic_divider` ⇒ `@color/bg_divider_line`）；
- *   Compose 侧以 `HorizontalDivider` 落在条目内，高度 1dp（原 drawable 为 1px 且不占布局高度，
- *   每行多出不到 1dp，属可接受差异）。
+ * - 线性样式（列表/单列）**不画行间分隔线**（2026-12-19 用户反馈 `bg_divider_line` 黑条特别丑，且
+ *   双列/瀑布/三列/自由样式本就无分隔线）：改由行内留白分隔，与其余样式保持同一观感。
  * - 按下态**不加水波**：原条目根 View 无 `selectableItemBackground`（与全文搜索结果条目不同），
  *   `indication = null` 保持「零按下反馈」的既有观感。
  *
@@ -334,23 +331,17 @@ fun RssArticlesComposeList(
             contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding)
         ) {
             itemsIndexed(items = items, key = { index, _ -> keys[index] }) { _, item ->
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (style == 1) {
-                        RssArticleBigCoverRow(item = item, onClick = { onItemClick(item) })
-                    } else {
-                        RssArticleListRow(
-                            title = item.title,
-                            pubDate = item.pubDate,
-                            read = item.read,
-                            origin = item.origin,
-                            link = item.link,
-                            onClick = { onItemClick(item) }
-                        )
-                    }
-                    // 原 DividerItemDecoration 在任意相邻两项之间都有分隔线（含末条与页脚之间，末条之后无）
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = colorResource(R.color.bg_divider_line)
+                // 2026-12-19 用户反馈：行间 `bg_divider_line` 分隔黑条特别丑 ⇒ 线性样式改由留白分隔，不画分隔线
+                if (style == 1) {
+                    RssArticleBigCoverRow(item = item, onClick = { onItemClick(item) })
+                } else {
+                    RssArticleListRow(
+                        title = item.title,
+                        pubDate = item.pubDate,
+                        read = item.read,
+                        origin = item.origin,
+                        link = item.link,
+                        onClick = { onItemClick(item) }
                     )
                 }
             }
@@ -421,7 +412,7 @@ fun RssArticleListRow(
     }
 }
 
-/** 样式 1 行（`item_rss_article_1`）：整宽大封面 + 标题 + 日期 + 8dp 分隔块 */
+/** 样式 1 行（`item_rss_article_1`）：整宽大封面 + 标题 + 日期（底部 12dp 留白分隔，无黑条分隔块） */
 @Composable
 private fun RssArticleBigCoverRow(
     item: RssArticle,
@@ -458,14 +449,7 @@ private fun RssArticleBigCoverRow(
             overflow = TextOverflow.Ellipsis,
             fontSize = 11.sp,
             color = colorResource(R.color.primaryText),
-            modifier = Modifier.padding(start = outer, end = outer, top = 10.dp)
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp)
-                .height(8.dp)
-                .background(colorResource(R.color.bg_divider_line))
+            modifier = Modifier.padding(start = outer, end = outer, top = 10.dp, bottom = 12.dp)
         )
     }
 }
@@ -529,12 +513,12 @@ private fun RssArticleCardRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(AppShapes.Button)
             .background(colorResource(R.color.card_bg_water))
             .border(
                 width = 0.8.dp,
                 color = colorResource(R.color.card_border_water),
-                shape = RoundedCornerShape(12.dp)
+                shape = AppShapes.Button
             )
             .rssRowClickable(onClick)
     ) {

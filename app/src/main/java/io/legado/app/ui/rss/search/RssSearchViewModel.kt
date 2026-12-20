@@ -9,6 +9,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.data.entities.SearchRssArticle
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.search.SearchHistoryRepository
 import io.legado.app.model.rss.RssSearchModel
 import io.legado.app.model.rss.RssSearchScope
 import io.legado.app.utils.ConflateLiveData
@@ -142,30 +143,27 @@ class RssSearchViewModel(application: Application) : BaseViewModel(application) 
     }
 
     /**
-     * 保存搜索关键字（订阅源搜索历史，type=1）
+     * 保存搜索关键字（订阅源搜索历史，scene=RSS）
      */
     fun saveSearchKey(key: String) {
         execute {
-            appDb.searchKeywordDao.get(key, 1)?.let {
-                it.usage += 1
-                it.lastUseTime = System.currentTimeMillis()
-                appDb.searchKeywordDao.update(it)
-            } ?: appDb.searchKeywordDao.insert(SearchKeyword(word = key, usage = 1, type = 1))
+            // R23.1：读写统一走 SearchHistoryRepository（同词提顶 + 上限 20）
+            SearchHistoryRepository.record(SearchHistoryRepository.Scene.RSS, key)
         }
     }
 
     /**
-     * 清空订阅源搜索关键字（仅 type=1，不影响书源搜索历史 type=0）
+     * 清空订阅源搜索关键字（仅 RSS 场景，不影响书源/正文搜索历史）
      */
     fun clearHistory() {
         execute {
-            appDb.searchKeywordDao.deleteAll(1)
+            SearchHistoryRepository.clear(SearchHistoryRepository.Scene.RSS)
         }
     }
 
     fun deleteHistory(searchKeyword: SearchKeyword) {
         execute {
-            appDb.searchKeywordDao.delete(searchKeyword)
+            SearchHistoryRepository.delete(SearchHistoryRepository.Scene.RSS, searchKeyword)
         }
     }
 

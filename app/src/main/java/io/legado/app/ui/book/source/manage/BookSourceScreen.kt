@@ -13,9 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -38,10 +35,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.data.entities.BookSourcePart
+import io.legado.app.ui.widget.components.AppEmptyState
+import io.legado.app.ui.widget.components.EmptyKind
 import io.legado.app.ui.widget.components.EmptyStateAction
-import io.legado.app.ui.widget.components.EmptyStatePlaceholder
 import io.legado.app.ui.widget.components.InlineTaskBar
 import io.legado.app.ui.widget.components.InlineTaskState
+import io.legado.app.ui.widget.components.ShelfListSkeleton
 import io.legado.app.ui.widget.compose.AppManagementLazyColumn
 import io.legado.app.ui.widget.compose.AppManagementListRow
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
@@ -75,6 +74,9 @@ internal fun BookSourceScreen(
     debugMessages: Map<String, String>,
     // P1/B1-②：书源 → 引用书籍数（副标题在校验消息为空时展示；不参与排序）
     bookCounts: Map<String, Int> = emptyMap(),
+    // R30.5：列表行尾评分徽标（默认关；分数来自最近一次体检会话结果）
+    showScoreBadge: Boolean = false,
+    qualityScores: Map<String, Int> = emptyMap(),
     isChecking: Boolean,
     // 批D：校验进度横幅（原 Snackbar 承载，改 Compose 状态驱动）
     checkBannerText: String? = null,
@@ -97,17 +99,20 @@ internal fun BookSourceScreen(
     onToggleSelect: (BookSourcePart) -> Unit,
     onToggleEnabled: (BookSourcePart, Boolean) -> Unit,
     onEdit: (BookSourcePart) -> Unit,
-    sourceMenuActions: (BookSourcePart) -> List<AppManagementMenuAction>
+    sourceMenuActions: (BookSourcePart) -> List<AppManagementMenuAction>,
+    /** Rev3：首次加载中（仅首次，搜索输入不重置）→ 骨架占位，空态后置。 */
+    loading: Boolean = false,
+    /** Rev3：校验消息实际变化时递增，用于健康度统计缓存键。 */
+    debugVersion: Int = 0
 ) {
     val palette = rememberAppManagementPalette()
     val lazyListState = rememberLazyListState()
     // bugfix-0908 T5：原 sourcesSignature（万级 joinToString 巨串，每次重组重建+比较）删除，
-    // 改 dataVersion 整数版本信号驱动 orderedSources 重置（宿主仅在实际变更时递增）
-    val sourceSnapshot = sources.toList()
-    // 拖拽过程的本地顺序;sources 内容变化(落库后重新发射)时重置同步。
-    var orderedSources by remember { mutableStateOf(sourceSnapshot, referentialEqualityPolicy()) }
-    LaunchedEffect(reorderEnabled, dataVersion) {
-        orderedSources = sourceSnapshot
+    // 改 dataVersion 整数版本信号驱动快照与 orderedSources（宿主仅在实际变更时递增）。
+    val versionedSources = remember(dataVersion) { sources.toList() }
+    // Rev3：数据到达同一帧同步初始化（不再经 LaunchedEffect 晚一帧导致空列表闪现）
+    var orderedSources by remember(dataVersion, reorderEnabled) {
+        mutableStateOf(versionedSources, referentialEqualityPolicy())
     }
     val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
         orderedSources = orderedSources.toMutableList().apply {
@@ -119,7 +124,7 @@ internal fun BookSourceScreen(
     // 构建置于组合上下文（dataVersion 仅在宿主实际变更时递增）
     val rowModels = remember(dataVersion, showSourceHost) {
         buildList {
-            sources.forEach { source ->
+            versionedSources.forEach { source ->
                 if (showSourceHost) {
                     val host = sourceHostHeaders[source.bookSourceUrl]
                     if (host != null) {
@@ -148,6 +153,8 @@ internal fun BookSourceScreen(
             hasExploreUrl = source.hasExploreUrl,
             hasJs = source.hasJs,
             enabledExplore = source.enabledExplore,
+            score = qualityScores[source.bookSourceUrl],
+            showScoreBadge = showScoreBadge,
             debugMessage = subtitle,
             debugInProgress = (message.isNotBlank() &&
                 isChecking &&
@@ -167,17 +174,24 @@ internal fun BookSourceScreen(
     // A2.4.5：私有 CheckProgressBanner 提升为公共 InlineTaskBar（同语义复用，消除重复实现）
     // F68 健康度聚合条：计数从既有 debugMessages（校验消息，末尾为 成功/失败）派生，零新增存储。
     // 口径与既有 FINAL_DEBUG_MESSAGE_REGEX 一致；未出消息的源计入「未校验」。
-    var healthyCount = 0
-    var failedCount = 0
-    var uncheckedCount = 0
-    sources.forEach { source ->
-        val message = debugMessages[source.bookSourceUrl].orEmpty()
-        when {
-            message.contains(DEBUG_FAILED_MARK) -> failedCount++
-            message.contains(DEBUG_SUCCESS_MARK) -> healthyCount++
-            else -> uncheckedCount++
+    // Rev3：健康度统计按 (dataVersion, debugVersion) 缓存，避免每次重组全量遍历
+    val healthStats = remember(dataVersion, debugVersion) {
+        var healthy = 0
+        var failed = 0
+        var unchecked = 0
+        versionedSources.forEach { source ->
+            val message = debugMessages[source.bookSourceUrl].orEmpty()
+            when {
+                message.contains(DEBUG_FAILED_MARK) -> failed++
+                message.contains(DEBUG_SUCCESS_MARK) -> healthy++
+                else -> unchecked++
+            }
         }
+        Triple(healthy, failed, unchecked)
     }
+    val healthyCount = healthStats.first
+    val failedCount = healthStats.second
+    val uncheckedCount = healthStats.third
 
     Column(modifier = Modifier.fillMaxSize()) {
         checkBannerText?.takeIf { it.isNotBlank() }?.let { bannerText ->
@@ -212,13 +226,22 @@ internal fun BookSourceScreen(
         ) {
         // 优化 2 无结果态导入引导：原实现列表为空即全白，无法区分"库空"与"搜不到"。
         // 空库 → 添加 + 三种导入；有搜索词 → 清空搜索纠偏。
-        if (sources.isEmpty()) {
+        // Rev3：首次加载中显示骨架，不在数据到达前误闪 SOURCE 空态。
+        if (loading && versionedSources.isEmpty()) {
+            item(key = "__book_source_loading__") {
+                ShelfListSkeleton(
+                    compact = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else if (versionedSources.isEmpty()) {
             item(key = "__book_source_empty__") {
                 if (searchQuery.isBlank()) {
-                    EmptyStatePlaceholder(
-                        icon = Icons.Default.MenuBook,
+                    // R22.4：空态统一走 AppEmptyState(SOURCE)，多动作变体保留「添加 + 三导入」
+                    AppEmptyState(
+                        kind = EmptyKind.SOURCE,
                         title = stringResource(R.string.book_source_empty_title),
-                        subtitle = stringResource(R.string.book_source_empty_subtitle),
+                        description = stringResource(R.string.book_source_empty_subtitle),
                         primaryAction = EmptyStateAction(
                             label = stringResource(R.string.add_book_source),
                             onClick = emptyActions.onAdd
@@ -240,10 +263,11 @@ internal fun BookSourceScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    EmptyStatePlaceholder(
-                        icon = Icons.Default.SearchOff,
+                    // R22.4：搜索无匹配必须走 RESULT，禁止复用空库「去添加」语义
+                    AppEmptyState(
+                        kind = EmptyKind.RESULT,
                         title = stringResource(R.string.book_source_no_match_title),
-                        subtitle = stringResource(R.string.book_source_no_match_subtitle, searchQuery),
+                        description = stringResource(R.string.book_source_no_match_subtitle, searchQuery),
                         primaryAction = EmptyStateAction(
                             label = stringResource(R.string.book_source_clear_search),
                             onClick = emptyActions.onClearSearch
@@ -379,6 +403,8 @@ private fun BookSourceItemRow(
     hasExploreUrl: Boolean,
     hasJs: Boolean,
     enabledExplore: Boolean,
+    score: Int? = null,
+    showScoreBadge: Boolean = false,
     debugMessage: String,
     debugInProgress: Boolean,
     isSelected: Boolean,
@@ -422,11 +448,25 @@ private fun BookSourceItemRow(
                 modifier = Modifier.width(30.dp),
                 contentAlignment = Alignment.Center
             ) {
+                val scoreText = io.legado.app.help.quality.SourceScoreBadge.text(showScoreBadge, score)
                 if (debugInProgress) {
                     CircularProgressIndicator(
                         color = palette.settings.accent,
                         strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else if (scoreText != null) {
+                    // R30.5：评分徽标（仅开启且有体检分数时显示；<60 走 danger 色）
+                    Text(
+                        text = scoreText,
+                        color = if (io.legado.app.help.quality.SourceScoreBadge.isLowScore(score)) {
+                            palette.settings.danger
+                        } else {
+                            palette.settings.secondaryText
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 } else if (hasJs) {
                     // JS 单文件书源标识（无声明式规则，编辑入口走脚本编辑器）

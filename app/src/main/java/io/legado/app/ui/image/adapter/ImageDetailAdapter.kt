@@ -2,20 +2,26 @@ package io.legado.app.ui.image.adapter
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.drawable.Drawable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import androidx.recyclerview.widget.RecyclerView
+import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.load.engine.DiskCacheStrategy
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.bumptech.glide.request.RequestOptions
 import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.databinding.ItemImagePageBinding
+import io.legado.app.help.MemoryPressure
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
+import io.legado.app.help.memory.MemoryBudget
 import io.legado.app.ui.image.ImageCanvasItem
 import io.legado.app.ui.image.ImagePlay
+import io.legado.app.ui.image.ImagePyramidLoader
 import io.legado.app.ui.widget.image.PhotoView
 
 /**
@@ -63,6 +69,30 @@ open class ImageDetailAdapter(
      * 获取当前显示的 PhotoView（供 Activity 旋转按钮操作）
      */
     fun getCurrentPhotoView(): PhotoView? = currentHolder?.binding?.photoView
+
+    /**
+     * 统一的大图请求参数（rss-image-distortion-fix 迭代2）：
+     * 与画布 `ImageCanvasAdapter.loadNormal` 使用**完全一致**的 override/采样/转换/防盗链选项，
+     * 使 Glide 的 EngineKey 一致 —— ① `preload` 预热的解码结果能被 `bind` 直接命中内存缓存；
+     * ② 从画布点进大图时可直接复用画布已解码的内存缓存（无需重新解码）。
+     */
+    private fun buildRequest(url: String): RequestBuilder<Drawable> {
+        val screen = context.resources.displayMetrics
+        val maxDecodeHeight = screen.heightPixels * MemoryBudget.upscaleOnly(
+            ImagePyramidLoader.NORMAL_MAX_HEIGHT_SCREEN_MULTIPLIER,
+            MemoryPressure.currentLevel
+        )
+        val options = RequestOptions().apply {
+            sourceOrigin?.let { set(OkHttpModelLoader.sourceOriginOption, it) }
+            referer?.let { set(OkHttpModelLoader.refererOption, it) }
+        }
+        return ImageLoader.load(context, url)
+            .apply(options)
+            .override(screen.widthPixels, maxDecodeHeight)
+            .downsample(DownsampleStrategy.FIT_CENTER)
+            .dontTransform()
+            .diskCacheStrategy(DiskCacheStrategy.ALL)
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ImageDetailViewHolder {
         val binding = ItemImagePageBinding.inflate(
@@ -122,22 +152,10 @@ open class ImageDetailAdapter(
                 level = AppLog.Level.INFO
             )
 
-            // rss-image-load-optimization（AD-02）：按屏幕尺寸采样解码（override 触发 Downsampler），
-            // 移除 DownsampleStrategy.NONE（该策略会让 Glide 忽略 override 尺寸全尺寸解码，是加载慢的直接原因）；
-            // thumbnail(0.1f) 先显示低分辨率模糊图再加载清晰图，首图快速可见
-            val screen = context.resources.displayMetrics
-            ImageLoader.load(context, item.url).apply {
-                sourceOrigin?.let { origin ->
-                    apply(RequestOptions().set(OkHttpModelLoader.sourceOriginOption, origin))
-                }
-                referer?.let { ref ->
-                    apply(RequestOptions().set(OkHttpModelLoader.refererOption, ref))
-                }
-            }.error(R.drawable.image_loading_error)
-                .override(screen.widthPixels, screen.heightPixels)
-                .dontTransform()
+            // 大图模式：按屏幕尺寸采样解码 + 渐进缩略图 + 与画布一致的缓存键（进入即命中/复用内存缓存）
+            buildRequest(item.url)
+                .error(R.drawable.image_loading_error)
                 .thumbnail(0.1f)
-                .diskCacheStrategy(DiskCacheStrategy.ALL)
                 .into(binding.photoView)
 
             // rss-image-load-optimization（AD-03）：进入大图/横向模式首次 bind 时，
@@ -147,7 +165,7 @@ open class ImageDetailAdapter(
                 preloadAroundPosition(position)
             }
 
-            // 多线程预缓存：预加载下一张图片到磁盘缓存（用户滑动到下一张时秒开）
+            // 预缓存相邻页（与 bind 同参数，真正命中内存缓存；反向滑动同样秒开）
             val nextPosition = position + 1
             if (nextPosition < imageItems.size) {
                 val nextUrl = imageItems[nextPosition].url
@@ -157,6 +175,10 @@ open class ImageDetailAdapter(
                     level = AppLog.Level.INFO
                 )
                 preload(nextUrl)
+            }
+            val prevPosition = position - 1
+            if (prevPosition >= 0) {
+                preload(imageItems[prevPosition].url)
             }
 
             // 长按菜单回调（保存/分享/复制URL）
@@ -194,21 +216,15 @@ open class ImageDetailAdapter(
         }
 
         /**
-         * Glide preload 到磁盘缓存（带防盗链头注入）
+         * Glide preload 到内存/磁盘缓存（与 bind 使用同一组请求参数，确保 EngineKey 一致、可被直接命中）
          *
          * 幂等性：相同 URL 的 preload 在 Glide 内部复用 in-flight 请求与缓存，不会重复下载。
          */
         fun preload(url: String) {
-            ImageLoader.load(context, url).apply {
-                sourceOrigin?.let { origin ->
-                    apply(RequestOptions().set(OkHttpModelLoader.sourceOriginOption, origin))
-                }
-                referer?.let { ref ->
-                    apply(RequestOptions().set(OkHttpModelLoader.refererOption, ref))
-                }
-            }.diskCacheStrategy(DiskCacheStrategy.ALL)
-                .preload()
+            preloadRequest(url).preload()
         }
+
+        private fun preloadRequest(url: String): RequestBuilder<Drawable> = buildRequest(url)
 
         /**
          * 顺时针旋转 90°（R1b.5）

@@ -5,11 +5,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import androidx.viewbinding.ViewBinding
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
+import io.legado.app.base.attachComposeContent
+import io.legado.app.base.composeShell
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.ReadRecordShow
-import io.legado.app.databinding.ActivityReadRecordBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.ui.about.ReadRecordWidgetStore
@@ -20,7 +22,6 @@ import io.legado.app.utils.formatDuring
 import io.legado.app.utils.getInt
 import io.legado.app.utils.putInt
 import io.legado.app.utils.startActivityForBook
-import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -29,9 +30,9 @@ import kotlinx.coroutines.withContext
  * 阅读记录页（L-C20，S2 列表管理页）
  * Compose 化：ReadRecordScreen 壳层，搜索/排序/记录开关/清除/查书/删除逻辑保留 Activity
  */
-class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
+class ReadRecordActivity : BaseActivity<ViewBinding>() {
 
-    override val binding by viewBinding(ActivityReadRecordBinding::inflate)
+    override val binding: ViewBinding by lazy { composeShell(this) }
 
     private var sortMode
         get() = LocalConfig.getInt("readRecordSort")
@@ -53,11 +54,8 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
     }
 
     private fun initComposeHost() {
-        // 顶栏包 §5.2（2026-09-27）：布局内的 `TitleBar@id/title_bar` 已整体退役（本页与
-        // ReadRecordFragment 两条宿主都改用 Compose 顶栏）⇒ 不再需要置 GONE 的历史占位操作。
-        binding.scrollView.visibility = android.view.View.GONE
-        binding.composeHost.visibility = android.view.View.VISIBLE
-        binding.composeHost.setContent {
+        // 清壳（M7）：旧 activity_read_record.xml 已退役，改用合成壳 + attachComposeContent（内部注入 LegadoTheme）
+        binding.root.attachComposeContent {
             LegadoTheme {
                 ReadRecordScreen(
                     records = composeItems,

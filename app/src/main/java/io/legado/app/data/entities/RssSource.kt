@@ -127,7 +127,23 @@ data class RssSource(
     @ColumnInfo(defaultValue = "0")
     var weight: Int = 0,
     /**AnalyzeUrl解析后的真实域名(host),校验时回填,UI分组用此字段优先于源URL截取*/
-    var lastHost: String? = null
+    var lastHost: String? = null,
+    /**
+     * R24.5：后台定时刷新间隔（小时；0 = 关闭，默认 0 ⇒ 存量源升级后零打扰）。
+     * 与既有「规则更新时间」[lastUpdateTime] 是两回事：后者是源规则版本号（列表缓存 key/排序），
+     * 不可被内容刷新覆盖，故内容刷新时间单独用 [lastRefreshTime]。
+     */
+    @ColumnInfo(defaultValue = "0")
+    var updateInterval: Int = 0,
+    /** R24.5：后台刷新到新文章时是否发汇总提醒（默认 false） */
+    @ColumnInfo(defaultValue = "0")
+    var notifyNew: Boolean = false,
+    /** R24.5：上次后台/定时内容刷新完成时间（毫秒时间戳；0 = 从未） */
+    @ColumnInfo(defaultValue = "0")
+    var lastRefreshTime: Long = 0,
+    /** R24.7：上次发出「新内容」提醒的时间（同源 24h 去重；0 = 从未） */
+    @ColumnInfo(defaultValue = "0")
+    var lastNotifyTime: Long = 0
 ) : Parcelable, BaseSource {
 
     @JavascriptInterface
@@ -192,6 +208,9 @@ data class RssSource(
                 && weight == source.weight
                 && equal(ruleRoutes, source.ruleRoutes)
                 && equal(ruleEpisodes, source.ruleEpisodes)
+                // R24.5：用户可配字段纳入「源是否变更」；运行态时间戳（lastRefreshTime/lastNotifyTime）不纳入
+                && updateInterval == source.updateInterval
+                && notifyNew == source.notifyNew
     }
 
     private fun equal(a: String?, b: String?): Boolean {

@@ -13,7 +13,7 @@ import androidx.appcompat.widget.AppCompatTextView
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.tabs.TabLayout
+import io.legado.app.ui.widget.components.AppTabStrip
 import io.legado.app.R
 import io.legado.app.lib.theme.view.ThemeCheckBox
 import io.legado.app.utils.dpToPx
@@ -98,12 +98,18 @@ class BookSourceEditShellViews(private val context: Context) {
         row.addView(cbIsCustomButton)
     }
 
-    /** 原 `tab_layout`（36dp 高 + elevation 3dp；底色/指示器色由宿主按主题覆写）。 */
-    val tabLayout: TabLayout = TabLayout(context).apply {
+    /**
+     * 原 `tab_layout`（36dp 高 + elevation 3dp）。
+     *
+     * R14 归一（2026-12-14）：改用 [AppTabStrip]（内部渲染唯一 Tab 实现 `AppTabRow`），
+     * 高度/圆角/字号全部由 `AppTabSpec` 决定，宿主不再覆写底色与指示器色
+     * （旧 `setSelectedTabIndicatorColor` 已无意义：选中即实心胶囊）。
+     */
+    val tabLayout: AppTabStrip = AppTabStrip(context).apply {
+        // 36dp 视觉高 + 上下各 6dp 热区 = 48dp，故用 wrap_content 而非固定 36dp（否则热区被裁）
         layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 36.dpToPx()
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        elevation = 3.dpToPx().toFloat()
     }
 
     /** 原 `recycler_view`（`clipToPadding=false`；布局管理器与 adapter 由宿主装配）。 */

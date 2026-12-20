@@ -23,7 +23,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -88,6 +87,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.viewpager.widget.ViewPager
 import io.legado.app.utils.startActivity
+import io.legado.app.ui.widget.components.AppShapes
 
 class RssSortActivity : VMBaseActivity<ViewBinding, RssSortViewModel>(),
     VariableDialog.Callback {
@@ -460,7 +460,7 @@ class RssSortActivity : VMBaseActivity<ViewBinding, RssSortViewModel>(),
                                 maxLines = 1,
                                 modifier = Modifier
                                     .padding(end = 6.dp)
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(AppShapes.Capsule)
                                     .background(palette.accent.copy(alpha = 0.12f))
                                     .clickable { currentArticlesFragment?.showPagePicker() }
                                     .padding(horizontal = 10.dp, vertical = 4.dp)

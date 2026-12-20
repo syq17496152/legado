@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.R
 import io.legado.app.ui.widget.components.AppShapes
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,8 +108,8 @@ internal fun BubbleManageScreen(
         }
 
         AppManagementListRow(
-            title = "强制使用软件气泡",
-            subtitle = "识别正文图片形式的段评入口，并使用当前气泡样式渲染",
+            title = stringResource(R.string.uiux_b4_bubble_force_software_title),
+            subtitle = stringResource(R.string.uiux_b4_bubble_force_software_summary),
             palette = palette,
             switchChecked = forceSoftwareBubble,
             onSwitchChange = onForceSoftwareBubbleChange,

@@ -106,3 +106,18 @@ fun folderGroupAccepts(
     BookGroup.IdRoot -> false
     else -> groupId > 0L && (bookGroupMask and groupId) != 0L
 }
+
+/**
+ * R45：文件夹展示序号映射（纯函数，可单测）：仅 [FolderDesktopItem.Folder] 按列表顺序从 0 赋序号，
+ * 散落 [FolderDesktopItem.Source] 不占号；用于文件夹封面集合「顺序」模式按展示序号循环取图。
+ */
+fun folderOrdinals(items: List<FolderDesktopItem>): Map<String, Int> {
+    val result = LinkedHashMap<String, Int>()
+    var ordinal = 0
+    items.forEach { item ->
+        if (item is FolderDesktopItem.Folder && item.key !in result) {
+            result[item.key] = ordinal++
+        }
+    }
+    return result
+}
